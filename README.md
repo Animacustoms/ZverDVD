@@ -50,7 +50,7 @@ There is no ready-made engine for these versions yet. [Build it from source](#bu
 
 ### Good to know
 
-- **The first run after an update translates every shader again:** some minutes of stutter, once. Judge the second run.
+- **The first run is long, and the screen stays black for several minutes. This is normal:** the game's shaders are being translated. Do not close the game: the picture comes in part by part. Later runs start quickly, but each place you have not been to yet still stutters for some seconds, the first time only: the shaders are built as you play, through the whole game.
 - **More about the launcher** is in [its own guide](tools/macos/zverdvd/README.md).
 
 ## Modes

@@ -292,11 +292,21 @@ said=$work/version.txt
 ran=0
 FORJAVI_NO_BUILD=1 WINE=$w/bin/wine WINEPREFIX=$pfx limited "$trial" "$new/tools/macos/victory.sh" --version > "$said" || ran=$?
 cat "$said"
+# Its Wine has to load the Metal bridge too: without one of the bridge's files the engine starts, and the game shows no picture.
+# (The program that asks opens no window.)
+if [ "$wine" = arm64 ]; then bridge=$new/target/metal-arm64; else bridge=$new/target/metal-forja; fi
+loads=0
+if [ "$ran" = 0 ]; then
+    WINEDEBUG=-all WINEPREFIX=$pfx WINEDLLPATH=$bridge limited 120 "$w/bin/wine" "$new/target/engine/bridge-check.exe" \
+        "Z:$(printf %s "$bridge/x86_64-windows/victory_metal.dll" | tr / '\\')" > "$work/bridge.txt" || loads=$?
+    cat "$work/bridge.txt"
+fi
 # Its server writes the folder's registry as it ends, and must be gone before the folder is moved.
 WINEPREFIX=$pfx "$server" -k 2>/dev/null || true
 WINEPREFIX=$pfx limited 60 "$server" -w || fail start "Wine did not end"
 server=''
 [ "$ran" = 0 ] && grep -q '^victory ' "$said" || fail start "the engine did not start on this Mac (exit $ran); the one that was here is as it was"
+[ "$loads" = 0 ] && grep -q '^bridge: loaded, with its unix library' "$work/bridge.txt" || fail start "the engine's Metal bridge does not load (exit $loads): the game would show no picture; the engine that was here is as it was"
 [ "$wine" = rosetta ] || grep -q 'libcrossarchitecture\.dll' "$pfx/system.reg" || fail start "Wine's folder could not be set up"
 
 # And the script that starts the game would start it: every file is the one engine.json vouches for, the bridge among them.

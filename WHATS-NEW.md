@@ -20,7 +20,7 @@ This version is about speed, as 0.5.0 promised, and about playing without buildi
 
 **Known: the sound** can break up and stutter, and with the car radio on it is easiest to hear. We have not found a simple and exact fix, and looking further into it is not our first priority: frame rate and picture come first. If you fix it, we will be grateful for a pull request; if nobody does, we will do it ourselves a little later.
 
-**The first run after the update translates every shader again**: some minutes of stutter, once. Judge the second run.
+**The first run is long, and the screen stays black for several minutes. This is normal:** the game's shaders are being translated. Do not close the game: the picture comes in part by part. Later runs start quickly, but each place you have not been to yet still stutters for some seconds, the first time only: the shaders are built as you play, through the whole game.
 
 ## ZverDVD 0.5.0 (25 December 2026)
 

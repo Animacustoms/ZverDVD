@@ -42,7 +42,7 @@ engine() { # engine <mark> <version> <wine>
     local d=$tmp/made/$1/engine
     mkdir -p "$d/target/engine" "$d/target/wine-arm64/bin" "$d/tools/macos" "$tmp/www"
     # Stands in for Wine: makes the folder's registry; and for the start: the mark says how it goes.
-    printf '#!/bin/sh\nmkdir -p "$WINEPREFIX"\n[ "$1" != reg ] || echo libcrossarchitecture.dll >> "$WINEPREFIX/system.reg"\n' > "$d/target/wine-arm64/bin/wine"
+    printf '#!/bin/sh\nmkdir -p "$WINEPREFIX"\n[ "$1" != reg ] || echo libcrossarchitecture.dll >> "$WINEPREFIX/system.reg"\ncase $1 in *bridge-check.exe) [ %s != dark ] || { echo "bridge: loaded without its unix library"; exit 1; }; echo "bridge: loaded, with its unix library" ;; esac\n' "$1" > "$d/target/wine-arm64/bin/wine"
     printf '#!/bin/sh\nexit 0\n' > "$d/target/wine-arm64/bin/wineserver"
     mkdir -p "$d/target/wine-arm64/lib/wine/aarch64-unix"; echo wine > "$d/target/wine-arm64/lib/wine/aarch64-unix/ntdll.so"
     printf '#!/bin/sh\ncase %s in broken) echo no; exit 1 ;; mute) exit 0 ;; hung) exec sleep 600 ;; esac\necho "victory 0.1.0"\n' "$1" > "$d/tools/macos/victory.sh"
@@ -51,7 +51,7 @@ engine() { # engine <mark> <version> <wine>
     chmod +x "$d/target/wine-arm64/bin/"* "$d/tools/macos/victory.sh"
     tar -C "$tmp/made/$1" -cJf "$tmp/$1.tar.xz" engine && (cd "$tmp" && shasum -a 256 "$1.tar.xz" > "$1.tar.xz.sha256") || fail "tar"
 }
-engine one 9.8.7 arm64; engine two 9.8.7 arm64; engine broken 9.8.7 arm64; engine mute 9.8.7 arm64; engine hung 9.8.7 arm64; engine refused 9.8.7 arm64; engine other 1.2.3 arm64; engine cx 9.8.7 rosetta
+engine one 9.8.7 arm64; engine two 9.8.7 arm64; engine broken 9.8.7 arm64; engine mute 9.8.7 arm64; engine hung 9.8.7 arm64; engine refused 9.8.7 arm64; engine dark 9.8.7 arm64; engine other 1.2.3 arm64; engine cx 9.8.7 rosetta
 run() { "$repo/tools/macos/install-engine.sh" --to "$to" --version 9.8.7 --wine-folder "$folder" --dmg "${DMG:-$dmg}" "$@" > "$tmp/log" 2>&1; }
 # `refused <word> <arguments...>`: ends with that word for the app, and leaves no work folder and no image behind.
 refused() {
@@ -86,6 +86,8 @@ echo saved > "$folder/a-saved-game"
 refused start --archive "$tmp/broken.tar.xz"
 refused start --archive "$tmp/mute.tar.xz"
 refused start --archive "$tmp/refused.tar.xz"
+refused start --archive "$tmp/dark.tar.xz"          # it starts, and its Wine does not load the bridge
+grep -q 'Metal bridge does not load' "$tmp/log" || fail "the bridge is not named"
 ZV_TRIAL_LIMIT=3 refused start --archive "$tmp/hung.tar.xz"
 refused version --archive "$tmp/other.tar.xz"
 refused version --archive "$tmp/cx.tar.xz"

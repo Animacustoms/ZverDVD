@@ -20,7 +20,7 @@
 tools/macos/package-engine.sh runs it before it packs, and on what it packed. It changes nothing."""
 import argparse, hashlib, json, os, tarfile, re, subprocess, sys
 
-OURS = {'victory.exe', 'victory_metal.dll'}
+OURS = {'victory.exe', 'victory_metal.dll', 'bridge-check.exe'}
 APPLES = re.compile(r'd3dmetal|metalirconverter|libdxcompiler|d3dshared|crossarchitecture|libdxilconv|libdxccontainer|nvngx-on-metalfx', re.I)
 MACH = (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
 FONT = re.compile(r'\.(fon|ttf|ttc|otf|fnt)$', re.I)

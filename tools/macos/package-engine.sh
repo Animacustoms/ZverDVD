@@ -17,7 +17,7 @@
 #   ZverDVD-engine-<version>-<wine>.tar.xz and .sha256, and ZverDVD-engine-<version>-<wine>-sources.tar.xz and .sha256: Wine's and
 #   its libraries' sources with our changes (LGPL-2.1-or-later: they have to be offered beside it) and ours (GPL).
 # Everything is copied first, never changed where it is. The copy loses the debug data and this Mac's paths; then
-# tools/macos/check-engine.py looks through every file, and nothing is packed if one of Apple's or Microsoft's, a player's or
+# tools/macos/check-engine.py looks through every file, tools/macos/check-bridge.sh has its Wine load the Metal bridge, and nothing is packed if one of Apple's or Microsoft's, a player's or
 # this Mac's name is left. It sends nothing anywhere. After WinMac's tools/macos/package-engine.sh (GPL-3.0-or-later).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -62,7 +62,9 @@ programs=()
 for b in $builds; do programs+=("$(at "$b")/victory.exe" "$(at "$b")/victory-unpack-host"); done
 dll=target/$bridge/x86_64-windows/victory_metal.dll
 so=target/$bridge/$half/victory_metal.so
-for f in "${programs[@]}" "$dll" "$so"; do [ -f "$from/$f" ] || fail "no $from/$f: build it first (ZV_REBUILD=1)"; done
+# (The ARM64 Wine looks for the stub in its own folder too: without that copy it loads the bridge without its Mac side.)
+bridges=("$dll" "$so"); [ $wine = rosetta ] || bridges+=("target/$bridge/$win/victory_metal.dll")
+for f in "${programs[@]}" "${bridges[@]}"; do [ -f "$from/$f" ] || fail "no $from/$f: build it first (ZV_REBUILD=1)"; done
 for b in $builds; do
     is=$(python3 -I "$here/check-engine.py" "$from/$(at "$b")/victory.exe" --kind) || true
     [ "$is" = "$b" ] || fail "$from/$(at "$b")/victory.exe is ${is:-no program for Windows}, not $b"
@@ -104,7 +106,10 @@ mkdir "$e/tools/macos/pads"
 for f in $(git -C "$from" ls-tree --name-only HEAD tools/macos/pads/); do git -C "$from" show "HEAD:$f" > "$e/$f"; done
 chmod +x "$e"/tools/macos/*.sh
 for f in LICENSE NOTICE.txt; do git -C "$from" show "HEAD:$f" > "$e/$f"; done
-for f in "${programs[@]}" "$dll" "$so"; do mkdir -p "$e/$(dirname "$f")"; cp "$from/$f" "$e/$f"; done
+for f in "${programs[@]}" "${bridges[@]}"; do mkdir -p "$e/$(dirname "$f")"; cp "$from/$f" "$e/$f"; done
+# What asks whether Wine loads the bridge, here and on the player's Mac (install-engine.sh).
+ask=target/engine/bridge-check.exe
+"$here/check-bridge.sh" --build "$e/$ask" || fail "the program that asks for the bridge was not made"
 
 # 3. Wine, without what only builds programs, and without what comes from Apple's toolkit.
 w=$e/target/$folder
@@ -242,7 +247,7 @@ T
 cp "$e/SOURCES.txt" "$e/LICENSE" "$e/NOTICE.txt" "$e/MINGW-W64-LICENSE.txt" "$e/RUST-LICENSES.txt" "$s/"
 
 # 6. What it is, for the installer and for each start.
-python3 -I - "$e" "$version" "$commit" "$wine" "${builds// /,}" "$s/zverdvd" "${programs[@]}" "$dll" "$so" <<'P'
+python3 -I - "$e" "$version" "$commit" "$wine" "${builds// /,}" "$s/zverdvd" "${programs[@]}" "${bridges[@]}" "$ask" <<'P'
 import hashlib, json, os, sys
 top, version, commit, wine, build, sources, *files = sys.argv[1:]
 knows = [word for word, source in (('hdr', 'crates/victory-gpu/src/hdr.rs'), ('mouse', 'crates/victory-hle/src/full/mod.rs'))
@@ -269,6 +274,8 @@ pack engine "$name"
 pack "$name-sources" "$name-sources"
 mkdir "$work/again" && tar -xf "$work/$name.tar.xz" -C "$work/again"
 python3 -I "$here/check-engine.py" "$work/again/engine" --apple "$apple"
+# What was packed is started: a file of the bridge that is missing is seen by nothing else before the game shows no picture.
+"$here/check-bridge.sh" "$work/again/engine" --apple-from "$winefrom" || fail "the engine as packed does not load the Metal bridge"
 # (The archives as they are given away: what is packed in them, and the names of whoever packed it.)
 mkdir "$work/packed" && ln "$work/$name.tar.xz" "$work/$name-sources.tar.xz" "$work/packed/"
 python3 -I "$here/check-engine.py" "$work/packed" --only-paths || fail "this Mac's paths are in what was packed"
