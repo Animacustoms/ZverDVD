@@ -118,7 +118,7 @@ Measured by their owners on version 0.5.0 at 1080p, frame generation off. The sc
 
 ## Known problems
 
-- **The sound.** It can break up and stutter. The car radio makes it easiest to hear, because it never pauses, and other sounds on top of it make it worse. We have not found a simple and exact fix, and it is not our first priority now: frame rate and picture come first. If you can fix it, we will be grateful for a pull request. If nobody does, we will do it ourselves, a little later.
+- **The sound.** It can break up and stutter. The car radio makes it easiest to hear, because it never pauses, and other sounds on top of it make it worse. Some cutscenes run in slow motion while the frame rate stays high; the sound may be the cause, we have not confirmed it yet. We have not found a simple and exact fix, and it is not our first priority now: frame rate and picture come first. If you can fix it, we will be grateful for a pull request. If nobody does, we will do it ourselves, a little later.
 - **Mouse and keyboard** have not been played with for long. Please tell us what is wrong.
 - **Thin things far away,** such as power lines, can look broken up into dashes.
 - **An Xbox pad has no rumble.** It is turned off as a guard against a hang of the input.
