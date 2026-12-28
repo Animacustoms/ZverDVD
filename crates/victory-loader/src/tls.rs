@@ -102,8 +102,14 @@ pub(crate) fn direct_block_now() -> Option<usize> {
     let word: usize;
     // SAFETY: a read of the calling thread's own block of slots, as the
     // title's rewritten loads do.
+    #[cfg(target_arch = "x86_64")]
     unsafe {
         std::arch::asm!("mov {word}, gs:[{offset}]", word = out(reg) word, offset = in(reg) offset, options(nostack, readonly, preserves_flags));
+    }
+    // (ARM64EC: the title's `gs` is the thread's block, which native code has in x18.)
+    #[cfg(target_arch = "arm64ec")]
+    unsafe {
+        std::arch::asm!("ldr {word}, [x18, {offset}]", word = out(reg) word, offset = in(reg) offset, options(nostack, readonly, preserves_flags));
     }
     if word == 0 {
         return None;
@@ -118,7 +124,10 @@ pub(crate) fn direct_block_now() -> Option<usize> {
 fn teb() -> usize {
     let teb: usize;
     // SAFETY: reads TEB.Self.
+    #[cfg(target_arch = "x86_64")]
     unsafe { std::arch::asm!("mov {}, gs:[0x30]", out(reg) teb, options(nostack, preserves_flags, readonly)) };
+    #[cfg(target_arch = "arm64ec")]
+    unsafe { std::arch::asm!("ldr {}, [x18, #0x30]", out(reg) teb, options(nostack, preserves_flags, readonly)) };
     teb
 }
 
@@ -126,13 +135,19 @@ fn teb() -> usize {
 fn key_value(key: u32) -> usize {
     let value: usize;
     // SAFETY: a read of the thread's own key value, at the key's place from gs.
+    #[cfg(target_arch = "x86_64")]
     unsafe { std::arch::asm!("mov {v}, gs:[{at}]", at = in(reg) 8 * key as usize, v = out(reg) value, options(nostack, preserves_flags, readonly)) };
+    #[cfg(target_arch = "arm64ec")]
+    unsafe { std::arch::asm!("ldr {v}, [x18, {at}]", at = in(reg) 8 * key as usize, v = out(reg) value, options(nostack, preserves_flags, readonly)) };
     value
 }
 
 fn set_key_value(key: u32, value: usize) {
     // SAFETY: a key of the process's own (the bridge made it): its value on this thread is ours to write.
+    #[cfg(target_arch = "x86_64")]
     unsafe { std::arch::asm!("mov gs:[{at}], {v}", at = in(reg) 8 * key as usize, v = in(reg) value, options(nostack, preserves_flags)) };
+    #[cfg(target_arch = "arm64ec")]
+    unsafe { std::arch::asm!("str {v}, [x18, {at}]", at = in(reg) 8 * key as usize, v = in(reg) value, options(nostack, preserves_flags)) };
 }
 
 /// The address of the title's block on the thread whose block is `teb`, as
@@ -182,6 +197,25 @@ fn word_of(teb: usize) -> usize {
 /// thread. Believed for a thread only if the word at `0x30` from it is that
 /// thread's block, as `gs:[0x30]` is.
 const TEB_GS_BASE: usize = 0x16B8;
+
+/// mac: whether `gs` is the thread's block itself ([`set_direct_key`]'s
+/// `in_block`: an ARM64 Wine, where the key is a slot of Windows' own in the
+/// block). Said by the giver: the key's number does not tell, a pthread key
+/// may be any from 256 to 767.
+static GS_IS_BLOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The `gs` base of the thread whose block is `teb`: the block
+/// ([`GS_IS_BLOCK`]), or what the block names.
+///
+/// # Safety
+/// `teb` is a living thread's block.
+unsafe fn base_of(teb: usize) -> usize {
+    if GS_IS_BLOCK.load(std::sync::atomic::Ordering::Acquire) {
+        return teb;
+    }
+    // SAFETY: the thread block's field.
+    unsafe { ((teb + TEB_GS_BASE) as *const usize).read_volatile() }
+}
 
 /// Whether `base` can be what a thread's block names as its `gs` base for
 /// the thread whose block is `teb`: memory that reads at `0x30` and can be
@@ -279,7 +313,7 @@ pub fn fill_other_threads() -> (usize, usize) {
                             left += 1;
                         } else if lives {
                             let teb = basic[1];
-                            let base = ((teb + TEB_GS_BASE) as *const usize).read_volatile();
+                            let base = base_of(teb);
                             if is_base(base, teb, key) {
                                 let word = match words.iter().find(|w| w.0 == teb) {
                                     Some(w) => w.1,
@@ -323,7 +357,7 @@ pub fn fill_other_threads() -> (usize, usize) {
 fn own_base_holds(key: u32, probe: usize) -> bool {
     // SAFETY: this thread's block; the base it names, read after the probes of `is_base` passed.
     unsafe {
-        let base = ((teb() + TEB_GS_BASE) as *const usize).read_volatile();
+        let base = base_of(teb());
         is_base(base, teb(), key) && ((base + 8 * key as usize) as *const usize).read_volatile() == probe
     }
 }
@@ -342,11 +376,14 @@ pub(crate) fn thread_ended() {
 /// before the threads that run title code start; the calling thread gets
 /// its word now. Refused (the reads keep their thunks) if a value written
 /// at the key's place from `gs` does not read back, or the key is not one
-/// whose place one instruction's address holds.
-pub fn set_direct_key(key: u32) -> Result<(), String> {
+/// whose place one instruction's address holds. `in_block` (mac, an ARM64
+/// Wine: `victory_gpu::crossarch`): `gs` is the thread's block, and the key
+/// the place in it, in words, of a slot of Windows' own.
+pub fn set_direct_key(key: u32, in_block: bool) -> Result<(), String> {
     if direct_key().is_some() {
         return Err("a key is given already".into());
     }
+    GS_IS_BLOCK.store(in_block, std::sync::atomic::Ordering::Release);
     if key == 0 || key >= 4096 {
         return Err(format!("key {key} is not one to read from gs"));
     }
@@ -777,7 +814,10 @@ mod tests {
     fn tls_array() -> usize {
         let array: usize;
         // SAFETY: reads TEB.ThreadLocalStoragePointer.
+        #[cfg(target_arch = "x86_64")]
         unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array) };
+        #[cfg(target_arch = "arm64ec")]
+        unsafe { std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array) };
         array
     }
 

@@ -45,7 +45,7 @@
 
 # Typical game data (non-exhaustive on purpose; the policy check is an allowlist)
 *.bin
-# The one exception (docs/asset-policy.md): the BCPack format's constant tables.
+# An exception (docs/asset-policy.md): the BCPack format's constant tables.
 !/crates/victory-formats/src/bcpack-tables.bin
 *.dat
 *.pak
@@ -81,3 +81,7 @@ Thumbs.db
 AGENTS.md
 HANDOFF.md
 /runs
+
+# What Python leaves: it names the folders it was made in
+__pycache__/
+*.pyc

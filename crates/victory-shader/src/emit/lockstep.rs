@@ -49,6 +49,9 @@ use crate::ir::{Exit, Reg, VCC, Value};
 use crate::native::StageIo;
 use crate::structure::{Atom, Bool, LaneExit, Map, Set, Structured};
 
+/// The clean-up passes that let a thread take a branch of the group by itself.
+const OWN_WAYS: u32 = clean::MEET | clean::SKIPS;
+
 /// How a group-lockstep branch decides whether the group takes `stay` or
 /// `exit`.
 #[derive(Clone, Copy, Debug)]
@@ -91,6 +94,9 @@ pub(crate) struct GroupBranch {
     pub stay: usize,
     /// Target taken otherwise.
     pub exit: usize,
+    /// Whether a thread without the bit of [`GroupCond::AnyTrueUnmasked`] does nothing on the way through `stay`
+    /// ([`walk::idle`]), so that it could as well go to `exit` by itself (asked by `bitcode::opt::SKIPS` alone).
+    pub skip: bool,
 }
 
 /// Lockstep plan handed to [`lower::lower_with`].
@@ -116,6 +122,11 @@ pub(crate) struct Plan {
     /// decided for the group. Empty here: this module's own branches are
     /// not given to them.
     pub decided: Vec<bool>,
+    /// Mac (`Options::lane_pairs`, `emit::pairs`): the program is lowered for
+    /// waves of 64 lanes and then rewritten so that each host wave of 32
+    /// is a whole console wave. `branches` are then taken by the wave alone
+    /// (`Lower::wave_stay`).
+    pub pairs: bool,
 }
 
 /// `input`'s program translated with single-console-wave regions lowered in
@@ -212,6 +223,7 @@ pub(super) fn exact(
         barriers: Set::default(),
         syncs_lds: false,
         decided: Vec::new(),
+        pairs: false,
     };
     let mut branch_specs: Vec<(usize, usize, usize)> = Vec::new();
     let mut lockstep_branch_flags = vec![false; n];
@@ -300,6 +312,7 @@ pub(super) fn exact(
                 cond,
                 stay,
                 exit,
+                skip: false,
             },
         );
     }
@@ -334,6 +347,44 @@ fn one_wave_exact(
     cs: &crate::native::ComputeIo,
     threads: u32,
 ) -> Option<HostShader> {
+    let own_ways = options.shader_clean & OWN_WAYS == OWN_WAYS;
+    let (st, res, plan) = whole_program(input, cs, threads, own_ways.then_some(options.halves_walk_copies))?;
+    let strict = Options {
+        halves_local: false,
+        halves_shared_lds: if !options.halves_whole_wave_no_lds {
+            false
+        } else {
+            options.halves_shared_lds
+        },
+        ..options
+    };
+    let form = EmitInput {
+        c: input.c,
+        native: input.native,
+        p: input.p,
+        st: &st,
+        io: input.io,
+        res: &res,
+    };
+    emit_form_with(&form, strict, None, Some(&plan)).ok()
+}
+
+/// `input`'s program with every branch a console wave takes by its lanes
+/// taken by all of its lanes together: its per-lane form, its resources and
+/// the plan of those branches. For a group of one console wave
+/// ([`one_wave_exact`]), and for each console wave of a group on its own
+/// where a host wave holds one (`emit::pairs`).
+///
+/// `own_ways`: a skip that is nothing to the lanes it leaves out may be taken by
+/// each thread for itself ([`OWN_WAYS`]), copies of scalars followed or not
+/// (`Options::halves_walk_copies`). Not where a thread holds two lanes: they go
+/// one way, the wave's.
+pub(super) fn whole_program(
+    input: &EmitInput<'_>,
+    cs: &crate::native::ComputeIo,
+    threads: u32,
+    own_ways: Option<bool>,
+) -> Option<(Structured, resource::Resources, Plan)> {
     let p = input.p;
     let n = p.blocks.len();
     if n == 0 {
@@ -496,7 +547,20 @@ fn one_wave_exact(
         barriers: Set::default(),
         syncs_lds: cs.lds_bytes() > 0,
         decided: Vec::new(),
+        pairs: false,
     };
+
+    // Mac (`clean::SKIPS` with `clean::MEET`, from WinMac #610, c227f1c and
+    // 16d6c02): what the whole group holds alike, loads included
+    // (`lower::together`, the rule by which it also places barriers under a
+    // branch). Without the two passes nothing, and the plan is as it was.
+    let shared = own_ways.is_some().then(|| lower::group_values(p, input.io, &res, &reachable)).unwrap_or_default();
+    // (A program that writes memory itself may change what a branch loads
+    // between the two host waves' reads.)
+    let writes = p.blocks.iter().flat_map(|b| &b.insts).any(|i| {
+        let name = i.name();
+        name.contains("_store") || name.contains("_atomic")
+    });
 
     // Classify every reachable branch block.
     for b in 0..n {
@@ -565,7 +629,7 @@ fn one_wave_exact(
                     if unsafe_scc {
                         return None;
                     }
-                    if mem_scalar.contains(&scc) {
+                    if mem_scalar.contains(&scc) && (writes || !shared.contains(&scc)) {
                         GroupCond::LaneZero(when)
                     } else {
                         continue;
@@ -611,8 +675,31 @@ fn one_wave_exact(
                 cond,
                 stay: taken,
                 exit: not_taken,
+                skip: false,
             },
         );
+    }
+
+    // Mac (the same passes, from WinMac #610): a skip round code in which a
+    // lane outside EXEC does nothing, which each thread may then decide for
+    // itself. Written as the walk writes its own: `stay` is the way through
+    // that code. (Copies of scalars are followed only where the walk does.)
+    let restored = own_ways.unwrap_or(false).then_some(&st.restored);
+    for (&b, gb) in plan.branches.iter_mut().filter(|_| own_ways.is_some()) {
+        let (GroupCond::NoneTrue(bit) | GroupCond::AnyTrueUnmasked(bit)) = gb.cond else {
+            continue;
+        };
+        let Some(skip) = crate::ir::walk::kept_skip(p, b, restored) else {
+            continue;
+        };
+        if st.masks.get(&skip.exec) != Some(&bit) || !walk::idle(p, &st, &[skip], true) {
+            continue;
+        }
+        if matches!(gb.cond, GroupCond::NoneTrue(_)) {
+            gb.cond = GroupCond::AnyTrueUnmasked(bit);
+            std::mem::swap(&mut gb.stay, &mut gb.exit);
+        }
+        gb.skip = true;
     }
 
     // Order intra-wave LDS across the two 32-lane host waves: placing a group
@@ -636,24 +723,7 @@ fn one_wave_exact(
         }
     }
 
-    let strict = Options {
-        halves_local: false,
-        halves_shared_lds: if !options.halves_whole_wave_no_lds {
-            false
-        } else {
-            options.halves_shared_lds
-        },
-        ..options
-    };
-    let form = EmitInput {
-        c: input.c,
-        native: input.native,
-        p,
-        st: &st,
-        io: input.io,
-        res: &res,
-    };
-    emit_form_with(&form, strict, None, Some(&plan)).ok()
+    Some((st, res, plan))
 }
 
 /// Reverse-postorder index per block (`usize::MAX` if unreachable).

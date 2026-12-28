@@ -390,6 +390,73 @@ mod site_slots_rest_tests {
     }
 }
 
+/// The title's tiled shadow programs that vodka-macos runs in lane pairs on
+/// every host of 32-lane waves (its `by_hash/whole.rs`), the sun's two dearest
+/// first ([`LANE_PAIRS_OWN`]): `CS_ShadowRenderTiledCascadesAlphaCB`,
+/// `...CascadesCB`, `...CascadesAlpha`, `...MiscAlpha`, `...MiscHairAlpha`,
+/// `...Misc`, `...MiscPPPC`, `...MiscCBPPPC`, `...MiscHair`,
+/// `...MiscHairPPPC`, `...MiscHairAlphaPPPC`, `...CascadesAlphaPPPC`,
+/// `...MiscCB`.
+const LANE_PAIRS_SHADOWS: [&str; 13] = [
+    "922e1d0ee1e19a85",
+    "be6ce5d849d51127",
+    "ab5455fc6abb804f",
+    "31d703207b51549a",
+    "1d44a723bdebbf27",
+    "65de113e23fa4fdd",
+    "466ec41d3f9d24c0",
+    "56f3bf2d9388e5a7",
+    "240cb516c1af0bc3",
+    "b4b0427232707598",
+    "abd7a22106898c66",
+    "d7db57731ada919b",
+    "804b342cb4b9d1e9",
+];
+/// Those `VICTORY_LANE_PAIRS=1` takes: the two of the sun that cost the most.
+const LANE_PAIRS_OWN: usize = 2;
+
+/// From vodka-macos (1fb9306, GPL-3.0): the compute programs that run with two
+/// console lanes to a thread, so that a host wave of 32 is a whole console wave
+/// of 64 (`victory_shader::emit::Options::lane_pairs`). `VICTORY_LANE_PAIRS`
+/// (off by default): `1` the sun's two dearest shadow programs, `shadows` all
+/// of [`LANE_PAIRS_SHADOWS`], `all` every one that can be, or a list of hashes.
+fn lane_pairs_programs() -> Option<&'static Programs> {
+    static ASKED: OnceLock<Option<Programs>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            let shadows = std::env::var("VICTORY_LANE_PAIRS").is_ok_and(|v| v.trim().eq_ignore_ascii_case("shadows"));
+            if shadows {
+                tracing::info!(programs = LANE_PAIRS_SHADOWS.len(), "VICTORY_LANE_PAIRS=shadows: these compute programs run with two console lanes to a thread");
+                return Some(Programs::These(LANE_PAIRS_SHADOWS.map(str::to_owned).to_vec()));
+            }
+            Programs::read("VICTORY_LANE_PAIRS", &LANE_PAIRS_SHADOWS[..LANE_PAIRS_OWN], "these compute programs run with two console lanes to a thread")
+        })
+        .as_ref()
+}
+
+pub(crate) fn lane_pairs() -> bool {
+    lane_pairs_programs().is_some()
+}
+
+/// [`lane_pairs_programs`] of the program in `container`.
+pub(crate) fn lane_pairs_for(container: &[u8]) -> bool {
+    lane_pairs_programs().is_some_and(|p| p.take(&blake3::hash(container).to_hex()[..16]))
+}
+
+/// Says of a program the switch takes, when it is translated, whether it runs
+/// in lane pairs now or why it keeps the form it had.
+pub(crate) fn lane_pairs_made(container: &[u8], made: Option<Result<(), &'static str>>) {
+    let hash = &blake3::hash(container).to_hex()[..16];
+    match made {
+        Some(Ok(())) => tracing::info!(hash, "VICTORY_LANE_PAIRS: translated with two console lanes to a thread"),
+        // (With `all`, every program that is not of 64-lane waves is one.)
+        Some(Err(why)) if !matches!(lane_pairs_programs(), Some(Programs::All)) => {
+            tracing::warn!(hash, why, "VICTORY_LANE_PAIRS: not made, it keeps the form it had");
+        }
+        _ => {}
+    }
+}
+
 /// The compute programs of the sun's shadows whose skipped regions move
 /// scalars through other registers and put them back
 /// (`victory_shader::emit::Options::halves_walk_copies`).
@@ -580,6 +647,358 @@ fn rcp_exact(hash: &str) -> bool {
     LIST.get_or_init(|| RCP_EXACT.lines().collect()).binary_search(&hash).is_ok() || (RCP_EXACT_CHECKED.contains(&hash) && !nobounds_hash(hash))
 }
 
+/// The compute programs `VICTORY_FLOAT_CONTRACT=1` takes: of the sixteen
+/// costly ones compiled both ways on an M1 Max on 23 December 2026 (every
+/// sum and product marked, through the command-line converter), those whose
+/// code became smaller by 1 % or more and which spill no more registers to
+/// memory: the sun's shadow gather (-3.9 %, spill 256 to 208 bytes), a light
+/// gather (-1.1 %, none) and a small one (-1.7 %, none).
+const CONTRACT: [&str; 3] = ["922e1d0ee1e19a85", "c7feccae4e01e454", "3811b0734e389cd6"];
+
+/// mac: `VICTORY_FLOAT_CONTRACT` (off by default, not measured in the game):
+/// in these compute programs the host may make one operation of a product and
+/// the sum that takes it (`victory_shader::emit::Options::contract`): the last
+/// bits differ. `1` [`CONTRACT`], `all`, or a list of hashes.
+fn contract_programs() -> Option<&'static Programs> {
+    static ASKED: OnceLock<Option<Programs>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            Programs::read(
+                "VICTORY_FLOAT_CONTRACT",
+                &CONTRACT,
+                "in these compute programs the host may fuse a product and the sum that takes it (the last bits differ)",
+            )
+        })
+        .as_ref()
+}
+
+/// [`contract_programs`] of the program in `container`.
+pub(crate) fn contract_for(container: &[u8]) -> bool {
+    contract_programs().is_some_and(|p| p.take(&blake3::hash(container).to_hex()[..16]))
+}
+
+/// The compute programs `VICTORY_FLOAT_LOOSE=1` takes: a light gather whose
+/// code became 4.3 % smaller with these flags and 1.1 % with `contract` alone
+/// (M1 Max, 23 December 2026, every sum and product marked).
+const LOOSE: [&str; 1] = ["c7feccae4e01e454"];
+
+/// mac: `VICTORY_FLOAT_LOOSE` (off by default, not measured in the game): in
+/// these compute programs the host may do what `VICTORY_FLOAT_CONTRACT` lets
+/// it, and give a zero of the other sign (`victory_shader::emit::Options::
+/// loose`). `1` [`LOOSE`], `all`, or a list of hashes.
+fn loose_programs() -> Option<&'static Programs> {
+    static ASKED: OnceLock<Option<Programs>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            Programs::read(
+                "VICTORY_FLOAT_LOOSE",
+                &LOOSE,
+                "in these compute programs the host may fuse a product and its sum and give a zero of the other sign (the last bits differ)",
+            )
+        })
+        .as_ref()
+}
+
+/// [`loose_programs`] of the program in `container`.
+pub(crate) fn loose_for(container: &[u8]) -> bool {
+    loose_programs().is_some_and(|p| p.take(&blake3::hash(container).to_hex()[..16]))
+}
+
+/// The programs `VICTORY_GUARDED_WORK=1` takes, whose reads and arithmetic for
+/// lanes that throw them away are the most, of the title's forty dearest: by
+/// their translations' text 285 texture reads, 91 with the switch.
+const GUARDED: [&str; 6] = ["922e1d0ee1e19a85", "be6ce5d849d51127", "ab5455fc6abb804f", "191ecaed66eea3b1", "bad01f53f53248e5", "71883e40620a567a"];
+/// And those `VICTORY_GUARDED_WORK=2` takes as well: one or two such places
+/// each, with a texture read or many reads of buffers.
+const GUARDED_MORE: [&str; 7] = ["43e24028d4a1faef", "573d1857e903fab5", "68cf7088c42fc83f", "9dcda1bc6480b5bc", "b37565055f2f7d3b", "3b47ec04e064477f", "c9da71da40af2e28"];
+
+/// mac: `VICTORY_GUARDED_WORK` (off by default, not measured in the game): in
+/// these compute and pixel programs what only one side of a select reads runs
+/// behind a branch (`victory_shader::emit::Options::guarded_work`). `1`
+/// [`GUARDED`], `2` [`GUARDED_MORE`] too, `all`, or a list of hashes.
+pub(crate) fn guarded_work_for(container: &[u8]) -> bool {
+    static ASKED: OnceLock<Option<Programs>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            const WHAT: &str = "in these programs reads and arithmetic only some lanes want wait behind a branch";
+            let more: Vec<&str> = GUARDED.into_iter().chain(GUARDED_MORE).collect();
+            guarded_of(std::env::var("VICTORY_GUARDED_WORK").ok().as_deref(), &more).map(|p| {
+                tracing::info!(programs = ?p, "VICTORY_GUARDED_WORK: {WHAT}");
+                p
+            })
+        })
+        .as_ref()
+        .is_some_and(|p| p.take(&blake3::hash(container).to_hex()[..16]))
+}
+
+fn guarded_of(value: Option<&str>, more: &[&str]) -> Option<Programs> {
+    let (value, own) = if value.map(str::trim) == Some("2") { (Some("1"), more) } else { (value, &GUARDED[..]) };
+    Programs::of(value, own).unwrap_or_else(|list| {
+        tracing::warn!(list, "VICTORY_GUARDED_WORK is neither 0, 1, 2, all nor a list of 16-digit hashes: off");
+        None
+    })
+}
+
+/// The programs `VICTORY_METAL_CONSTANTS=1` takes: the compute programs among
+/// the title's forty dearest. (One that empties its scalar cache is left as it
+/// was by the translator, whatever list it is on.)
+const CONSTANTS: [&str; 28] = [
+    "191ecaed66eea3b1",
+    "34fb51b8a0312e82",
+    "3b471c122be79b3e",
+    "3b47ec04e064477f",
+    "4e65e4280be47b4b",
+    "63381c3250b287fa",
+    "660814153af43185",
+    "6a04b371a8e26853",
+    "6b176df5514d9a3f",
+    "71883e40620a567a",
+    "764ca63daec9c616",
+    "776d835da5ffa646",
+    "7de0f9db96ddd295",
+    "84eafa50504bc9ef",
+    "8bbcbda6008eaa37",
+    "9146291b38ea9ce1",
+    "915ed81ea580a276",
+    "922e1d0ee1e19a85",
+    "982f3cccd5c04294",
+    "ab5455fc6abb804f",
+    "b8f3f7979d6bbc50",
+    "bad01f53f53248e5",
+    "bc6ca78d5425c179",
+    "be6ce5d849d51127",
+    "c7feccae4e01e454",
+    "c9da71da40af2e28",
+    "f0c91b4d2578f5bf",
+    "f8f50ab85e7b10bb",
+];
+
+/// mac: `VICTORY_METAL_CONSTANTS` (off by default, not measured in the game): in
+/// these compute programs the constants of a table or the heap are read as
+/// Metal's constant memory (`victory_shader::emit::Options::native_constants`,
+/// from a patch sent to the project). `1` [`CONSTANTS`], `all`, or a list of
+/// hashes. A constant buffer is read with no bounds, so only programs that are
+/// built without the checks already have it, and only with
+/// `VICTORY_METAL_NULL_GUARD=1`: an entry that names no memory has zeros of
+/// ours behind it.
+pub(crate) fn native_constants_for(container: &[u8]) -> bool {
+    static ASKED: OnceLock<Option<Programs>> = OnceLock::new();
+    let hash = || blake3::hash(container).to_hex()[..16].to_owned();
+    ASKED
+        .get_or_init(|| {
+            let programs = constants_of(std::env::var("VICTORY_METAL_CONSTANTS").ok().as_deref())?;
+            #[cfg(windows)]
+            let there = crate::metal::on() && crate::metal::pages::null_guard();
+            #[cfg(not(windows))]
+            let there = false;
+            if !there {
+                tracing::warn!("VICTORY_METAL_CONSTANTS does nothing: it needs VICTORY_GPU=metal and VICTORY_METAL_NULL_GUARD=1");
+                return None;
+            }
+            tracing::info!(programs = ?programs, "VICTORY_METAL_CONSTANTS: in these programs constants at a fixed offset are read as Metal's constant memory");
+            Some(programs)
+        })
+        .as_ref()
+        .is_some_and(|p| {
+            let hash = hash();
+            p.take(&hash) && nobounds_all_hash(&hash)
+        })
+}
+
+fn constants_of(value: Option<&str>) -> Option<Programs> {
+    Programs::of(value, &CONSTANTS).unwrap_or_else(|list| {
+        tracing::warn!(list, "VICTORY_METAL_CONSTANTS is neither 0, 1, all nor a list of 16-digit hashes: off");
+        None
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn metal_constants_take_the_programs_they_name() {
+    assert!(CONSTANTS.iter().all(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit())));
+    let count = |value: &str| match constants_of(Some(value)) {
+        Some(Programs::These(l)) => l.len(),
+        Some(Programs::All) => usize::MAX,
+        None => 0,
+    };
+    assert_eq!(["", "0", "1", "all", "0123456789abcdef", "2"].map(count), [0, 0, CONSTANTS.len(), usize::MAX, 1, 0]);
+}
+
+/// The programs `VICTORY_JOINT_GUARDS=1` takes: those of the title's forty
+/// dearest with two texture reads or more that several conditions guard.
+const JOINT: [&str; 9] = [
+    "34fb51b8a0312e82",
+    "3b47ec04e064477f",
+    "4e65e4280be47b4b",
+    "660814153af43185",
+    "982f3cccd5c04294",
+    "f8f50ab85e7b10bb",
+    "1cd9bc634417a981",
+    "b37565055f2f7d3b",
+    "cc6def9058a4bc0a",
+];
+
+/// mac: `VICTORY_JOINT_GUARDS` (off by default, not measured in the game): in
+/// these compute and pixel programs texture reads that several selects take,
+/// each on its own condition, wait behind a branch on whether any holds
+/// (`victory_shader::emit::Options::joint_arms`). `1` [`JOINT`], `all`, or a
+/// list of hashes.
+pub(crate) fn joint_arms_for(container: &[u8]) -> bool {
+    static ASKED: OnceLock<Option<Programs>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            joint_of(std::env::var("VICTORY_JOINT_GUARDS").ok().as_deref()).map(|p| {
+                tracing::info!(programs = ?p, "VICTORY_JOINT_GUARDS: in these programs reads several conditions guard wait behind a branch on any of them");
+                p
+            })
+        })
+        .as_ref()
+        .is_some_and(|p| p.take(&blake3::hash(container).to_hex()[..16]))
+}
+
+fn joint_of(value: Option<&str>) -> Option<Programs> {
+    Programs::of(value, &JOINT).unwrap_or_else(|list| {
+        tracing::warn!(list, "VICTORY_JOINT_GUARDS is neither 0, 1, all nor a list of 16-digit hashes: off");
+        None
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn joint_guards_take_the_programs_they_name() {
+    assert!(JOINT.iter().all(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit())));
+    let count = |value: &str| match joint_of(Some(value)) {
+        Some(Programs::These(l)) => l.len(),
+        Some(Programs::All) => usize::MAX,
+        None => 0,
+    };
+    assert_eq!(["", "0", "1", "all", "0123456789abcdef", "2"].map(count), [0, 0, 9, usize::MAX, 1, 0]);
+    assert_eq!(joint_of(None), None);
+}
+
+#[cfg(test)]
+#[test]
+fn guarded_work_takes_the_programs_it_names() {
+    let more: Vec<&str> = GUARDED.into_iter().chain(GUARDED_MORE).collect();
+    assert!(more.iter().all(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit())), "{more:?}");
+    let count = |value: &str| match guarded_of(Some(value), &more) {
+        Some(Programs::These(l)) => l.len(),
+        Some(Programs::All) => usize::MAX,
+        None => 0,
+    };
+    assert_eq!(["", "0", "1", "2", "all", "0123456789abcdef", "3", "012"].map(count), [0, 0, 6, 13, usize::MAX, 1, 0, 0]);
+    assert_eq!(guarded_of(None, &more), None);
+}
+
+/// Says, the first time each program of a list is translated or read from the
+/// cache, whether the switch changed it (`changed` translates it without), and
+/// how many of the list have been met and changed so far: the last such line
+/// has the run's counts. (Not with `all`: thousands would be translated again.)
+pub(crate) fn contract_met(container: &[u8], cached: bool, changed: impl FnOnce() -> bool) {
+    let Some(Programs::These(list)) = contract_programs() else { return };
+    static MET: std::sync::Mutex<std::collections::BTreeMap<String, bool>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    let hash = blake3::hash(container).to_hex()[..16].to_owned();
+    if MET.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&hash) {
+        return;
+    }
+    let changed = changed();
+    let mut met = MET.lock().unwrap_or_else(|e| e.into_inner());
+    if met.insert(hash.clone(), changed).is_some() {
+        return;
+    }
+    let all_changed = met.values().filter(|c| **c).count();
+    tracing::info!(hash, changed, cached, listed = list.len(), met = met.len(), all_changed, "VICTORY_FLOAT_CONTRACT: a program of the list is made");
+}
+
+/// Counts a translation of the run made with `VICTORY_SHADER_CLEAN` (`clean`)
+/// or with `VICTORY_NOFENCE` (`nofence`: compute programs alone), and whether
+/// it was `cached`; says so at every power of two of either, so that the log
+/// has that the switch reached the programs. (One the switch leaves as it was
+/// counts too, and so does one asked for twice. `VICTORY_NOFENCE=1`, which
+/// the profile for a Max had before, says nothing here: its log stays.)
+pub(crate) fn made_with(clean: bool, nofence: bool, cached: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+    static MADE: [[AtomicU64; 2]; 2] = [const { [const { AtomicU64::new(0) }; 2] }; 2];
+    static PROFILES: OnceLock<bool> = OnceLock::new();
+    let nofence = nofence && !*PROFILES.get_or_init(|| std::env::var("VICTORY_NOFENCE").is_ok_and(|v| v == "1"));
+    for (asked, [all, from_cache], name) in [(clean, &MADE[0], "VICTORY_SHADER_CLEAN"), (nofence, &MADE[1], "VICTORY_NOFENCE")] {
+        if !asked {
+            continue;
+        }
+        let from_cache = from_cache.fetch_add(u64::from(cached), Relaxed) + u64::from(cached);
+        let programs = all.fetch_add(1, Relaxed) + 1;
+        if programs.is_power_of_two() {
+            tracing::info!(programs, from_cache, "{name}: programs translated with it so far");
+        }
+    }
+}
+
+/// The 40 programs that took most of the GPU's time in the game (M1 Max,
+/// December 2026), dearest first.
+const DEAREST: [&str; 40] = [
+    "1cd9bc634417a981", "f8f50ab85e7b10bb", "922e1d0ee1e19a85", "43e24028d4a1faef", "8bbcbda6008eaa37", "63381c3250b287fa",
+    "c9da71da40af2e28", "776d835da5ffa646", "7de0f9db96ddd295", "3b47ec04e064477f", "6318f669e4f17d65", "144249440a4b420e",
+    "15c34c906ac8b908", "ab5455fc6abb804f", "f0c91b4d2578f5bf", "be6ce5d849d51127", "34fb51b8a0312e82", "c7feccae4e01e454",
+    "660814153af43185", "3b471c122be79b3e", "b37565055f2f7d3b", "71883e40620a567a", "191ecaed66eea3b1", "bad01f53f53248e5",
+    "915ed81ea580a276", "64ea0f3428db6a24", "764ca63daec9c616", "9146291b38ea9ce1", "4e65e4280be47b4b", "6a04b371a8e26853",
+    "b8f3f7979d6bbc50", "982f3cccd5c04294", "6b176df5514d9a3f", "68cf7088c42fc83f", "573d1857e903fab5", "9dcda1bc6480b5bc",
+    "2d0cace65bc05bb2", "84eafa50504bc9ef", "bc6ca78d5425c179", "cc6def9058a4bc0a",
+];
+
+/// What the run has seen of the switches that note what they changed.
+#[derive(Default)]
+struct Switched {
+    met: std::collections::HashSet<[u8; 8]>,
+    /// By switch: programs changed, and those of [`DEAREST`].
+    changed: [[usize; 2]; victory_shader::emit::switched::NAMES.len()],
+}
+
+impl Switched {
+    /// A program and the switches that changed it: which switches' counts the
+    /// log is to have now (every power of two, and each of [`DEAREST`]), and
+    /// whether the program is one of those. `None` if it was met before.
+    fn meet(&mut self, hash: &blake3::Hash, changed_by: u32) -> Option<(Vec<usize>, bool)> {
+        if !self.met.insert(hash.as_bytes()[..8].try_into().expect("8 bytes")) {
+            return None;
+        }
+        let dear = DEAREST.contains(&&hash.to_hex()[..16]);
+        let mut say = Vec::new();
+        for (n, [all, dearest]) in self.changed.iter_mut().enumerate() {
+            if changed_by >> n & 1 != 0 {
+                *all += 1;
+                *dearest += usize::from(dear);
+                if dear || all.is_power_of_two() {
+                    say.push(n);
+                }
+            }
+        }
+        Some((say, dear))
+    }
+}
+
+/// Counts the programs each of the newer switches changed
+/// (`victory_shader::emit::switched`), translated now or taken from the cache,
+/// and says so: the last line of a switch has its counts, and each program of
+/// [`DEAREST`] has a line of its own whether changed or not. A switch without
+/// a line changed nothing. (Not the pixel programs linked with mesh programs,
+/// which another cache keeps.)
+pub(crate) fn switched_met(container: &[u8], changed_by: u32, from_cache: bool) {
+    static SWITCHED: std::sync::Mutex<Option<Switched>> = std::sync::Mutex::new(None);
+    let hash = blake3::hash(container);
+    let mut switched = SWITCHED.lock().unwrap_or_else(|e| e.into_inner());
+    let switched = switched.get_or_insert_default();
+    let Some((say, dear)) = switched.meet(&hash, changed_by) else { return };
+    let names = victory_shader::emit::switched::NAMES;
+    if dear {
+        let by: Vec<&str> = (0..names.len()).filter(|n| changed_by >> n & 1 != 0).map(|n| names[n]).collect();
+        tracing::info!(hash = &hash.to_hex()[..16], by = by.join(" "), from_cache, "one of the dearest programs is made: the switches that changed it");
+    }
+    for n in say {
+        let [programs, dearest] = switched.changed[n];
+        tracing::info!(programs, dearest, met = switched.met.len(), "{}: programs changed so far", names[n]);
+    }
+}
+
 /// mac: which compute programs read the constants of their loops once a
 /// thread group (`victory_shader::emit::Options::loop_constants`):
 /// `VICTORY_LOOP_CONSTANTS=1` every one the rule takes, or a list of the
@@ -643,13 +1062,17 @@ pub(crate) enum Second {
     /// With lockstep slots of their own, the programs `=all` changes and the
     /// run's list leaves out ([`site_slots_rest`]).
     SlotsAll = 6,
+    /// With the run's clean-up passes ([`shader_clean`]).
+    Clean = 7,
+    /// With two console lanes to a thread ([`lane_pairs_programs`]).
+    Pairs = 8,
 }
 
 impl Second {
     /// Whether a program `VICTORY_METAL_NOBOUNDS` lists is made the second way
     /// too (both ways without bounds checks).
     pub(crate) fn with_nobounds(self) -> bool {
-        matches!(self, Second::NoFence | Second::Slots | Second::Bounds | Second::SlotsAll)
+        matches!(self, Second::NoFence | Second::Slots | Second::Bounds | Second::SlotsAll | Second::Clean | Second::Pairs)
     }
 }
 
@@ -759,6 +1182,9 @@ pub(crate) fn second_asked(which: Second, hash: &str) -> bool {
         Second::Slots => site_slots_programs().is_some_and(|p| p.take(hash)),
         Second::Bounds => nobounds_all_takes(hash),
         Second::SlotsAll => site_slots_rest(hash),
+        // (Every one; those the passes leave as they are get no second.)
+        Second::Clean => true,
+        Second::Pairs => lane_pairs_programs().is_some_and(|p| p.take(hash)),
     }
 }
 
@@ -771,6 +1197,9 @@ pub(crate) fn second_asked(which: Second, hash: &str) -> bool {
 /// every other 64 presents. And `=slots_all` with `VICTORY_HALVES_SITE_SLOTS`
 /// `1` or a list: every program is translated as without the halves, and in
 /// the other half those run too that only `all` has ([`site_slots_rest`]).
+/// And `=clean` with `VICTORY_SHADER_CLEAN=1`, in every other 64 presents:
+/// graphics programs are without the passes in both halves.
+/// And `=pairs` with `VICTORY_LANE_PAIRS`.
 pub(crate) fn ab_second() -> Option<Second> {
     static SECOND: OnceLock<Option<Second>> = OnceLock::new();
     *SECOND.get_or_init(|| match std::env::var("VICTORY_METAL_AB").ok().as_deref().map(str::trim) {
@@ -778,14 +1207,16 @@ pub(crate) fn ab_second() -> Option<Second> {
         Some("loops") if loop_constants() => Some(Second::Loops),
         Some("nofence") if nofence() => Some(Second::NoFence),
         Some("slots") if site_slots() => Some(Second::Slots),
+        Some("pairs") if lane_pairs() => Some(Second::Pairs),
         Some("bounds_all") if nobounds_all() => Some(Second::Bounds),
         Some("slots_all") if matches!(site_slots_programs(), Some(Programs::These(_))) => Some(Second::SlotsAll),
         Some("slots_all") => {
             tracing::warn!("VICTORY_METAL_AB=slots_all does nothing: VICTORY_HALVES_SITE_SLOTS is neither 1 nor a list");
             None
         }
-        Some(ab @ ("rcp" | "loops" | "nofence" | "slots")) => {
-            tracing::warn!(ab, "VICTORY_METAL_AB does nothing: its switch (VICTORY_RCP_FAST=1, VICTORY_LOOP_CONSTANTS, VICTORY_NOFENCE, VICTORY_HALVES_SITE_SLOTS) is off");
+        Some("clean") if shader_clean() != 0 => Some(Second::Clean),
+        Some(ab @ ("rcp" | "loops" | "nofence" | "slots" | "clean" | "pairs")) => {
+            tracing::warn!(ab, "VICTORY_METAL_AB does nothing: its switch (VICTORY_RCP_FAST=1, VICTORY_LOOP_CONSTANTS, VICTORY_NOFENCE, VICTORY_HALVES_SITE_SLOTS, VICTORY_SHADER_CLEAN=1, VICTORY_LANE_PAIRS) is off");
             None
         }
         _ => None,
@@ -841,6 +1272,454 @@ pub(crate) fn rcp_fast() -> bool {
     })
 }
 
+/// mac: a number a compute program compares with one constant after another
+/// is looked up in a table (`victory_shader::emit::Options::number_chains`).
+/// Only with `VICTORY_NUMBER_CHAINS=1`, until measured.
+pub(crate) fn number_chains() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_NUMBER_CHAINS").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_NUMBER_CHAINS=1: compute programs look a number up in a table where they compared it with eight constants or more, one after another");
+        }
+        on
+    })
+}
+
+/// mac: in a loop over lamps each lane takes the next of its own, not the
+/// wave's (`victory_shader::emit::Options::own_lamps`). Only with
+/// `VICTORY_OWN_LAMPS=1`, until measured.
+pub(crate) fn own_lamps() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_OWN_LAMPS").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_OWN_LAMPS=1: in a loop over the wave's lamps each lane takes the next of its own");
+        }
+        on
+    })
+}
+
+/// mac: a value chosen by several conditions is taken where a branch said one
+/// of them holds (`victory_shader::emit::Options::guard_chains`). Only with
+/// `VICTORY_GUARD_CHAINS=1`, until measured.
+pub(crate) fn guard_chains() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_GUARD_CHAINS").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_GUARD_CHAINS=1: guards that a branch on all their conditions settled are left out");
+        }
+        on
+    })
+}
+
+/// mac: the address of a dword next to one read already is that one's with bits
+/// set, not a sum (`victory_shader::emit::Options::low_or`, from Florida,
+/// GPL-3.0). Only with `VICTORY_LOW_OR=1`, until measured.
+pub(crate) fn low_or() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_LOW_OR").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_LOW_OR=1: buffer addresses next to one another are made by setting bits, where these are known to be 0");
+        }
+        on
+    })
+}
+
+/// mac: what the view-stride table says of a typed buffer is read once, before
+/// the first branch where that is safe
+/// (`victory_shader::emit::Options::typed_fuse`, from Florida, GPL-3.0). Only
+/// with `VICTORY_TYPED_FUSE=1`, until measured.
+pub(crate) fn typed_fuse() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_TYPED_FUSE").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_TYPED_FUSE=1: the formats of typed buffers are read before a program branches, and reads that ask the same of one branch once");
+        }
+        on
+    })
+}
+
+/// mac: a check of group memory's bounds that no thread can fail is not made
+/// (`victory_shader::emit::Options::lds_bounds`, after Florida, GPL-3.0). Only
+/// with `VICTORY_LDS_BOUNDS=1`, until measured.
+pub(crate) fn lds_bounds() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_LDS_BOUNDS").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_LDS_BOUNDS=1: checks of group memory's bounds that always hold are left out");
+        }
+        on
+    })
+}
+
+/// The programs that pick the groups of far trees to draw (CS_Slod_Batch*):
+/// BatchCull, BatchCull_ImposterOnly, BatchCullReflect, BatchNoCull,
+/// BatchCull_ValidateInst and BatchCull_ValidateInstInv. The list is
+/// larp-macos's (50e7f89c, GPL-3.0).
+const FAR_TREES: [&str; 6] = ["1c4b3c0547e3e6fa", "651c3e09492461e5", "038bdace6570bb21", "508bd37c5156bbe2", "a80875c42562d595", "67988243e32ad516"];
+
+/// mac: whether the program in `container` is one of [`FAR_TREES`] and
+/// `VICTORY_FAR_TREES_FENCE=1` is set (off by default): the halves of its groups
+/// meet before one thread closes the batch, and their meetings fence buffers
+/// (`victory_shader::emit::Options::fenced_counts`).
+pub(crate) fn fenced_counts_for(container: &[u8]) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_FAR_TREES_FENCE").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_FAR_TREES_FENCE=1: the six programs that pick the far trees' groups wait for both halves' counts");
+        }
+        on
+    });
+    on && FAR_TREES.contains(&&blake3::hash(container).to_hex()[..16])
+}
+
+/// The compute programs that read title memory and mark the pages no copy
+/// holds, by the first 16 digits of their hash: those of the title's 5495 whose
+/// translation marks a read (`both_forms_tests`, `VICTORY_FORMS_SET=marks`),
+/// each more than one.
+/// Another that does is left as it is.
+const MEMORY_MARKS: &str = include_str!("metal/title_memory_marks.txt");
+
+/// Those of [`MEMORY_MARKS`] never seen to miss a page on made-up inputs
+/// (5,000; `both_forms_tests::the_same_pages_marked`), so not shown to mark the
+/// same: only with `VICTORY_MEMORY_MARKS_ONCE=all`.
+const MEMORY_MARKS_UNSEEN: [&str; 1] = ["be59cd593738e557"];
+
+/// Whether `VICTORY_MEMORY_MARKS_ONCE` of `value` is for the program of `hash`
+/// (the first 16 digits): `1` for those of [`MEMORY_MARKS`] shown to mark the
+/// same pages, `all` for every one.
+fn marks_once(value: Option<&str>, hash: &str) -> bool {
+    let all = value == Some("all");
+    (all || setting(value, false) && !MEMORY_MARKS_UNSEEN.contains(&hash)) && MEMORY_MARKS.lines().any(|h| h == hash)
+}
+
+/// mac: whether the reads' marks of the program in `container` stand behind one
+/// branch a block (`victory_shader::emit::Options::memory_marks_once`):
+/// [`marks_once`] of the environment's value (off by default).
+pub(crate) fn memory_marks_once_for(container: &[u8]) -> bool {
+    static VALUE: OnceLock<Option<String>> = OnceLock::new();
+    let value = VALUE.get_or_init(|| {
+        let value = std::env::var("VICTORY_MEMORY_MARKS_ONCE").ok().filter(|v| v == "1" || v == "all");
+        if let Some(v) = &value {
+            tracing::info!("VICTORY_MEMORY_MARKS_ONCE={v}: a block's reads of title memory mark the pages missed behind one branch");
+        }
+        value
+    });
+    value.is_some() && marks_once(value.as_deref(), &blake3::hash(container).to_hex()[..16])
+}
+
+#[cfg(test)]
+#[test]
+fn an_unproven_program_wants_all() {
+    let (unseen, other) = (MEMORY_MARKS_UNSEEN[0], "0f93");
+    let other = MEMORY_MARKS.lines().find(|h| h.starts_with(other)).expect("one of the list");
+    assert!(MEMORY_MARKS_UNSEEN.iter().all(|u| MEMORY_MARKS.lines().any(|h| h == *u)));
+    for (value, seen, all) in [(None, false, false), (Some("0"), false, false), (Some("1"), true, false), (Some("all"), true, true)] {
+        assert_eq!((marks_once(value, other), marks_once(value, unseen)), (seen, all), "{value:?}");
+        assert!(!marks_once(value, "0123456789abcdef"));
+    }
+}
+
+/// mac: a read made before in the same block is not made again past a store to
+/// group memory (`victory_shader::emit::Options::srv_gvn`, after Florida,
+/// GPL-3.0). Only with `VICTORY_SRV_GVN=1`, until measured.
+pub(crate) fn srv_gvn() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_SRV_GVN").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_SRV_GVN=1: a read made before is not made again past a store to group memory");
+        }
+        on
+    })
+}
+
+/// mac: the search for the first cascade of the sun's shadow that holds a point
+/// ends when it is found (`victory_shader::emit::Options::first_cascade`, the
+/// idea from larp-macos, GPL-3.0). Only with `VICTORY_FIRST_CASCADE=1`, until
+/// measured.
+pub(crate) fn first_cascade() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_FIRST_CASCADE").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_FIRST_CASCADE=1: the search for a point's shadow cascade ends when it is found");
+        }
+        on
+    })
+}
+
+/// mac: a logarithm or the like of where a loop's round starts is the last
+/// round's of where it ended (`victory_shader::emit::Options::last_step`, the
+/// idea from larp-macos, GPL-3.0). Only with `VICTORY_LAST_STEP=1`, until
+/// measured.
+pub(crate) fn last_step() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_LAST_STEP").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_LAST_STEP=1: a loop's round starts with what the one before worked out of its end");
+        }
+        on
+    })
+}
+
+/// mac: a power of -1.5 is the cube of a reciprocal root
+/// (`victory_shader::emit::Options::root_powers`, the idea from larp-macos,
+/// GPL-3.0). The last bits differ. Only with `VICTORY_ROOT_POWERS=1`, until
+/// measured.
+pub(crate) fn root_powers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_ROOT_POWERS").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_ROOT_POWERS=1: a power of -1.5 is the cube of a reciprocal root");
+        }
+        on
+    })
+}
+
+/// mac: what more the host may do with a program's own sums and products
+/// (`victory_shader::emit::Options::fast_floats`): `VICTORY_DXIL_FAST_MATH=1`
+/// fuse them, `full` reorder them and take NaNs and infinities for never there too (the
+/// WinMac port's `DXIL_FAST_MATH`). Off by default, not measured in the game;
+/// either may show as spots.
+pub(crate) fn fast_floats() -> victory_shader::emit::FastFloats {
+    use victory_shader::emit::FastFloats;
+    static HOW: OnceLock<FastFloats> = OnceLock::new();
+    *HOW.get_or_init(|| {
+        let how = fast_floats_of(std::env::var("VICTORY_DXIL_FAST_MATH").ok().as_deref());
+        if how != FastFloats::Off {
+            tracing::warn!("VICTORY_DXIL_FAST_MATH: the host may fuse the programs' own sums and products and more ({how:?}; not exact)");
+        }
+        how
+    })
+}
+
+fn fast_floats_of(value: Option<&str>) -> victory_shader::emit::FastFloats {
+    use victory_shader::emit::FastFloats;
+    match value {
+        Some("1") => FastFloats::Near,
+        Some("full") => FastFloats::Every,
+        _ => FastFloats::Off,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn fast_floats_are_asked_for_by_name() {
+    use victory_shader::emit::FastFloats::*;
+    for (value, how) in [(None, Off), (Some("0"), Off), (Some(""), Off), (Some("2"), Off), (Some("1"), Near), (Some("full"), Every)] {
+        assert_eq!(fast_floats_of(value), how, "{value:?}");
+    }
+}
+
+/// mac: with `VICTORY_LEGACY_MUL=plain`, zero times an infinity the program
+/// made itself is 0 again (`victory_shader::emit::Options::legacy_zero`, after
+/// WinMac's #653, GPL-3.0). Only with `VICTORY_LEGACY_ZERO=1`, until measured.
+pub(crate) fn legacy_zero() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_LEGACY_ZERO").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_LEGACY_ZERO=1: zero times an infinity a program made itself is 0");
+        }
+        on
+    })
+}
+
+/// mac: normalized codes read by a typed buffer load become numbers by two
+/// products (`victory_shader::emit::Options::norm_products`, after the WinMac
+/// port's c497761, GPL-3.0). The same bits. Only with
+/// `VICTORY_NORM_PRODUCTS=1`, until measured.
+pub(crate) fn norm_products() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_NORM_PRODUCTS").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_NORM_PRODUCTS=1: normalized buffer codes become numbers by two products");
+        }
+        on
+    })
+}
+
+/// mac: the far lamps' programs read the shapes of their light from an array
+/// of cubes, as the title binds it, and not from a plain 2D array
+/// (`victory_shader::emit::Options::cube_arrays`, from the WinMac port's
+/// 57c102c6 by Petre (kali113), GPL-3.0). Only with `VICTORY_CUBE_ARRAYS=1`:
+/// it changes the picture.
+pub(crate) fn cube_arrays() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_CUBE_ARRAYS").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_CUBE_ARRAYS=1: the far lamps' programs read their light's shapes as an array of cubes");
+        }
+        on
+    })
+}
+
+/// Log only: says once of each of the far lamps' programs that the run has it
+/// with `VICTORY_CUBE_ARRAYS=1`, by itself or `linked` with a mesh program.
+pub(crate) fn cube_arrays_met(hash: blake3::Hash, linked: bool, from_cache: bool) {
+    static MET: std::sync::Mutex<std::collections::BTreeSet<([u8; 32], bool)>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    if MET.lock().unwrap_or_else(|e| e.into_inner()).insert((*hash.as_bytes(), linked)) {
+        tracing::info!(hash = &hash.to_hex()[..16], linked, from_cache, "VICTORY_CUBE_ARRAYS: a far lamps' program reads its light's shape from an array of cubes");
+    }
+}
+
+/// mac: the main shading takes its slopes as derivatives, not from reads of
+/// the lanes beside (`victory_shader::emit::Options::quad_slopes`, the idea
+/// from vodka-macos, GPL-3.0). Only with `VICTORY_QUAD_SLOPES=1`: it may change
+/// the picture.
+pub(crate) fn quad_slopes() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_QUAD_SLOPES").ok().as_deref(), false);
+        if on && !quad_swap() {
+            tracing::warn!("VICTORY_QUAD_SLOPES=1 does nothing: it needs VICTORY_QUAD_SWAP=1");
+            return false;
+        }
+        if on {
+            tracing::info!("VICTORY_QUAD_SLOPES=1: the main shading takes its slopes as derivatives");
+        }
+        on
+    })
+}
+
+/// Log only: says once that the run has that program with
+/// `VICTORY_QUAD_SLOPES=1`, by itself or `linked` with a mesh program, and of a
+/// translation made now how many slopes are derivatives (10 are to be).
+pub(crate) fn quad_slopes_met(linked: bool, from_cache: bool) {
+    static MET: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
+    MET[usize::from(linked)].call_once(|| {
+        let slopes = (!from_cache).then(victory_shader::emit::quad_slopes_made);
+        tracing::info!(linked, from_cache, ?slopes, "VICTORY_QUAD_SLOPES: the main shading is here");
+    });
+}
+
+/// mac: a choice the way there made already is a join
+/// (`victory_shader::emit::Options::decided_selects`, after HybridMac by
+/// bobaknabe, GPL-3.0). Only with `VICTORY_DECIDED_SELECTS`, until measured:
+/// `1` or `all` every program, or a list of hashes.
+fn decided_programs() -> Option<&'static Programs> {
+    static ASKED: OnceLock<Option<Programs>> = OnceLock::new();
+    ASKED
+        .get_or_init(|| {
+            let programs = decided_of(std::env::var("VICTORY_DECIDED_SELECTS").ok().as_deref())?;
+            match &programs {
+                Programs::All => tracing::info!("VICTORY_DECIDED_SELECTS=1: a choice the way there made already is a join"),
+                Programs::These(l) => tracing::info!(programs = l.len(), "VICTORY_DECIDED_SELECTS: in these programs a choice the way there made already is a join"),
+            }
+            Some(programs)
+        })
+        .as_ref()
+}
+
+fn decided_of(value: Option<&str>) -> Option<Programs> {
+    // (`1` was every program before there were lists.)
+    let value = if value.map(str::trim) == Some("1") { Some("all") } else { value };
+    Programs::of(value, &[]).unwrap_or_else(|list| {
+        tracing::warn!(list, "VICTORY_DECIDED_SELECTS is neither 0, 1, all nor a list of 16-digit hashes: off");
+        None
+    })
+}
+
+/// [`decided_programs`] of every program, those linked with a mesh program too.
+pub(crate) fn decided_selects() -> bool {
+    decided_programs() == Some(&Programs::All)
+}
+
+/// [`decided_programs`] of the program the title's 16 digits `hash` name, asked
+/// by the title's pipelines alone (`crate::pipeline::Shader`). (No list reaches
+/// the programs linked with a mesh program, as with `VICTORY_GUARDED_WORK`, nor
+/// a mesh program's compute form, nor `victory translate --cache`.)
+#[cfg(windows)]
+pub(crate) fn decided_selects_for(hash: &str) -> bool {
+    decided_programs().is_some_and(|p| p.take(hash))
+}
+
+#[cfg(test)]
+#[test]
+fn decided_selects_take_the_programs_they_name() {
+    let these = |l: &[&str]| Some(Programs::These(l.iter().map(|h| (*h).to_owned()).collect()));
+    for value in [None, Some(""), Some("0"), Some("2"), Some("012"), Some("0123456789abcdef,x")] {
+        assert_eq!(decided_of(value), None, "{value:?}");
+    }
+    for value in ["1", " 1 ", "all", "ALL"] {
+        assert_eq!(decided_of(Some(value)), Some(Programs::All), "{value}");
+    }
+    let two = decided_of(Some("0123456789ABCDEF, fedcba9876543210"));
+    assert_eq!(two, these(&["0123456789abcdef", "fedcba9876543210"]));
+    let two = two.unwrap();
+    assert!(two.take("fedcba9876543210") && !two.take("fedcba9876543211"));
+}
+
+/// mac: two barriers of a block with no memory touched between them are one
+/// (`victory_shader::emit::Options::barrier_pairs`, after HybridMac by
+/// bobaknabe, GPL-3.0). Only with `VICTORY_BARRIER_PAIRS=1`, until measured.
+pub(crate) fn barrier_pairs() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_BARRIER_PAIRS").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_BARRIER_PAIRS=1: two barriers with no memory touched between them are one");
+        }
+        on
+    })
+}
+
+/// mac: whether a number is infinite, a NaN, finite or zero is asked of its
+/// bits by one integer compare (`victory_shader::emit::Options::class_bits`).
+/// Only with `VICTORY_CLASS_BITS=1`, until measured.
+pub(crate) fn class_bits() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_CLASS_BITS").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_CLASS_BITS=1: v_cmp_class of an infinity, a NaN, either, neither or a zero is one integer compare");
+        }
+        on
+    })
+}
+
+/// mac: a 16-bit float the title rounds to nearest is rounded so
+/// (`victory_shader::emit::Options::f16_nearest`); Apple's converter rounds
+/// toward zero otherwise. Only with `VICTORY_F16_NEAREST=1` and
+/// `VICTORY_F16_HOST=1`, until seen in the game.
+pub(crate) fn f16_nearest() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_F16_NEAREST").ok().as_deref(), false);
+        if on && f16_host() {
+            tracing::info!("VICTORY_F16_NEAREST=1: a 16-bit float the program rounds to nearest even is a native narrowing");
+        } else if on {
+            tracing::warn!("VICTORY_F16_NEAREST=1 changes nothing without VICTORY_F16_HOST=1");
+        }
+        on && f16_host()
+    })
+}
+
+/// The programs whose 16-bit floats overflow to an infinity with
+/// `VICTORY_F16_NEAREST=1`, as on the console: read through on 26 December
+/// 2026, their narrowed numbers are weights, distances, fractions and unit
+/// vectors, or the title limits them itself. Any other keeps the limit of
+/// 65,504 it had: an infinity in something kept from frame to frame would stay.
+/// (c9da71da40af2e28 was read too, and keeps it: four of its numbers come from
+/// a texture whose format is not known.)
+pub(crate) const F16_UNBOUNDED: [&str; 3] = ["1cd9bc634417a981", "3b47ec04e064477f", "71883e40620a567a"];
+
+/// Whether the program in `container` is one of [`F16_UNBOUNDED`].
+pub(crate) fn f16_unbounded_for(container: &[u8]) -> bool {
+    f16_nearest() && F16_UNBOUNDED.contains(&&blake3::hash(container).to_hex()[..16])
+}
+
 /// `VICTORY_FAST_MINMAX`'s rule: on only for `1`.
 fn fast_minmax_rule(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
@@ -879,6 +1758,29 @@ pub(crate) fn postfx() -> victory_shader::emit::Strips {
 /// A `VICTORY_POSTFX_*` switch's rule: the effect is left out only for `0`.
 fn postfx_off(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("0")
+}
+
+#[cfg(test)]
+mod switched_tests {
+    use super::*;
+
+    /// A program counts once, by each switch that changed it; the dearest are
+    /// always told of, the others at powers of two.
+    #[test]
+    fn programs_are_counted_by_the_switches_that_changed_them() {
+        let mut seen = Switched::default();
+        let hash = |n: u8| blake3::hash(&[n]);
+        assert_eq!(seen.meet(&hash(0), 0b11), Some((vec![0, 1], false)));
+        assert_eq!(seen.meet(&hash(0), 0b11), None);
+        assert_eq!(seen.meet(&hash(1), 0), Some((vec![], false)));
+        assert_eq!(seen.meet(&hash(2), 0b10), Some((vec![1], false)));
+        assert_eq!(seen.meet(&hash(3), 0b10), Some((vec![], false)));
+        let mut dear = [0u8; 32];
+        dear[..8].copy_from_slice(&u64::from_str_radix(DEAREST[2], 16).unwrap().to_be_bytes());
+        assert_eq!(seen.meet(&blake3::Hash::from(dear), 0b100), Some((vec![2], true)));
+        assert_eq!((seen.changed[0], seen.changed[1], seen.changed[2]), ([1, 0], [3, 0], [1, 1]));
+        assert_eq!(seen.met.len(), 5);
+    }
 }
 
 #[cfg(test)]
@@ -1101,6 +2003,11 @@ fn nobounds_list() -> &'static [String] {
             }
         }
     })
+}
+
+/// [`nobounds`], for a switch with a file of its own.
+pub(crate) fn hashes(value: &str) -> Result<Vec<String>, String> {
+    nobounds(value)
 }
 
 /// `VICTORY_METAL_NOBOUNDS`'s list, each program once, or its first part
@@ -1803,13 +2710,22 @@ fn shader_opt_wide(value: Option<&str>) -> bool {
 
 /// The clean-up passes over each translated module
 /// (`victory_shader::emit::Options::shader_clean`; from notmytempo's
-/// `emit/bitcode/opt.rs`): `VICTORY_SHADER_CLEAN=1` turns them on, every
-/// pass unless `VICTORY_SHADER_CLEAN_PASSES` names some (a mask of
+/// `emit/bitcode/opt.rs`): `VICTORY_SHADER_CLEAN=1` turns on those five,
+/// unless `VICTORY_SHADER_CLEAN_PASSES` names some (a mask of
 /// `victory_shader::emit::clean`'s bits, decimal or `0x` hex: 1 dead code,
 /// 2 constants and identities, 4 one instruction for one value, 8 what a
-/// branch taken says, 16 one read for one place within a block). Off by
-/// default. Exact: fewer instructions, the same results. It changes every
-/// translation, so the first run with it translates every program again.
+/// branch taken says, 16 one read for one place within a block). Three more
+/// run only where the mask names them (from WinMac #609 and #610): 64 old
+/// values go where nothing reads them, 128 the halves of a wave do not meet
+/// for nothing, 256, with 128, nor for a branch each thread can take by
+/// itself. And two from #611: 512 two ways that join only to part again on the
+/// same condition stay apart, 1024 a branch round a few instructions that may
+/// as well run goes. And, not run in the title yet: 32 a place of the host's own
+/// tables is read once and not again in every block (after WinMac 67a7236), 2048
+/// a read of a wave's first lane of what every lane holds alike is the lane's
+/// own value. Off by default. Exact: fewer instructions, the same results. It
+/// changes every translation, so the first run with it translates every
+/// program again.
 pub(crate) fn shader_clean() -> u32 {
     static PASSES: OnceLock<u32> = OnceLock::new();
     *PASSES.get_or_init(|| {
@@ -1817,14 +2733,14 @@ pub(crate) fn shader_clean() -> u32 {
         let passes = std::env::var("VICTORY_SHADER_CLEAN_PASSES").ok();
         let passes = shader_clean_passes(on.as_deref(), passes.as_deref());
         if passes != 0 {
-            tracing::info!(passes, "VICTORY_SHADER_CLEAN=1: translated modules get the clean-up passes (notmytempo)");
+            tracing::info!(passes, "VICTORY_SHADER_CLEAN=1: translated modules get the clean-up passes (notmytempo, WinMac)");
         }
         passes
     })
 }
 
 /// [`shader_clean`]'s passes from the two variables; 0 (off) unless the
-/// first is `1`, every pass unless the second is a number.
+/// first is `1`, notmytempo's five unless the second is a number.
 fn shader_clean_passes(on: Option<&str>, passes: Option<&str>) -> u32 {
     if on.map(str::trim) != Some("1") {
         return 0;
@@ -1834,7 +2750,7 @@ fn shader_clean_passes(on: Option<&str>, passes: Option<&str>) -> u32 {
         Some(hex) => u32::from_str_radix(hex, 16).ok(),
         None => v.parse().ok(),
     });
-    mask.map_or(all, |m: u32| m & all)
+    mask.map_or(all, |m: u32| m & victory_shader::emit::clean::EVERY)
 }
 
 #[cfg(test)]
@@ -1851,7 +2767,8 @@ mod shader_clean_tests {
         assert_eq!(shader_clean_passes(Some("1"), Some("lots")), all);
         assert_eq!(shader_clean_passes(Some("1"), Some("6")), 6);
         assert_eq!(shader_clean_passes(Some("1"), Some("0x1")), 1);
-        assert_eq!(shader_clean_passes(Some("1"), Some("0xffff")), all);
+        assert_eq!(shader_clean_passes(Some("1"), Some("0xffff")), victory_shader::emit::clean::EVERY);
+        assert_eq!(shader_clean_passes(Some("1"), Some("192")), victory_shader::emit::clean::NEED | victory_shader::emit::clean::MEET);
         assert_eq!(shader_clean_passes(Some("1"), Some("0")), 0);
     }
 }
@@ -2828,7 +3745,7 @@ fn alias_physical_rule(value: Option<&str>) -> (AliasPhysical, bool) {
 }
 
 /// A switch's state: `0` off, `1` on, anything else (and unset) `default`.
-fn setting(value: Option<&str>, default: bool) -> bool {
+pub(crate) fn setting(value: Option<&str>, default: bool) -> bool {
     match value {
         Some("0") => false,
         Some("1") => true,
@@ -3359,6 +4276,29 @@ mod nobounds_tests {
             (true, Some(false), Bounds::Checked),
         ] {
             assert_eq!(bounds_by(listed, all), want, "listed {listed}, all {all:?}");
+        }
+    }
+
+    /// The two pixel programs that blur a makeup into the character's
+    /// decoration count on 0 past the end of the view their weights are in
+    /// (WinMac #678: a face near black without it). So the converter's checks
+    /// stay with them: none of the profiles names them in any list, and its
+    /// mask of the converter's flags has the checks (bit 1). A pixel program
+    /// loses them by `VICTORY_METAL_NOBOUNDS_PS` alone (`pipeline::metal`).
+    #[test]
+    fn the_makeups_blur_keeps_its_checks() {
+        for profile in [
+            include_str!("../../../tools/macos/profile-zverdvd.txt"),
+            include_str!("../../../tools/macos/profile-zverdvd_eco.txt"),
+            include_str!("../../../tools/macos/zverdvd/play-now.txt"),
+        ] {
+            for line in profile.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+                assert!(!["fd67a8f1ed9dbd52", "99c77b686a2d332c"].iter().any(|h| line.contains(h)), "{line}");
+                if let Some(mask) = line.strip_prefix("VICTORY_METAL_MSC_FLAGS=") {
+                    let mask = u64::from_str_radix(mask.trim_start_matches("0x"), 16).expect("a mask");
+                    assert_eq!(mask & 1, 1, "{line}");
+                }
+            }
         }
     }
 

@@ -41,6 +41,8 @@ mod stats;
 mod pause_reads;
 // mac: the reads by half of `VICTORY_METAL_AB=read` (the workers' priority).
 mod read_halves;
+// mac: `VICTORY_DSTORAGE_REREAD=1`, a stream that does not inflate read once more.
+mod reread;
 mod store;
 mod unpack;
 
@@ -183,9 +185,10 @@ extern "system" fn create_status_array(
         "dstorage: status array"
     );
     let entries = (0..capacity).map(|_| AtomicI32::new(S_OK)).collect();
+    let polled = (0..if fifo_on() { capacity } else { 0 }).map(|_| AtomicBool::new(false)).collect();
     let array = Instance::create(
         Object::new("dstorage status array", &STATUS_VTABLE),
-        StatusArray { entries },
+        StatusArray { entries, polled },
     );
     put(out, array)
 }
@@ -329,6 +332,9 @@ static FILE_VTABLE: Methods<8> = Methods([
 
 struct StatusArray {
     entries: Box<[AtomicI32]>,
+    /// mac (`VICTORY_DSTORAGE_FIFO=1`; empty without it): the title has asked
+    /// for the entry while it was pending, since it was queued.
+    polled: Box<[AtomicBool]>,
 }
 
 type Array = *mut Instance<StatusArray>;
@@ -337,10 +343,16 @@ type Array = *mut Instance<StatusArray>;
 /// failure, or success.
 extern "system" fn status_result(this: Array, index: u32) -> HRESULT {
     // SAFETY: an array we created and the title still holds.
-    let entries = &unsafe { &*this }.state.entries;
-    entries
+    let array = &unsafe { &*this }.state;
+    let result = array
+        .entries
         .get(index as usize)
-        .map_or(E_INVALIDARG, |e| e.load(Ordering::Acquire))
+        .map_or(E_INVALIDARG, |e| e.load(Ordering::Acquire));
+    // mac (`VICTORY_DSTORAGE_FIFO=1`): it waits for this one.
+    if result == E_PENDING && let Some(polled) = array.polled.get(index as usize) {
+        polled.store(true, Ordering::Release);
+    }
+    result
 }
 
 /// Grand Theft Auto VI polls this (entry 0, a `Sleep(1)` loop) and never
@@ -539,6 +551,54 @@ struct Lanes {
     oldest: bool,
     order: [u64; 2],
     beside: HashMap<u64, u64>,
+    /// mac (`VICTORY_DSTORAGE_FIFO=1`; `None` without it): [`Fifo`].
+    fifo: Option<Fifo>,
+}
+
+/// mac (`VICTORY_DSTORAGE_FIFO=1`, off by default): the title's real-time
+/// queues (all of its queues are) are read by the read itself: the one
+/// enqueued first over all of them goes first, whatever its batch's entry or
+/// size. But where the title asks for a pending entry of a later queue, up
+/// to [`MOST_AHEAD`] reads of that queue go ahead, one after another, before
+/// the first in line has its turn: somebody stands and waits for that one.
+///
+/// Beside `VICTORY_DSTORAGE_BATCH=oldest`, which goes by the number of a
+/// batch's status entry: the same for whole batches one behind another; other
+/// for queues enqueued into by turns, for reads with no entry behind them yet
+/// (there after every batch, here in their place), and for the entry asked
+/// for. Which class is served, and queues of the other priorities, are as
+/// before; the reads, the workers and the order of the entries too.
+///
+/// From Florida (florida-driving-sim) v0.10.2 (`crates/fds-hle/src/modules/
+/// dstorage.rs`, GPL-3.0-or-later; the entry asked for there from
+/// vodka-macos), without its class of its own and its reads that go ahead of
+/// one waiting for staging.
+#[derive(Default)]
+struct Fifo {
+    /// Reads of a queue asked for that went ahead, one after another.
+    ahead: u8,
+    /// Since the last line: real-time reads started, those of another queue
+    /// than the order without the switch would have taken, and those ahead
+    /// for an entry asked for.
+    counts: [u64; 3],
+}
+
+/// The most of [`Fifo::ahead`].
+const MOST_AHEAD: u8 = 3;
+
+/// `VICTORY_DSTORAGE_FIFO=1`.
+fn fifo_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_DSTORAGE_FIFO").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(
+                "VICTORY_DSTORAGE_FIFO=1: DirectStorage reads the title's real-time queues in the order of the reads, at most {MOST_AHEAD} \
+                 ahead for an entry the title asks for"
+            );
+        }
+        on
+    })
 }
 
 /// The bytes a request counts for among the queues.
@@ -716,6 +776,9 @@ fn auto_submits(honoured: bool, options: u64) -> bool {
 /// A queue's requests in the scheduler.
 struct Lane {
     class: usize,
+    /// mac: of the console's fourth class (priority 2), which here shares the
+    /// third's place ([`Fifo`]).
+    realtime: bool,
     capacity: usize,
     /// Bytes started, for round robin among the lanes of a class.
     clock: u64,
@@ -805,6 +868,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     oldest: batch_order() == 2,
                     order: [0; 2],
                     beside: HashMap::new(),
+                    fifo: fifo_on().then(Fifo::default),
                 }),
                 work: Condvar::new(),
                 finished: Condvar::new(),
@@ -1053,6 +1117,14 @@ impl Lanes {
                         order_line(self.oldest, std::mem::take(&mut self.order), std::mem::take(&mut self.beside), stats::ahead_taken())
                     );
                 }
+                // mac (`VICTORY_DSTORAGE_FIFO=1`): what it changed. (The line above then counts by the batches' choice.)
+                if let Some(fifo) = &mut self.fifo {
+                    let [started, moved, asked] = std::mem::take(&mut fifo.counts);
+                    tracing::info!(
+                        "dstorage line (VICTORY_DSTORAGE_FIFO=1): real-time reads started {started}; {moved} of another queue than the batches' \
+                         order would take; {asked} ahead of the first in line for an entry the title asks for"
+                    );
+                }
             }
             let reading = READING.swap(0, Ordering::Relaxed) as f64 / 1e9;
             tracing::debug!(
@@ -1071,6 +1143,28 @@ impl Lanes {
             self.done = Default::default();
             self.bcpack = Default::default();
             self.since = None;
+        }
+    }
+
+    /// mac (`VICTORY_DSTORAGE_FIFO=1`, [`Fifo`]): the queue to read from where
+    /// the other rules chose the real-time queue `chosen`, and whether it goes
+    /// ahead of the first in line; `None` without the switch and for a queue
+    /// of another priority.
+    fn fifo_next(&self, chosen: u64) -> Option<(u64, bool)> {
+        let fifo = self.fifo.as_ref()?;
+        if !self.lanes.get(&chosen)?.realtime {
+            return None;
+        }
+        let first = |l: &Lane| l.reads.keys().next().copied();
+        let line = || self.lanes.iter().filter(|(_, l)| l.realtime).filter_map(|(&id, l)| Some((first(l)?, id, l)));
+        let (seq, id, _) = line().min_by_key(|&(seq, id, _)| (seq, id))?;
+        // (Of all asked for, the first in line too: where that is the earliest, nothing goes ahead of it.)
+        let asked = line()
+            .filter(|&(first, _, l)| l.statuses.range(first + 1..).any(|(_, status)| status.polled()))
+            .min_by_key(|&(seq, id, _)| (seq, id));
+        match asked.filter(|&(first, _, _)| first > seq && fifo.ahead < MOST_AHEAD) {
+            Some((_, id, _)) => Some((id, true)),
+            None => Some((id, false)),
         }
     }
 
@@ -1107,6 +1201,10 @@ impl Lanes {
         } else {
             of_class.filter_map(|(&id, l)| Some((l.clock, *l.reads.keys().next()?, id))).min()?.2
         };
+        // mac (`VICTORY_DSTORAGE_FIFO=1`): among the real-time queues the read enqueued first instead.
+        let in_line = self.fifo_next(id);
+        let batchs = id;
+        let id = in_line.map_or(id, |(id, _)| id);
         let lane = self.lanes.get_mut(&id)?;
         let (&seq, &request) = lane.reads.first_key_value()?;
         let staging = staging_bytes(&request);
@@ -1114,6 +1212,12 @@ impl Lanes {
             self.starved = true;
             self.refused += 1;
             return None;
+        }
+        if let (Some(fifo), Some((_, ahead))) = (&mut self.fifo, in_line) {
+            fifo.ahead = if ahead { fifo.ahead + 1 } else { 0 };
+            for (count, one) in fifo.counts.iter_mut().zip([true, id != batchs, ahead]) {
+                *count += u64::from(one);
+            }
         }
         lane.reads.pop_first();
         lane.running.insert(seq);
@@ -1277,6 +1381,7 @@ impl Lane {
     fn new(priority: i8, capacity: u16) -> Lane {
         Lane {
             class: priority.clamp(-1, 1).wrapping_add(1) as usize,
+            realtime: priority >= 2,
             capacity: usize::from(capacity),
             clock: 0,
             unsubmitted: Vec::new(),
@@ -1511,6 +1616,13 @@ impl Status {
         // SAFETY: we hold a reference; the index was checked when enqueued.
         &unsafe { &*self.array }.state.entries[self.index as usize]
     }
+
+    /// mac (`VICTORY_DSTORAGE_FIFO=1`, never without it): the title has asked
+    /// for it while it was pending.
+    fn polled(&self) -> bool {
+        // SAFETY: we hold a reference.
+        unsafe { &*self.array }.state.polled.get(self.index as usize).is_some_and(|p| p.load(Ordering::Acquire))
+    }
 }
 
 extern "system" fn enqueue_request(this: QueueRef, request: *const Request) {
@@ -1628,6 +1740,11 @@ extern "system" fn enqueue_status(this: QueueRef, array: Array, index: u32) {
         tracing::warn!(index, "dstorage: status entry out of range");
         return;
     };
+    // mac (`VICTORY_DSTORAGE_FIFO=1`): nobody asked for this one yet. (Before it is pending: an ask counts from there.)
+    // SAFETY: as above.
+    if let Some(polled) = unsafe { &*array }.state.polled.get(index as usize) {
+        polled.store(false, Ordering::Release);
+    }
     entry.store(E_PENDING, Ordering::Release);
     add_ref_instance(array);
     queue(this, Command::Status(Status::new(array, index)));
@@ -2033,7 +2150,7 @@ fn execute_as(request: &Request, input: &mut Vec<u8>, direct: bool) -> Result<()
         if options & ZLIB != 0 {
             INFLATED.with(|scratch| {
                 scratch.with(request.intermediate_size as usize, |packed| {
-                    let n = inflate(&source, packed).map_err(|hr| fail(hr, "zlib"))?;
+                    let n = reread::inflate(request, &source, packed).map_err(|hr| fail(hr, "zlib"))?;
                     unpack(&packed[..n])
                 })
             })?;
@@ -2049,7 +2166,7 @@ fn execute_as(request: &Request, input: &mut Vec<u8>, direct: bool) -> Result<()
     // The console's order: zlib first, then BCPack.
     let source = if bc != 0 && options & ZLIB != 0 {
         let mut packed = vec![0; request.intermediate_size as usize];
-        let n = inflate(&source, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
+        let n = reread::inflate(request, &source, &mut packed).map_err(|hr| fail(hr, "zlib"))?;
         packed.truncate(n);
         Cow::Owned(packed)
     } else {
@@ -2062,7 +2179,7 @@ fn execute_as(request: &Request, input: &mut Vec<u8>, direct: bool) -> Result<()
                 out.len()
             })
             .map_err(|e| fail(INVALID_DATA, &e.to_string())),
-        None => inflate(&source, out).map_err(|hr| fail(hr, "zlib")),
+        None => reread::inflate(request, &source, out).map_err(|hr| fail(hr, "zlib")),
     })?;
     if let Some(kept) = kept.into_inner() {
         kept.put();
@@ -2633,7 +2750,7 @@ mod tests {
         queue
     }
 
-    fn request(
+    pub(super) fn request(
         options: u64,
         destination: *mut c_void,
         destination_size: usize,
@@ -2686,7 +2803,7 @@ mod tests {
         result(array, index)
     }
 
-    fn file_with(bytes: &[u8]) -> (tempfile::TempDir, *mut c_void) {
+    pub(super) fn file_with(bytes: &[u8]) -> (tempfile::TempDir, *mut c_void) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("data.bin");
         std::fs::write(&path, bytes).unwrap();
@@ -2694,7 +2811,7 @@ mod tests {
         (dir, file)
     }
 
-    fn pattern(n: usize) -> Vec<u8> {
+    pub(super) fn pattern(n: usize) -> Vec<u8> {
         (0..n).map(|i| (i * 7 + i / 251) as u8).collect()
     }
 
@@ -2914,6 +3031,7 @@ mod tests {
             oldest: false,
             order: [0; 2],
             beside: HashMap::new(),
+            fifo: None,
         }
     }
 
@@ -3070,6 +3188,84 @@ mod tests {
              one (the two orders chose different queues); status entries written ahead of an older one and looked at since: 2, they waited 41 \
              ms for the look in all; reads started while another queue's batch was older 8: queue 9 5, queue 4 3"
         );
+    }
+
+    /// mac (`VICTORY_DSTORAGE_FIFO=1`): the real-time queues are read in the
+    /// order of the reads, also those enqueued by turns and those with no
+    /// entry behind them; reads of a queue whose entry the title asks for go
+    /// ahead, three at most; a queue of another priority keeps its rule.
+    #[test]
+    fn real_time_queues_are_read_in_the_order_of_the_reads_with_the_switch() {
+        let status = |l: &mut Lanes, id: u64| {
+            let array = status_array(1).cast::<Instance<StatusArray>>();
+            add_ref_instance(array);
+            // SAFETY: an array we created.
+            unsafe {
+                (*array).state.polled = Box::new([AtomicBool::new(false)]);
+                (*array).state.entries[0].store(E_PENDING, Ordering::Release);
+            }
+            l.lanes.get_mut(&id).unwrap().unsubmitted.push(Command::Status(Status::new(array, 0)));
+            array
+        };
+        let drain = |l: &mut Lanes| {
+            let mut started = Vec::new();
+            while let Some(job) = l.start() {
+                started.push(job.lane);
+                l.finish(&job, Ok(()));
+            }
+            started
+        };
+        // By turns into two queues, then reads nothing waits for, then a short batch.
+        let by_turns = |fifo: bool| {
+            let mut l = lanes(STAGING);
+            (l.batched, l.oldest, l.fifo) = (true, true, fifo.then(Fifo::default));
+            for id in 0..4 {
+                l.lanes.insert(id, Lane::new(2, 64));
+            }
+            for id in [0, 1, 0, 1, 2, 3] {
+                read(&mut l, id, 0, 4096);
+                l.submit(id);
+            }
+            for id in [1, 0, 3] {
+                status(&mut l, id);
+                l.submit(id);
+            }
+            (drain(&mut l), l.fifo.map(|f| f.counts))
+        };
+        assert_eq!(by_turns(false), (vec![1, 1, 0, 0, 3, 2], None), "by the entries");
+        assert_eq!(by_turns(true), (vec![0, 1, 0, 1, 2, 3], Some([6, 3, 0])), "by the reads");
+
+        // The title asks for the third queue's entry.
+        let asked = |fifo: bool, of: &[u64]| {
+            let mut l = lanes(STAGING);
+            (l.batched, l.oldest, l.fifo) = (true, true, fifo.then(Fifo::default));
+            for (id, reads) in [(0, 3), (1, 2), (2, 5)] {
+                l.lanes.insert(id, Lane::new(2, 64));
+                (0..reads).for_each(|_| read(&mut l, id, 0, 4096));
+                let array = status(&mut l, id);
+                l.submit(id);
+                if of.contains(&id) {
+                    assert_eq!(result(array.cast(), 0), E_PENDING);
+                }
+            }
+            drain(&mut l)
+        };
+        assert_eq!(asked(false, &[2]), [0, 0, 0, 1, 1, 2, 2, 2, 2, 2]);
+        assert_eq!(asked(true, &[2]), [2, 2, 2, 0, 2, 2, 0, 0, 1, 1]);
+        // The first in line is asked for too: nothing goes ahead of it; then of the second, which nobody waits for.
+        assert_eq!(asked(true, &[0, 2]), [0, 0, 0, 2, 2, 2, 1, 2, 2, 1]);
+
+        // High is no real-time: the short batch first, as with =1.
+        let mut l = lanes(STAGING);
+        (l.batched, l.fifo) = (true, Some(Fifo::default()));
+        for (id, reads) in [(0, 3), (1, 1)] {
+            l.lanes.insert(id, Lane::new(1, 64));
+            (0..reads).for_each(|_| read(&mut l, id, 0, 4096));
+            status(&mut l, id);
+            l.submit(id);
+        }
+        assert_eq!(drain(&mut l), [1, 0, 0, 0]);
+        assert_eq!(l.fifo.map(|f| f.counts), Some([0; 3]));
     }
 
     #[test]
@@ -3896,6 +4092,10 @@ mod tests {
     /// them is written the level is detiled, the image's.
     #[test]
     fn a_read_into_a_mip_handle_is_detiled_before_its_status() {
+        if victory_gpu::metal_tls_key().is_none() {
+            println!("SKIPPED a_read_into_a_mip_handle_is_detiled_before_its_status: no Metal bridge: there is no image of the level");
+            return;
+        }
         use victory_formats::texture::{Dimension, Swizzle, Texture, TextureDesc};
         let desc = TextureDesc {
             dimension: Dimension::Tex2d,

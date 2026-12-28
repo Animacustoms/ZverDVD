@@ -106,26 +106,50 @@ fn append_to_log(text: &str) {
     let _ = append_record(file, text);
 }
 
-/// Held while a record is appended. Wine appends at the size `fstat` gives
-/// and `pwrite`s there, so two threads appending at once can write over each
-/// other's records. A bounded spin stands in for a lock: a thread that
-/// faults while holding it delays a report but cannot stop it.
-static APPENDING: AtomicBool = AtomicBool::new(false);
-const APPEND_TRIES: u32 = 1 << 16;
+/// Held while a record is appended: the id of the thread that appends, 0 for none. Wine appends at the size `fstat`
+/// gives and `pwrite`s there, so two threads appending at once can write over each other's records. A bounded wait
+/// stands in for a lock: a thread that faults while holding it delays a report but cannot stop it.
+///
+/// mac: the bound is of time, not of tries (found on 27 December 2026, by Nina's reading: the test of eight threads
+/// lost a record twice in ten runs on a busy machine). It was 65,536 tries with a yield between, and a yield on a Mac
+/// comes back at once where no thread waits for the core: all of them were over in some tens of milliseconds, a holder
+/// kept off its core by others was still within its write, and the thread that had waited wrote at the same place.
+/// Now a thousand tries with a yield, then one a millisecond, for two seconds in all. And a thread that finds the mark
+/// its own (it faulted or panicked within its own record) does not wait for itself: it writes at once.
+///
+/// The mark is this process's: two processes with one file are not kept apart by it.
+static APPENDING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const APPEND_YIELDS: u32 = 1000;
+const APPEND_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Records written without the mark, since the start: after the whole wait, or within the thread's own record.
+static APPENDED_UNHELD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 fn append_record(file: &std::path::Path, text: &str) -> std::io::Result<()> {
-    let held = (0..APPEND_TRIES).any(|_| {
-        let won = APPENDING
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok();
-        if !won {
-            std::thread::yield_now();
+    // SAFETY: takes nothing. (Never 0.)
+    let me = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+    let (started, mut tries) = (std::time::Instant::now(), 0u32);
+    let held = loop {
+        match APPENDING.compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed) {
+            Ok(_) => break true,
+            Err(holder) if holder == me => break false,
+            Err(_) => {}
         }
-        won
-    });
+        tries += 1;
+        // (The time is looked at in the yields as well: on a busy machine a thousand of them can be long. Nina's.)
+        if started.elapsed() >= APPEND_WAIT {
+            break false;
+        } else if tries <= APPEND_YIELDS {
+            std::thread::yield_now();
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+    if !held {
+        APPENDED_UNHELD.fetch_add(1, Ordering::Relaxed);
+    }
     let appended = append_once(file, text);
     if held {
-        APPENDING.store(false, Ordering::Release);
+        APPENDING.store(0, Ordering::Release);
     }
     appended
 }
@@ -185,7 +209,8 @@ static HOST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// What ends a crash report: the host, then the title's last debug output.
 fn report_end() -> String {
     let host = HOST.get().map_or("", String::as_str);
-    format!("{host}{}", title_output())
+    let answered = crate::empty_reads::note().unwrap_or_default();
+    format!("{host}{answered}{}", title_output())
 }
 
 /// The line [`HOST`] holds.
@@ -194,6 +219,15 @@ fn host() -> String {
 }
 
 /// The CPU's brand string, e.g. `AMD Ryzen 7 5700X3D 8-Core Processor`.
+#[cfg(not(target_arch = "x86_64"))]
+fn cpu_name() -> String {
+    // (The native ARM64 build of the program: no CPUID of its own; the title's code is translated. As the WinMac port
+    // has it, ab50fd9, GPL-3.0-or-later.)
+    "an ARM64 CPU (the title's x86-64 code is translated)".into()
+}
+
+/// The CPU's brand string, e.g. `AMD Ryzen 7 5700X3D 8-Core Processor`.
+#[cfg(target_arch = "x86_64")]
 fn cpu_name() -> String {
     use std::arch::x86_64::__cpuid;
     if __cpuid(0x8000_0000).eax < 0x8000_0004 {
@@ -353,8 +387,36 @@ unsafe fn step_over(info: *mut EXCEPTION_POINTERS) -> bool {
     true
 }
 
+/// Whether the exception is one of the stops `VICTORY_STEP_OVER` names by a
+/// word (`crate::title_stops`): then the thread continues behind it.
+///
+/// # Safety
+/// `info` comes from the system, for an exception being dispatched.
+unsafe fn pass_stop(info: *mut EXCEPTION_POINTERS) -> bool {
+    // SAFETY: the system passes valid exception pointers.
+    let record = unsafe { &*(*info).ExceptionRecord };
+    if record.ExceptionCode != EXCEPTION_BREAKPOINT {
+        return false;
+    }
+    let Some(on) = crate::title_stops::pass(record.ExceptionAddress as usize) else { return false };
+    // SAFETY: the faulting thread's context, for the exception being dispatched.
+    unsafe { (*(*info).ContextRecord).Rip = on as u64 };
+    true
+}
+
+/// Whether the exception is a read of nothing that `VICTORY_EMPTY_READS`
+/// answers (`crate::empty_reads`): then the thread continues behind it.
+///
+/// # Safety
+/// `info` comes from the system, for an exception being dispatched.
+unsafe fn answer_read(info: *mut EXCEPTION_POINTERS) -> bool {
+    // SAFETY: the system passes valid exception pointers, to two structures.
+    unsafe { crate::empty_reads::answer(&*(*info).ExceptionRecord, &mut *(*info).ContextRecord) }
+}
+
 /// Installs the handlers; call once before running title code.
 pub fn report_crashes() {
+    find_native_code();
     STEP_OVER.get_or_init(|| {
         let asked = std::env::var("VICTORY_STEP_OVER").unwrap_or_default();
         if asked
@@ -433,7 +495,18 @@ unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
                 // Flags are left as they are: a Zen 3 changes none, for
                 // known counters or not (measured in user mode).
                 let known = context.Rcx as u32 <= 1;
+                #[cfg(target_arch = "x86_64")]
                 let cycles = if known { std::arch::x86_64::_rdtsc() } else { 0 };
+                // (ARM64EC: the virtual counter, which user code may read; as the WinMac port has it, ab50fd9.)
+                #[cfg(target_arch = "arm64ec")]
+                let cycles = if known {
+                    let count: u64;
+                    // SAFETY: reads a counter register; touches nothing else.
+                    std::arch::asm!("mrs {}, cntvct_el0", out(reg) count, options(nomem, nostack, preserves_flags));
+                    count
+                } else {
+                    0
+                };
                 context.Rax = cycles & 0xffff_ffff;
                 context.Rdx = cycles >> 32;
             }
@@ -730,7 +803,7 @@ fn compare_registers(code: &[u8]) -> Option<(u8, u8)> {
 }
 
 /// The general register numbered `n` as instructions encode it.
-fn gpr(context: &mut CONTEXT, n: u8) -> &mut u64 {
+pub(crate) fn gpr(context: &mut CONTEXT, n: u8) -> &mut u64 {
     match n & 15 {
         0 => &mut context.Rax,
         1 => &mut context.Rcx,
@@ -761,7 +834,7 @@ fn cmp_flags(a: u64, b: u64) -> u32 {
         | ((r >> 63) as u32) << 7
         | ((((a ^ b) & (a ^ r)) >> 63) as u32) << 11
 }
-const CMP_FLAGS: u32 = 0x8d5;
+pub(crate) const CMP_FLAGS: u32 = 0x8d5;
 
 /// SSE4a's `extrq`/`insertq` (register forms, the only ones there are) on
 /// the saved XMM registers; returns the instruction's length.
@@ -817,9 +890,15 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
 }
 
 unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
-    // A trap of the title's that `VICTORY_STEP_OVER` lets it go on behind.
+    // A fault of a stack walk of ours: not a crash to tell and walk again.
+    if Walking::is_here() {
+        Walking::failed();
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    // A trap of the title's that `VICTORY_STEP_OVER` lets it go on behind, or
+    // a read of nothing that `VICTORY_EMPTY_READS` answers.
     // SAFETY: the system passes valid exception pointers.
-    if unsafe { step_over(info) } {
+    if unsafe { step_over(info) || pass_stop(info) || answer_read(info) } {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
     // SAFETY: the system passes valid exception pointers.
@@ -929,6 +1008,27 @@ unsafe fn thrown(p: &[usize]) -> String {
     }
 }
 
+/// Appends what is known without a walk (`head`), and only then walks and
+/// appends the stack, as a record of its own with `title`: a fault in the walk
+/// must not lose what was known before it.
+fn tell(head: &str, title: &str, walk: impl FnOnce() -> Vec<u64>, mut append: impl FnMut(&str)) {
+    append(head);
+    eprintln!("{title}");
+    let mut text = format!("{title}\n");
+    for (i, pc) in walk().into_iter().enumerate() {
+        let frame = format!("  #{i:<2} {}", locate(pc as usize));
+        eprintln!("{frame}");
+        text.push_str(&frame);
+        text.push('\n');
+    }
+    append(&text);
+}
+
+fn thread_id() -> u32 {
+    // SAFETY: takes nothing.
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+}
+
 /// # Safety
 /// See [`report_unhandled`].
 unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
@@ -953,8 +1053,7 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
     } else {
         String::new()
     };
-    // Printed line by line (a fault while unwinding must not lose the
-    // lines before it), and kept for the file.
+    // Printed line by line, and kept for the file.
     let mut text = String::new();
     let mut line = |l: String| {
         eprintln!("{l}");
@@ -988,14 +1087,40 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
         context.R14,
         context.R15
     ));
-    for (i, pc) in unwind(*context).into_iter().enumerate() {
-        line(format!("  #{i:<2} {}", locate(pc as usize)));
-    }
     if to_file {
         let end = report_end();
         eprint!("{end}");
         text.push_str(&end);
-        append_to_log(&text);
+    }
+    let mut title = format!("VIctory: the stack of {what} {:#010x} at {}, thread {}", code as u32, locate(at), thread_id());
+    let append = |text: &str| {
+        if to_file {
+            append_to_log(text);
+        }
+    };
+    if WALK_FAILED.load(Ordering::Relaxed) == thread_id() || Walking::is_here() {
+        // The walk of the report before this one faulted, and the fault was
+        // caught by nobody: this is it. That report first, if it is not in
+        // the file yet, then this one, and no walk again. (The mark is taken
+        // off here: a fault that the title caught left the walk without
+        // ending it, and the thread's later crashes are walked again.)
+        let _ = WALK_FAILED.compare_exchange(thread_id(), 0, Ordering::Relaxed, Ordering::Relaxed);
+        let before = UNWRITTEN.try_lock().map(|mut u| std::mem::take(&mut *u)).unwrap_or_default();
+        if !before.is_empty() {
+            append(&before);
+        }
+        title.push_str(": not walked, for the walk before it failed");
+        tell(&text, &title, Vec::new, append);
+    } else {
+        // (What is only printed is kept till its walk is over: the walk may
+        // be the last thing this process does.)
+        if !to_file && let Ok(mut unwritten) = UNWRITTEN.try_lock() {
+            unwritten.clone_from(&text);
+        }
+        tell(&text, &title, || unwind(*context), append);
+        if !to_file && let Ok(mut unwritten) = UNWRITTEN.try_lock() {
+            unwritten.clear();
+        }
     }
     #[cfg(feature = "diagnostics")]
     for (address, len, file) in SAVE.get().into_iter().flatten() {
@@ -1022,6 +1147,64 @@ fn unwind(context: CONTEXT) -> Vec<u64> {
     frames
 }
 
+/// The last report that was only printed, while its stack is walked.
+static UNWRITTEN: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// The thread that walks a stack now (0: none). The system's unwinder reads memory by what a frame's registers say.
+/// Our handler is asked first about a fault there, and without this it would tell it as a crash of its own and walk
+/// again, to the same place. An ARM64 Wine's unwinder catches such a fault in a native frame itself, and the walk
+/// ends; in an x86-64 frame nobody does, and the fault ends the process ([`report`] then writes what is known).
+static WALKING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The thread whose walk has faulted, till that walk ends (0: none).
+static WALK_FAILED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Tests: faults the handler left to the walk they were in.
+#[cfg(test)]
+static WALKS_FAILED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Tests: walks of more than one frame fault.
+#[cfg(test)]
+static FAULT_IN_WALK: AtomicBool = AtomicBool::new(false);
+
+/// A walk under way on this thread, until it is dropped. The mark is one word for all threads: where two walk at once
+/// (a crash told on one thread while a watcher walks another's stack) the later one takes it, and the earlier one's
+/// is then gone before its walk ends; a fault of that walk would be told as a crash of its own, once. What must not
+/// happen is the mark staying on a thread that walks no more, since the handler leaves everything of such a thread
+/// alone: so a walk takes off its own mark and no other, never puts another thread's back, and the first fault takes
+/// it off too (a fault the title catches would leave the walk without ending it).
+struct Walking;
+
+impl Walking {
+    fn here() -> Self {
+        WALKING.store(thread_id(), Ordering::Relaxed);
+        Walking
+    }
+
+    /// Whether this thread is inside a walk.
+    fn is_here() -> bool {
+        WALKING.load(Ordering::Relaxed) == thread_id()
+    }
+
+    /// This thread's walk has faulted.
+    fn failed() {
+        WALK_FAILED.store(thread_id(), Ordering::Relaxed);
+        let _ = WALKING.compare_exchange(thread_id(), 0, Ordering::Relaxed, Ordering::Relaxed);
+        #[cfg(test)]
+        WALKS_FAILED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Walking {
+    fn drop(&mut self) {
+        // (Another thread's marks stay as they are.)
+        for mark in [&WALKING, &WALK_FAILED] {
+            let _ = mark.compare_exchange(thread_id(), 0, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The bit of a `CONTEXT`'s flags that says extended state (AVX) follows the structure, in a `CONTEXT_EX`
+/// (`CONTEXT_XSTATE` without the bit that names the architecture).
+const CONTEXT_XSTATE_PART: u32 = 0x40;
+
 /// A `CONTEXT` at the 16-byte alignment the unwind and capture functions need.
 #[repr(C, align(16))]
 pub(crate) struct Aligned16(pub(crate) CONTEXT);
@@ -1035,16 +1218,61 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
     // the stack can land 8 bytes off and fault (seen in a debug build).
     let mut aligned = Aligned16(context);
     let context = &mut aligned.0;
+    // mac: this copy has no `CONTEXT_EX` behind it, whatever its flags say. An exception's context names extended
+    // state where the processor is told to have AVX, and an ARM64 Wine's unwinder of native frames then looks for
+    // that state's place in what lies behind the context (`context_x64_to_arm`, before its own guard against
+    // faults): behind our copy that is whatever the stack has. By what it found there the step failed and the walk
+    // ended at the first native frame, or it read from nowhere and the process ended in the middle of its record.
+    context.ContextFlags &= !CONTEXT_XSTATE_PART;
     frames.push(context.Rip);
+    let _walking = Walking::here();
     while frames.len() < MAX_FRAMES {
+        #[cfg(test)]
+        if frames.len() > 1 && FAULT_IN_WALK.load(Ordering::Relaxed) {
+            // SAFETY: none: the fault is what the test is for.
+            unsafe { std::ptr::without_provenance::<u64>(8).read_volatile() };
+        }
         // Stop where reading the stack would fault inside this handler.
         let rsp = context.Rsp as usize;
         if rsp < low || rsp + 8 > high {
             break;
         }
-        let mut image = 0;
-        // SAFETY: looks up the function table entry covering `Rip`, if any.
-        let entry = unsafe { RtlLookupFunctionEntry(context.Rip, &mut image, null_mut()) };
+        // mac: a frame of an ARM64 Wine's own code. Its entry is ARM64's,
+        // which `frame_register_inside` cannot read; the system's unwinder
+        // knows it. Above the first frame it is looked up by the call, not by
+        // the address after it, which may be the next function's.
+        if native_code(context.Rip) {
+            let pc = if frames.len() > 1 { context.Rip - 4 } else { context.Rip };
+            if !native_code(pc) {
+                break;
+            }
+            let (entry, image) = function_entry(pc);
+            // One that takes its stack from its frame pointer: that has to be
+            // in the stack, above the stack pointer (below it the stack may
+            // have no memory), with room for the pair it points to.
+            // SAFETY: the entry of `image` just looked up.
+            if !entry.is_null()
+                && unsafe { native_frame_pointer(image, entry.cast()) }
+                && !(rsp..high - 16).contains(&(context.Rbp as usize))
+            {
+                break;
+            }
+            let (mut data, mut frame) = (null_mut(), 0);
+            // SAFETY: `entry` belongs to `image`, or is null for a function
+            // that has its return address in a register (the unwinder's to
+            // know); the context is our copy.
+            unsafe {
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, pc, entry, context, &mut data, &mut frame, null_mut())
+            };
+            // No step up: no walk.
+            let same = context.Rsp as usize == rsp && frames.last() == Some(&context.Rip);
+            if context.Rip == 0 || (context.Rsp as usize) < rsp || same {
+                break;
+            }
+            frames.push(context.Rip);
+            continue;
+        }
+        let (entry, image) = function_entry(context.Rip);
         if entry.is_null() {
             // SAFETY: `rsp` is inside this thread's stack.
             context.Rip = unsafe { (rsp as *const u64).read() };
@@ -1074,6 +1302,104 @@ pub(crate) fn unwind_into(context: CONTEXT, low: usize, high: usize, frames: &mu
         }
         frames.push(context.Rip);
     }
+}
+
+/// The function table entry covering `at`, if any, and its image.
+///
+/// mac: an address no code of a process can have is not asked about. An
+/// ARM64 Wine looks every address up in a map of the pages that hold ARM64EC
+/// code first (`RtlIsEcCode`), a bit for each page below 0x7fff_ffff_0000,
+/// and reads past the map's end for one above: a word on the stack that is
+/// no return address, or a jump through a bad pointer, ended the process in
+/// the middle of its crash record.
+fn function_entry(
+    at: u64,
+) -> (*const windows_sys::Win32::System::Diagnostics::Debug::IMAGE_RUNTIME_FUNCTION_ENTRY, u64) {
+    let mut image = 0;
+    if at >= USER_END {
+        return (null_mut(), image);
+    }
+    // SAFETY: looks up the function table entry covering `at`, if any.
+    let entry = unsafe { RtlLookupFunctionEntry(at, &mut image, null_mut()) };
+    (entry, image)
+}
+
+/// Where the addresses a process can have end.
+const USER_END: u64 = 0x7fff_ffff_0000;
+
+type IsEcCode = unsafe extern "system" fn(u64) -> u8;
+/// `RtlIsEcCode`, where the system has it: found when the handlers are
+/// installed ([`report_crashes`]), for nothing may be looked up by name while
+/// a crash is told or another thread stands still.
+static IS_EC_CODE: std::sync::OnceLock<Option<IsEcCode>> = std::sync::OnceLock::new();
+
+fn find_native_code() {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    IS_EC_CODE.get_or_init(|| {
+        // SAFETY: a module that is always there and a name in it; the
+        // function takes an address and answers with a BOOLEAN.
+        unsafe {
+            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+            GetProcAddress(ntdll, c"RtlIsEcCode".as_ptr().cast()).map(|f| std::mem::transmute::<_, IsEcCode>(f))
+        }
+    });
+}
+
+/// mac: whether `at` is in native code of an ARM64 Wine (ARM64EC); false
+/// under any other, and before [`find_native_code`].
+fn native_code(at: u64) -> bool {
+    // SAFETY: the export found above, with an address its map covers.
+    at < USER_END && IS_EC_CODE.get().copied().flatten().is_some_and(|is| unsafe { is(at) } != 0)
+}
+
+/// Whether the native function with the ARM64 table entry at `entry` of `image` takes its stack pointer from its frame
+/// pointer when it is unwound (the system's unwinder then reads the stack where that register says). A packed entry
+/// (the low two bits of its second word are not 0) does with a frame chain (its CR field 2 or 3); a full one where its
+/// unwind codes have `set_fp` (E1) or `add_fp` (E2) before their end (E4). From the native ARM64 build's branch
+/// (f04d0275).
+///
+/// # Safety
+/// `entry` is an entry of the loaded `image`'s own table of native functions.
+unsafe fn native_frame_pointer(image: u64, entry: *const u32) -> bool {
+    // SAFETY: the entry's two words, and the unwinding data it names in the same image.
+    unsafe {
+        let data = entry.add(1).read_unaligned();
+        if data & 3 != 0 {
+            return matches!((data >> 21) & 3, 2 | 3);
+        }
+        let xdata = (image + u64::from(data)) as *const u32;
+        let head = xdata.read_unaligned();
+        // Epilogue scopes and words of codes, in the first word or, where both are 0 there, in a second one.
+        let (mut epilogs, mut words, mut at) = ((head >> 22) & 0x1f, (head >> 27) & 0x1f, 1usize);
+        if epilogs == 0 && words == 0 {
+            let more = xdata.add(1).read_unaligned();
+            (epilogs, words, at) = (more & 0xffff, (more >> 16) & 0xff, 2);
+        }
+        // (Bit 21, E: one epilogue, described in the header itself, and no scopes before the codes.)
+        if head & (1 << 21) == 0 {
+            at += epilogs as usize;
+        }
+        native_codes_use_frame_pointer(std::slice::from_raw_parts(xdata.add(at).cast::<u8>(), words as usize * 4))
+    }
+}
+
+/// Whether ARM64 unwind codes have `set_fp` or `add_fp` before their end.
+fn native_codes_use_frame_pointer(codes: &[u8]) -> bool {
+    let mut at = 0;
+    while let Some(&code) = codes.get(at) {
+        match code {
+            0xe1 | 0xe2 => return true,
+            0xe4 => return false,
+            _ => {}
+        }
+        at += match code {
+            0xc0..=0xdf => 2,
+            0xe0 => 4,
+            0xe7 => 3,
+            _ => 1,
+        };
+    }
+    false
 }
 
 /// Whether the frame register the function at `entry` unwinds through, if
@@ -1146,7 +1472,10 @@ fn module_of(address: usize) -> Option<String> {
     let len = unsafe { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) };
     let path = String::from_utf16_lossy(&path[..len as usize]);
     let name = path.rsplit('\\').next().unwrap_or(&path);
-    Some(format!("{name}+{:#x}", address - module as usize))
+    // (For no address at all, a jump through a null pointer, the system answers with the program itself, which
+    // begins above it: that is no place in the program, and the record has the bare address.)
+    let offset = address.checked_sub(module as usize)?;
+    Some(format!("{name}+{offset:#x}"))
 }
 
 /// What is at `address`, for an access violation there: nothing, memory
@@ -1311,10 +1640,15 @@ mod tests {
         EXCEPTION_RECORD, RtlCaptureContext, RtlCaptureStackBackTrace,
     };
 
+    /// The tests that append records, one at a time: they look at the mark and at what was written without it.
+    static APPENDS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn concurrent_crash_records_stay_together() {
         const THREADS: usize = 8;
         const RECORDS: usize = 16;
+        let _one = APPENDS.lock().unwrap_or_else(|e| e.into_inner());
+        let unheld = super::APPENDED_UNHELD.load(Ordering::Relaxed);
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("synthetic-crashes.txt");
         let ready = std::sync::Barrier::new(THREADS);
@@ -1352,6 +1686,46 @@ mod tests {
             }
         }
         assert!(seen.is_empty());
+        // (None of them gave up waiting for another's record: such a one would have written without the mark.)
+        assert_eq!(super::APPENDED_UNHELD.load(Ordering::Relaxed), unheld, "records written without the mark");
+    }
+
+    /// A thread that finds the mark its own (it faulted or panicked within its own record) does not wait for itself:
+    /// its record is written at once, and the mark is left as it was.
+    #[test]
+    fn a_record_within_the_threads_own_record_is_written_at_once() {
+        let _one = APPENDS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("within.txt");
+        // SAFETY: takes nothing.
+        let me = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
+        let unheld = super::APPENDED_UNHELD.load(Ordering::Relaxed);
+        assert_eq!(super::APPENDING.swap(me, Ordering::AcqRel), 0);
+        let started = std::time::Instant::now();
+        super::append_record(&file, "within its own").unwrap();
+        let took = started.elapsed();
+        assert_eq!(super::APPENDING.swap(0, Ordering::AcqRel), me, "the mark is the thread's still");
+        assert!(took < super::APPEND_WAIT / 4, "it waited for itself: {took:?}");
+        assert_eq!(super::APPENDED_UNHELD.load(Ordering::Relaxed), unheld + 1);
+        assert!(std::fs::read_to_string(file).unwrap().ends_with("within its own\n"));
+    }
+
+    /// Another thread's mark that never goes: the record is written after the whole wait, not before, and counted.
+    #[test]
+    fn a_mark_that_never_goes_is_waited_for_and_then_passed() {
+        let _one = APPENDS.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("stuck.txt");
+        let unheld = super::APPENDED_UNHELD.load(Ordering::Relaxed);
+        // (No thread has this id: ids are multiples of four.)
+        assert_eq!(super::APPENDING.swap(u32::MAX, Ordering::AcqRel), 0);
+        let started = std::time::Instant::now();
+        super::append_record(&file, "after the wait").unwrap();
+        let took = started.elapsed();
+        assert_eq!(super::APPENDING.swap(0, Ordering::AcqRel), u32::MAX);
+        assert!(took >= super::APPEND_WAIT && took < super::APPEND_WAIT * 3, "{took:?}");
+        assert_eq!(super::APPENDED_UNHELD.load(Ordering::Relaxed), unheld + 1);
+        assert!(std::fs::read_to_string(file).unwrap().ends_with("after the wait\n"));
     }
 
     /// What [`capture_frames`] saw: our [`unwind`], then the system's walk.
@@ -1395,6 +1769,412 @@ mod tests {
         let none = [1u8, 0, 0, 0];
         context.Rbp = 0;
         assert!(frame_register_inside(&context, none.as_ptr() as u64, &entry, low, high), "no frame register");
+    }
+
+    /// A jump through a pointer that is none, or a word on the stack taken
+    /// for a return address: the walk goes on past it as past a leaf
+    /// function, and lives (see [`function_entry`]).
+    #[test]
+    fn a_walk_goes_past_addresses_no_code_can_have() {
+        let words = [0x0100_0000_0000_1234u64, 0x7fff_ffff_0000, u64::MAX - 0xfff, 0, 0, 0];
+        let (low, high) = (words.as_ptr() as usize, words.as_ptr() as usize + size_of_val(&words));
+        // SAFETY: zeroed is a valid CONTEXT.
+        let mut context: CONTEXT = unsafe { std::mem::zeroed() };
+        context.Rip = 0x8000_0000_0000;
+        context.Rsp = low as u64;
+        let mut frames = Vec::with_capacity(MAX_FRAMES);
+        unwind_into(context, low, high, &mut frames);
+        assert_eq!(frames, [context.Rip, words[0], words[1], words[2]]);
+    }
+
+    /// An exception raised by a call (`RaiseException`: a C++ `throw`) has
+    /// its context in the system's code: who called is in the record.
+    #[test]
+    fn a_raised_exceptions_record_names_who_raised_it() {
+        use windows_sys::Win32::System::Diagnostics::Debug::{RaiseException, RemoveVectoredExceptionHandler};
+        const CODE: u32 = 0xe000_4242;
+        static FRAMES: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
+        unsafe extern "system" fn look(info: *mut EXCEPTION_POINTERS) -> i32 {
+            // SAFETY: the exception being dispatched.
+            let (code, context) = unsafe { ((*(*info).ExceptionRecord).ExceptionCode as u32, *(*info).ContextRecord) };
+            if code != CODE {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            *FRAMES.lock().unwrap_or_else(|e| e.into_inner()) = unwind(context);
+            -1 // EXCEPTION_CONTINUE_EXECUTION
+        }
+        #[inline(never)]
+        fn raises() {
+            // SAFETY: an exception of ours, which `look` lets go on.
+            unsafe { RaiseException(CODE, 0, 0, std::ptr::null()) };
+            std::hint::black_box(());
+        }
+        #[inline(never)]
+        fn calls() {
+            raises();
+            std::hint::black_box(());
+        }
+        report_crashes();
+        // SAFETY: a handler for our code only, taken away below.
+        unsafe {
+            let handle = AddVectoredExceptionHandler(1, Some(look));
+            calls();
+            RemoveVectoredExceptionHandler(handle);
+        }
+        let frames = std::mem::take(&mut *FRAMES.lock().unwrap_or_else(|e| e.into_inner()));
+        let names: Vec<_> = frames.iter().map(|&f| locate(f as usize)).collect();
+        println!("  {} frames: {}", frames.len(), names.join(" < "));
+        let starts: Vec<_> = frames.iter().filter_map(|&f| entry_start_at(f)).collect();
+        for (name, function) in [("raises", raises as fn()), ("calls", calls)] {
+            let start = entry_start_at(function as usize as u64).expect("a function of ours");
+            assert!(starts.contains(&start), "{name} is not in the record: {names:?}");
+        }
+        // The same native frame of an ARM64 Wine with its frame pointer in a
+        // part of the stack that has no memory: the system's unwinder catches
+        // its fault, our handler leaves it to it, and the walk ends.
+        if !native_code(frames[0]) {
+            return println!("  no native code in this Wine");
+        }
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree};
+        // SAFETY: a range of ours without memory; zeroed is a valid CONTEXT.
+        unsafe {
+            let low = VirtualAlloc(null_mut(), 0x10000, MEM_RESERVE, PAGE_NOACCESS) as usize;
+            assert_ne!(low, 0);
+            let mut context: CONTEXT = std::mem::zeroed();
+            (context.Rip, context.Rsp, context.Rbp) = (frames[0], low as u64 + 0x100, low as u64 + 0x200);
+            // (More than once: the mark is one for all threads, and a walk of another test at the same moment takes it.
+            // The handler then tells the fault as a crash, as [`Walking`] says, and the walk ends the same.)
+            let mut walked = Vec::new();
+            let left = (0..20).any(|_| {
+                let before = WALKS_FAILED.load(Ordering::Relaxed);
+                walked = Vec::with_capacity(MAX_FRAMES);
+                unwind_into(context, low, low + 0x10000, &mut walked);
+                assert_eq!(walked, [frames[0]]);
+                assert!(!Walking::is_here());
+                assert_ne!(WALK_FAILED.load(Ordering::Relaxed), thread_id());
+                WALKS_FAILED.load(Ordering::Relaxed) > before
+            });
+            assert!(left, "no fault was left to the unwinder");
+            // Below the stack pointer it is not read at all.
+            (context.Rbp, walked) = (low as u64, Vec::with_capacity(MAX_FRAMES));
+            unwind_into(context, low, low + 0x10000, &mut walked);
+            assert_eq!(walked, [frames[0]]);
+            VirtualFree(low as *mut _, 0, MEM_RELEASE);
+        }
+    }
+
+    /// ARM64 unwind codes: `set_fp` and `add_fp` are found before the end and not behind it, nor inside a longer code.
+    /// (From the native ARM64 build's branch.)
+    #[test]
+    fn a_native_functions_codes_say_whether_it_unwinds_by_its_frame_pointer() {
+        // save_fplr_x, set_fp, end: the usual frame.
+        assert!(native_codes_use_frame_pointer(&[0x81, 0xe1, 0xe4]));
+        // alloc_s, save_r19r20_x, add_fp 8, end.
+        assert!(native_codes_use_frame_pointer(&[0x02, 0x21, 0xe2, 0x01, 0xe4]));
+        // No frame pointer; one behind the end does not count.
+        assert!(!native_codes_use_frame_pointer(&[0x02, 0x21, 0xe4, 0xe1]));
+        // E1 as the second byte of save_regp, as bytes of alloc_l and of a three-byte code: not set_fp.
+        assert!(!native_codes_use_frame_pointer(&[0xc8, 0xe1, 0xe0, 0xe1, 0xe2, 0xe1, 0xe7, 0xe1, 0xe2, 0xe4]));
+        assert!(!native_codes_use_frame_pointer(&[]));
+    }
+
+    /// Two walks at once, the first begun ending first, leave the mark on neither thread.
+    #[test]
+    fn two_walks_at_once_leave_no_thread_marked() {
+        use std::sync::mpsc::channel;
+        let (a_began, b_may_begin) = channel();
+        let (b_began, a_may_end) = channel();
+        let (a_ended, b_may_end) = channel();
+        std::thread::scope(|s| {
+            let a = s.spawn(move || {
+                let walking = Walking::here();
+                a_began.send(()).unwrap();
+                a_may_end.recv().unwrap();
+                drop(walking);
+                a_ended.send(()).unwrap();
+                Walking::is_here()
+            });
+            let b = s.spawn(move || {
+                b_may_begin.recv().unwrap();
+                let walking = Walking::here();
+                b_began.send(()).unwrap();
+                b_may_end.recv().unwrap();
+                drop(walking);
+                Walking::is_here()
+            });
+            assert_eq!((a.join().unwrap(), b.join().unwrap()), (false, false));
+        });
+        // (Other tests of this program walk stacks too and put their own threads' marks in the one word meanwhile: what
+        // is asked is only that neither of these two threads is left with it.)
+        assert!(!Walking::is_here());
+    }
+
+    /// The native ARM64 build: with this thread's own registers but a frame pointer that is no place on the stack, the
+    /// walk ends without a fault, with the frames it could tell.
+    #[cfg(target_arch = "arm64ec")]
+    #[test]
+    fn a_native_walk_ends_at_a_frame_pointer_off_the_stack() {
+        #[inline(never)]
+        fn walked(spoil: bool) -> Vec<u64> {
+            // SAFETY: a zeroed CONTEXT is valid, and the capture writes a buffer of ours.
+            let mut context = unsafe {
+                let mut context = Aligned16(std::mem::zeroed());
+                RtlCaptureContext(&mut context.0);
+                context
+            };
+            if spoil {
+                context.0.Rbp = 8;
+            }
+            std::hint::black_box(unwind(context.0))
+        }
+        find_native_code();
+        let (whole, cut) = (walked(false), walked(true));
+        assert!(whole.len() > 3, "{whole:x?}");
+        assert!(!cut.is_empty() && cut.len() < whole.len(), "{cut:x?} of {whole:x?}");
+    }
+
+    const RECORD_FILE: &str = "VICTORY_TEST_CRASH_FILE";
+
+    /// The process the test below looks at: it reads from address 0x10, and
+    /// the walk of that crash's stack reads from address 8.
+    #[test]
+    #[ignore = "ends its process; run by the test below"]
+    fn crashes_and_then_its_walk_does() {
+        let Some(file) = std::env::var_os(RECORD_FILE) else { return };
+        report_crashes();
+        log_crashes_to(file.into());
+        FAULT_IN_WALK.store(true, Ordering::Relaxed);
+        // SAFETY: none: the crash is what the test is for.
+        unsafe { std::ptr::without_provenance::<u64>(0x10).read_volatile() };
+    }
+
+    /// A walk that faults, and nobody catches it: the process ends as it does
+    /// from any crash, and the file has what was known of the first one and of
+    /// the walk's own, each once, without a stack.
+    #[test]
+    fn a_fault_in_the_walk_leaves_a_record_and_ends_the_process_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("crash.txt");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "crash::tests::crashes_and_then_its_walk_does", "--ignored", "--nocapture", "--test-threads=1"])
+            .env(RECORD_FILE, &file)
+            .spawn()
+            .unwrap();
+        let began = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if began.elapsed().as_secs() > 30 {
+                child.kill().unwrap();
+                panic!("the process goes on: {}", std::fs::read_to_string(&file).unwrap_or_default());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let text = std::fs::read_to_string(&file).unwrap_or_default();
+        println!("  ended with {:#x} after {:?}:\n{text}", status.code().unwrap_or(0), began.elapsed());
+        assert!(!status.success());
+        assert_eq!(text.matches("(read 0x10:").count(), 1, "the crash itself");
+        assert_eq!(text.matches("(read 0x8:").count(), 1, "the walk's fault");
+        assert_eq!(text.matches("  rax ").count(), 2);
+        assert_eq!(text.matches("not walked").count(), 1);
+        assert!(!text.contains("#0 "), "a stack");
+    }
+
+    #[test]
+    fn a_walk_that_fails_leaves_the_record_written_before_it() {
+        let mut said = Vec::new();
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tell("what is known", "the stack", || panic!("in the walk"), |text| said.push(text.to_owned()));
+        }));
+        assert!(failed.is_err());
+        assert_eq!(said, ["what is known"]);
+        said.clear();
+        tell("what is known", "the stack", || vec![5], |text| said.push(text.to_owned()));
+        assert_eq!(said.len(), 2);
+        assert!(said[1].starts_with("the stack\n  #0  "), "{said:?}");
+    }
+
+    /// A walk's fault that the title caught leaves the thread marked: the
+    /// next record goes without a stack, and takes the mark off.
+    #[test]
+    fn a_failed_walk_costs_one_record_its_stack_and_no_more() {
+        // SAFETY: zeroed is valid for both, and `report` only reads them.
+        unsafe {
+            let mut record: EXCEPTION_RECORD = std::mem::zeroed();
+            record.ExceptionCode = 0xe000_4244_u32 as i32;
+            let mut context = Aligned16(std::mem::zeroed::<CONTEXT>());
+            let info = EXCEPTION_POINTERS { ExceptionRecord: &mut record, ContextRecord: &mut context.0 };
+            WALK_FAILED.store(thread_id(), Ordering::Relaxed);
+            report("a test's exception", &info, false);
+        }
+        assert_ne!(WALK_FAILED.load(Ordering::Relaxed), thread_id());
+    }
+
+    /// A context whose flags name extended state, as an exception's does where the processor is told to have AVX, is
+    /// walked as the same one without: the walk's copy has no such state behind it, and an ARM64 Wine's unwinder of
+    /// native frames looked for it there. And no address at all is no place in the program.
+    #[test]
+    fn a_context_that_names_extended_state_is_walked_as_one_without() {
+        find_native_code();
+        // SAFETY: a zeroed CONTEXT is valid, and the capture writes a buffer of ours.
+        let context = unsafe {
+            let mut context = Aligned16(std::mem::zeroed());
+            RtlCaptureContext(&mut context.0);
+            context
+        };
+        let plain = unwind(context.0);
+        let mut named = Aligned16(context.0);
+        named.0.ContextFlags |= 0x10_0000 | CONTEXT_XSTATE_PART;
+        // (Words behind the copy that would be read as the state's place: the stack has had something there.)
+        let behind = std::hint::black_box([u64::MAX; 64]);
+        assert_eq!(unwind(named.0), plain, "{behind:x?}");
+        assert!(plain.len() > 2, "{plain:x?}");
+        assert_eq!(locate(0), "0x0");
+    }
+
+    /// A read that faults, as the title's do: its stack is walked as far up as this thread's is from a context
+    /// captured in the same function. (In an ARM64 Wine the fault's context names extended state, and the walk ended
+    /// at the first native frame it came to, or the process did. It names it there whatever `ROSETTA_ADVERTISE_AVX`
+    /// is, 1, 0 or not set: flags 0x10005f in the x86-64 build and 0x10004b in the native one, measured in Wine 11.23
+    /// on 27 December 2026, so this test holds the change to the walk there by itself. In the Wine under Rosetta 2
+    /// the flags have no such part (0x10001f), and both tests pass with the change or without.)
+    #[test]
+    fn a_real_faults_stack_is_walked_as_far_as_a_captured_ones() {
+        use std::sync::atomic::AtomicUsize;
+        use windows_sys::Win32::System::Diagnostics::Debug::RemoveVectoredExceptionHandler;
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect,
+        };
+        static PAGE: AtomicUsize = AtomicUsize::new(0);
+        static SEEN: std::sync::Mutex<(u32, Vec<u64>)> = std::sync::Mutex::new((0, Vec::new()));
+        unsafe extern "system" fn look(info: *mut EXCEPTION_POINTERS) -> i32 {
+            // SAFETY: the exception being dispatched.
+            let (record, context) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
+            let page = PAGE.load(Ordering::Relaxed);
+            if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || page == 0 || record.ExceptionInformation[1] != page {
+                return EXCEPTION_CONTINUE_SEARCH;
+            }
+            *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = (context.ContextFlags, unwind(*context));
+            let mut old = 0;
+            // SAFETY: the page of ours that was read: it can be read now, and the read is made again.
+            unsafe { VirtualProtect(page as *const _, 0x1000, PAGE_READWRITE, &mut old) };
+            -1 // EXCEPTION_CONTINUE_EXECUTION
+        }
+        #[inline(never)]
+        fn reads(at: *const u64) -> u64 {
+            // SAFETY: a page of ours, which `look` lets be read.
+            std::hint::black_box(unsafe { at.read_volatile() })
+        }
+        find_native_code();
+        // SAFETY: a page and a handler of ours, both taken away below; zeroed is a valid CONTEXT, and the capture
+        // writes a buffer of ours.
+        let (plain, flags, faulted) = unsafe {
+            let page = VirtualAlloc(null_mut(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
+            assert!(!page.is_null());
+            PAGE.store(page as usize, Ordering::Relaxed);
+            let handler = AddVectoredExceptionHandler(1, Some(look));
+            let mut context = Aligned16(std::mem::zeroed());
+            RtlCaptureContext(&mut context.0);
+            let plain = unwind(context.0);
+            assert_eq!(reads(page.cast()), 0);
+            RemoveVectoredExceptionHandler(handler);
+            PAGE.store(0, Ordering::Relaxed);
+            VirtualFree(page, 0, MEM_RELEASE);
+            let (flags, faulted) = std::mem::take(&mut *SEEN.lock().unwrap_or_else(|e| e.into_inner()));
+            (plain, flags, faulted)
+        };
+        let names = |frames: &[u64]| frames.iter().map(|&f| locate(f as usize)).collect::<Vec<_>>().join(" < ");
+        println!("  the fault's context has flags {flags:#x}; {} frames from it, {} from here", faulted.len(), plain.len());
+        println!("  from the fault: {}", names(&faulted));
+        println!("  from here: {}", names(&plain));
+        assert!(plain.len() > 2 && plain.len() < MAX_FRAMES - 4, "{plain:x?}");
+        // (The first from here is in this function; those above it are above the fault as well.)
+        assert!(faulted.ends_with(&plain[1..]), "{faulted:x?} does not end as {plain:x?}");
+    }
+
+    /// Threads that go in and out of the system's code, stopped anywhere, are
+    /// walked: every walk ends, and the threads go on.
+    #[test]
+    fn threads_stopped_anywhere_can_be_walked() {
+        use std::sync::atomic::{AtomicBool, AtomicU64};
+        use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT_FULL_AMD64, GetThreadContext, RaiseException, RemoveVectoredExceptionHandler};
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_SUSPEND_RESUME};
+        const CODE: u32 = 0xe000_4243;
+        const LOOKS: usize = 4000;
+        static STOP: AtomicBool = AtomicBool::new(false);
+        static TURNS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+        unsafe extern "system" fn go_on(info: *mut EXCEPTION_POINTERS) -> i32 {
+            // SAFETY: the exception being dispatched.
+            if unsafe { (*(*info).ExceptionRecord).ExceptionCode } as u32 == CODE { -1 } else { EXCEPTION_CONTINUE_SEARCH }
+        }
+        find_native_code();
+        // Each thread's stack and its number.
+        let bounds: [std::sync::Mutex<(usize, usize, u32)>; 3] = std::array::from_fn(|_| std::sync::Mutex::new((0, 0, 0)));
+        // SAFETY: a handler for our code only, taken away below.
+        let handler = unsafe { AddVectoredExceptionHandler(1, Some(go_on)) };
+        std::thread::scope(|scope| {
+            for (kind, bounds) in bounds.iter().enumerate() {
+                scope.spawn(move || {
+                    let (mut low, mut high) = (0, 0);
+                    // SAFETY: writes the current thread's stack bounds.
+                    unsafe { GetCurrentThreadStackLimits(&mut low, &mut high) };
+                    *bounds.lock().unwrap() = (low, high, thread_id());
+                    while !STOP.load(Ordering::Relaxed) {
+                        match kind {
+                            0 => drop(std::env::current_exe()),
+                            // SAFETY: an exception of ours, let go on.
+                            1 => unsafe { RaiseException(CODE, 0, 0, std::ptr::null()) },
+                            _ => std::thread::sleep(std::time::Duration::from_micros(50)),
+                        }
+                        TURNS[kind].fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+            while TURNS.iter().any(|t| t.load(Ordering::Relaxed) == 0) {
+                std::thread::yield_now();
+            }
+            let stacks = bounds.each_ref().map(|b| *b.lock().unwrap());
+            // SAFETY: threads of this process, which live to the end of the scope.
+            let threads = stacks.map(|(.., id)| unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, id) });
+            assert!(threads.iter().all(|t| !t.is_null()));
+            let (mut native, mut frames) = ([0; 3], [0; 3]);
+            let mut walked = Vec::with_capacity(MAX_FRAMES);
+            for look in 0..LOOKS {
+                let kind = look % 3;
+                let thread = threads[kind];
+                walked.clear();
+                // SAFETY: a thread of ours, stopped and let go on; nothing
+                // between allocates. The context is aligned.
+                unsafe {
+                    let mut context = Aligned16(std::mem::zeroed::<CONTEXT>());
+                    context.0.ContextFlags = CONTEXT_FULL_AMD64;
+                    assert_ne!(SuspendThread(thread), u32::MAX);
+                    if GetThreadContext(thread, &mut context.0) != 0 {
+                        unwind_into(context.0, stacks[kind].0, stacks[kind].1, &mut walked);
+                    }
+                    ResumeThread(thread);
+                }
+                native[kind] += usize::from(walked.first().is_some_and(|&at| native_code(at)));
+                frames[kind] += walked.len();
+                if look % 50 == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            let before = TURNS.each_ref().map(|t| t.load(Ordering::Relaxed));
+            let waited = std::time::Instant::now();
+            while TURNS.iter().zip(before).any(|(t, b)| t.load(Ordering::Relaxed) == b) {
+                assert!(waited.elapsed().as_secs() < 5, "a thread does not go on: {before:?}");
+                std::thread::yield_now();
+            }
+            STOP.store(true, Ordering::Relaxed);
+            // SAFETY: opened above.
+            threads.iter().for_each(|&t| _ = unsafe { CloseHandle(t) });
+            println!("  {LOOKS} looks; stopped in native code {native:?}; frames {frames:?}; turns {before:?}");
+        });
+        // SAFETY: added above.
+        unsafe { RemoveVectoredExceptionHandler(handler) };
     }
 
     #[test]
@@ -1527,32 +2307,32 @@ mod tests {
     /// the emulation.
     #[test]
     fn clwb_loops() {
-        // clwb [rcx]; add rcx, 0x40; cmp rcx, rax; jbe top
+        // clwb [rbx]; add rbx, 0x40; cmp rbx, rsi; jbe top
         let a = clwb_loop(&[
-            0x66, 0x0f, 0xae, 0x31, 0x48, 0x83, 0xc1, 0x40, 0x48, 0x39, 0xc1, 0x76, 0xf3,
+            0x66, 0x0f, 0xae, 0x33, 0x48, 0x83, 0xc3, 0x40, 0x48, 0x39, 0xf3, 0x76, 0xf3,
         ])
-        .expect("rcx loop");
-        assert_eq!((a.base, a.limit, a.len), (1, 0, 13));
-        // clwb [r9]; add r9, 0x40; cmp r9, rax; jbe top
+        .expect("rbx loop");
+        assert_eq!((a.base, a.limit, a.len), (3, 6, 13));
+        // clwb [r11]; add r11, 0x40; cmp r11, rdi; jbe top
         let b = clwb_loop(&[
-            0x66, 0x41, 0x0f, 0xae, 0x31, 0x49, 0x83, 0xc1, 0x40, 0x49, 0x39, 0xc1, 0x76, 0xf2,
+            0x66, 0x41, 0x0f, 0xae, 0x33, 0x49, 0x83, 0xc3, 0x40, 0x49, 0x39, 0xfb, 0x76, 0xf2,
         ])
-        .expect("r9 loop");
-        assert_eq!((b.base, b.limit, b.len), (9, 0, 14));
+        .expect("r11 loop");
+        assert_eq!((b.base, b.limit, b.len), (11, 7, 14));
         // A different stride, a jump elsewhere, or a cut-off loop is not one.
         assert!(
             clwb_loop(&[
-                0x66, 0x0f, 0xae, 0x31, 0x48, 0x83, 0xc1, 0x20, 0x48, 0x39, 0xc1, 0x76, 0xf3
+                0x66, 0x0f, 0xae, 0x33, 0x48, 0x83, 0xc3, 0x20, 0x48, 0x39, 0xf3, 0x76, 0xf3
             ])
             .is_none()
         );
         assert!(
             clwb_loop(&[
-                0x66, 0x0f, 0xae, 0x31, 0x48, 0x83, 0xc1, 0x40, 0x48, 0x39, 0xc1, 0x76, 0xf0
+                0x66, 0x0f, 0xae, 0x33, 0x48, 0x83, 0xc3, 0x40, 0x48, 0x39, 0xf3, 0x76, 0xf0
             ])
             .is_none()
         );
-        assert!(clwb_loop(&[0x66, 0x0f, 0xae, 0x31, 0x48, 0x83, 0xc1, 0x40]).is_none());
+        assert!(clwb_loop(&[0x66, 0x0f, 0xae, 0x33, 0x48, 0x83, 0xc3, 0x40]).is_none());
         // The flags the last cmp leaves: base just past limit.
         assert_eq!(cmp_flags(0x1040, 0x1000) & 0x41, 0); // CF and ZF clear: the loop ends
         assert_eq!(cmp_flags(0x1000, 0x1000) & 0x40, 0x40);
@@ -1566,10 +2346,10 @@ mod tests {
         assert_eq!(clwb_loop_end(u64::MAX - 16, 0x100), None);
         assert_eq!(clwb_loop_end(u64::MAX - 63, u64::MAX), None);
 
-        // clwb [rcx]; add rcx, 0x40; cmp rcx, rax; jbe top (13 bytes, clwb is 4 bytes).
+        // clwb [rbx]; add rbx, 0x40; cmp rbx, rsi; jbe top (13 bytes, clwb is 4 bytes).
         let mut bytes = [0xcc_u8; 16];
         bytes[..13].copy_from_slice(&[
-            0x66, 0x0f, 0xae, 0x31, 0x48, 0x83, 0xc1, 0x40, 0x48, 0x39, 0xc1, 0x76, 0xf3,
+            0x66, 0x0f, 0xae, 0x33, 0x48, 0x83, 0xc3, 0x40, 0x48, 0x39, 0xf3, 0x76, 0xf3,
         ]);
         let run = |base: u64, limit: u64| -> (u64, u64) {
             let start = bytes.as_ptr() as u64;
@@ -1580,14 +2360,14 @@ mod tests {
                 record.ExceptionCode = EXCEPTION_ILLEGAL_INSTRUCTION;
                 let mut context: CONTEXT = std::mem::zeroed();
                 context.Rip = start;
-                context.Rcx = base;
-                context.Rax = limit;
+                context.Rbx = base;
+                context.Rsi = limit;
                 let mut pointers = EXCEPTION_POINTERS {
                     ExceptionRecord: &mut record,
                     ContextRecord: &mut context,
                 };
                 assert!(emulate_amd_only(&mut pointers));
-                (context.Rip - start, context.Rcx)
+                (context.Rip - start, context.Rbx)
             }
         };
         // Normal range completes the whole 13-byte loop in one exception.
@@ -1600,19 +2380,20 @@ mod tests {
 
     #[test]
     fn clwb_write_back_loops_are_found_for_nops() {
-        // The title's loop (#135), behind a lea and a lone clwb that is no loop.
+        // A loop of the title's kind (#135), in other registers, behind a lea
+        // and a clflushopt that is no loop.
         let code = [
-            0x48, 0x8d, 0x44, 0x0a, 0xff, // lea rax, [rdx+rcx-1]
-            0x66, 0x0f, 0xae, 0x39, // clflushopt [rcx], no loop
-            0x66, 0x0f, 0xae, 0x31, // top: clwb [rcx]
-            0x48, 0x83, 0xc1, 0x40, //      add rcx, 0x40
-            0x48, 0x39, 0xc1, //            cmp rcx, rax
+            0x48, 0x8d, 0x74, 0x1f, 0xff, // lea rsi, [rdi+rbx-1]
+            0x66, 0x0f, 0xae, 0x3b, // clflushopt [rbx], no loop
+            0x66, 0x0f, 0xae, 0x33, // top: clwb [rbx]
+            0x48, 0x83, 0xc3, 0x40, //      add rbx, 0x40
+            0x48, 0x39, 0xf3, //            cmp rbx, rsi
             0x76, 0xf3, //                  jbe top
             0xc3,
         ];
         assert_eq!(clwb_loop_sites(&code), vec![(9, 4)]);
-        // With REX.B: clwb [r9]; add r9, 0x40; cmp r9, rax.
-        let rex = [0x66, 0x41, 0x0f, 0xae, 0x31, 0x49, 0x83, 0xc1, 0x40, 0x49, 0x39, 0xc1, 0x76, 0xf2];
+        // With REX.B: clwb [r11]; add r11, 0x40; cmp r11, rdi.
+        let rex = [0x66, 0x41, 0x0f, 0xae, 0x33, 0x49, 0x83, 0xc3, 0x40, 0x49, 0x39, 0xfb, 0x76, 0xf2];
         assert_eq!(clwb_loop_sites(&rex), vec![(0, 5)]);
     }
 
@@ -1697,6 +2478,7 @@ mod tests {
         println!("{line}");
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn clzero_zeroes_its_line_on_any_cpu() {
         report_crashes();
@@ -1738,6 +2520,14 @@ mod tests {
         assert!(high >> 32 == 0 && low >> 32 == 0);
     }
 
+    /// As below where the build has no x86-64 processor of its own to ask (the native ARM64 one): `cmp_flags` itself,
+    /// which the x86-64 build's tests hold to the processor's.
+    #[cfg(not(target_arch = "x86_64"))]
+    fn native_compare(a: u64, b: u64) -> u32 {
+        cmp_flags(a, b) & CMP_FLAGS
+    }
+
+    #[cfg(target_arch = "x86_64")]
     /// The flags a native `cmp a, b` leaves.
     fn native_compare(a: u64, b: u64) -> u32 {
         let flags: u64;
@@ -1749,6 +2539,7 @@ mod tests {
         flags as u32 & CMP_FLAGS
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn compare_sets_flags_like_the_cpu() {
         let values = [0, 1, 0x40, 0x7f, 0x80, 0xff, 1 << 63, (1 << 63) - 1, !0, !0 - 0x40];
@@ -1759,37 +2550,38 @@ mod tests {
         }
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn clzero_loops_end_like_their_last_pass() {
         report_crashes();
         #[repr(align(64))]
         struct Lines([u8; 192]);
         let zeroed = |l: &Lines| [l.0[0] == 0, l.0[64] == 0, l.0[128] == 0];
-        // clzero; add rax, 0x40; cmp rax, r10; jb
+        // clzero; add rax, 0x40; cmp rax, r13; jb
         let mut mem = Lines([0xff; 192]);
         let start = mem.0.as_mut_ptr() as u64;
         let (end, flags): (u64, u64);
         // SAFETY: zeroes the first two lines of `mem`.
         unsafe {
             std::arch::asm!(
-                ".byte 0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xd0, 0x72, 0xf4",
+                ".byte 0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xe8, 0x72, 0xf4",
                 "pushfq", "pop {f}",
-                inout("rax") start => end, in("r10") start + 100, f = out(reg) flags)
+                inout("rax") start => end, in("r13") start + 100, f = out(reg) flags)
         };
         assert_eq!(end, start + 128);
         assert_eq!(flags as u32 & CMP_FLAGS, native_compare(end, start + 100));
         assert_eq!(zeroed(&mem), [true, true, false]);
-        // mov rax, rdx; add rdx, 0x40; clzero; cmp rdx, r8; jb
+        // mov rax, rdi; add rdi, 0x40; clzero; cmp rdi, r11; jb
         let mut mem = Lines([0xff; 192]);
         let start = mem.0.as_mut_ptr() as u64;
         let (last, next, flags): (u64, u64, u64);
         // SAFETY: zeroes the last two lines of `mem`.
         unsafe {
             std::arch::asm!(
-                ".byte 0x48, 0x89, 0xd0, 0x48, 0x83, 0xc2, 0x40, 0x0f, 0x01, 0xfc",
-                ".byte 0x4c, 0x39, 0xc2, 0x72, 0xf1",
+                ".byte 0x48, 0x89, 0xf8, 0x48, 0x83, 0xc7, 0x40, 0x0f, 0x01, 0xfc",
+                ".byte 0x4c, 0x39, 0xdf, 0x72, 0xf1",
                 "pushfq", "pop {f}",
-                out("rax") last, inout("rdx") start + 64 => next, in("r8") start + 192,
+                out("rax") last, inout("rdi") start + 64 => next, in("r11") start + 192,
                 f = out(reg) flags)
         };
         assert_eq!((last, next), (start + 128, start + 192));
@@ -1887,34 +2679,34 @@ mod tests {
         #[repr(align(64))]
         struct Lines([u8; 192]);
         let zeroed = |l: &Lines| [l.0[0] == 0, l.0[64] == 0, l.0[128] == 0];
-        // clzero; add rax, 0x40; cmp rax, r10; jb
+        // clzero; add rax, 0x40; cmp rax, r13; jb
         let mut mem = Lines([0xff; 192]);
         let start = mem.0.as_mut_ptr() as u64;
         // SAFETY: an all-zero context is valid.
         let mut context: CONTEXT = unsafe { std::mem::zeroed() };
         context.Rax = start;
-        context.R10 = start + 100;
+        context.R13 = start + 100;
         context.EFlags = 0x202 | CMP_FLAGS;
-        let code = [0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xd0, 0x72, 0xf4];
+        let code = [0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xe8, 0x72, 0xf4];
         assert!(emulate_in(&code, 0, &mut context));
         assert_eq!((context.Rip, context.Rax), (12, start + 128));
         assert_eq!(context.EFlags, 0x202 | native_compare(start + 128, start + 100));
         assert_eq!(zeroed(&mem), [true, true, false]);
-        // mov rax, rdx; add rdx, 0x40; clzero; cmp rdx, r8; jb (faults at clzero,
+        // mov rax, rsi; add rsi, 0x40; clzero; cmp rsi, r11; jb (faults at clzero,
         // after the first pass's mov and add)
         let mut mem = Lines([0xff; 192]);
         let start = mem.0.as_mut_ptr() as u64;
         // SAFETY: an all-zero context is valid.
         let mut context: CONTEXT = unsafe { std::mem::zeroed() };
         context.Rax = start + 64;
-        context.Rdx = start + 128;
-        context.R8 = start + 192;
+        context.Rsi = start + 128;
+        context.R11 = start + 192;
         let code = [
-            0x48, 0x89, 0xd0, 0x48, 0x83, 0xc2, 0x40, 0x0f, 0x01, 0xfc, 0x4c, 0x39, 0xc2, 0x72,
+            0x48, 0x89, 0xf0, 0x48, 0x83, 0xc6, 0x40, 0x0f, 0x01, 0xfc, 0x4c, 0x39, 0xde, 0x72,
             0xf1,
         ];
         assert!(emulate_in(&code, 7, &mut context));
-        assert_eq!((context.Rip, context.Rax, context.Rdx), (15, start + 128, start + 192));
+        assert_eq!((context.Rip, context.Rax, context.Rsi), (15, start + 128, start + 192));
         assert_eq!(context.EFlags, native_compare(start + 192, start + 192));
         assert_eq!(zeroed(&mem), [false, true, true]);
         // cmp rax, rax is not the loop (the limit would move with rax): one
@@ -1944,16 +2736,16 @@ mod tests {
     fn emulated_clzero_loop_stops_when_the_limit_is_on_a_line_boundary() {
         #[repr(align(64))]
         struct Lines([u8; 256]);
-        // clzero; add rax, 0x40; cmp rax, r10; jb, with r10 exactly two lines
+        // clzero; add rax, 0x40; cmp rax, r13; jb, with r13 exactly two lines
         // on: the loop ends when rax reaches the limit (`>=`, not `>`).
         let mut mem = Lines([0xff; 256]);
         let start = mem.0.as_mut_ptr() as u64;
         // SAFETY: an all-zero context is valid.
         let mut context: CONTEXT = unsafe { std::mem::zeroed() };
         context.Rax = start;
-        context.R10 = start + 128;
+        context.R13 = start + 128;
         let code = [
-            0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xd0, 0x72, 0xf4,
+            0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xe8, 0x72, 0xf4,
         ];
         assert!(emulate_in(&code, 0, &mut context));
         assert_eq!((context.Rip, context.Rax), (12, start + 128));

@@ -42,6 +42,8 @@ const LONG_TAG: u16 = 0x3F;
 /// and it names a character.
 const PLACE_MOVES: u8 = 1;
 const PLACE_NAMES_CHARACTER: u8 = 2;
+/// A `PlaceObject2` flag: a matrix follows the character.
+const PLACE_HAS_MATRIX: u8 = 4;
 /// A `PlaceObject2` flag: the placed character is a mask over deeper ones.
 const PLACE_CLIPS: u8 = 0x40;
 /// Style change flags of a shape record.
@@ -510,8 +512,58 @@ impl<'a> Movie<'a> {
             added.extend(tag_bytes(DEFINE_SPRITE, &sprite)?);
             names.push((id, &copy.class));
         }
+        self.with_exports(added, &names, abc)
+    }
+
+    /// A copy of the movie that also defines a sprite of one still frame for
+    /// each symbol: its shapes, back to front, exported under its class name,
+    /// with `abc` as in [`Movie::with_sprite_copies`]. The shapes' own ids
+    /// are not used. `None` when the ids run out.
+    #[must_use]
+    pub fn with_symbols(&self, symbols: &[Symbol], abc: &[u8]) -> Option<Vec<u8>> {
+        let mut next = self.highest_character()?.checked_add(1)?;
+        let mut take = || {
+            let id = next;
+            next = next.checked_add(1)?;
+            Some(id)
+        };
+        let mut added = Vec::new();
+        let mut names: Vec<(u16, &[u8])> = Vec::with_capacity(symbols.len());
+        for symbol in symbols {
+            // The sprite's id, set below, and its one frame.
+            let mut sprite = [0u16.to_le_bytes(), 1u16.to_le_bytes()].concat();
+            for (shape, depth) in symbol.shapes.iter().zip(1u16..) {
+                let id = take()?;
+                let mut body = shape.bytes.clone();
+                body.get_mut(..2)?.copy_from_slice(&id.to_le_bytes());
+                added.extend(tag_bytes(DEFINE_SHAPE_3, &body)?);
+                // A character with a matrix, which is empty.
+                let mut placed = vec![PLACE_NAMES_CHARACTER | PLACE_HAS_MATRIX];
+                placed.extend(depth.to_le_bytes());
+                placed.extend(id.to_le_bytes());
+                placed.push(0);
+                sprite.extend(tag_bytes(PLACE_OBJECT_2, &placed)?);
+            }
+            sprite.extend(tag_bytes(SHOW_FRAME, &[])?);
+            sprite.extend(tag_bytes(END, &[])?);
+            let id = take()?;
+            sprite.get_mut(..2)?.copy_from_slice(&id.to_le_bytes());
+            added.extend(tag_bytes(DEFINE_SPRITE, &sprite)?);
+            names.push((id, &symbol.class));
+        }
+        self.with_exports(added, &names, abc)
+    }
+
+    /// The movie with the tags `added` before its first `ShowFrame`, and the
+    /// characters of `names` among them exported as classes of `abc`.
+    fn with_exports(
+        &self,
+        mut added: Vec<u8>,
+        names: &[(u16, &[u8])],
+        abc: &[u8],
+    ) -> Option<Vec<u8>> {
         let mut table = u16::try_from(names.len()).ok()?.to_le_bytes().to_vec();
-        for (id, name) in &names {
+        for (id, name) in names {
             if name.contains(&0) {
                 return None;
             }
@@ -547,6 +599,15 @@ pub struct SpriteCopy<'m, 'a> {
     pub sprite: u16,
     /// The full class name, package and all, without a NUL.
     pub class: Vec<u8>,
+}
+
+/// A picture to add to a movie under a class name ([`Movie::with_symbols`]).
+#[derive(Clone, Debug)]
+pub struct Symbol {
+    /// The full class name, package and all, without a NUL.
+    pub class: Vec<u8>,
+    /// Back to front.
+    pub shapes: Vec<ShapeBody>,
 }
 
 /// A whole tag: its header, long when the body needs it, then `body`.
@@ -753,7 +814,7 @@ mod tests {
         Change, Contour, DEFINE_SHAPE_3, DEFINE_SPRITE, DO_ABC, Depth, END, EXPORT_ASSETS, Edge,
         IMPORT_ASSETS, IMPORT_ASSETS_2, Movie, PLACE_OBJECT, PLACE_OBJECT_2, PLACE_OBJECT_3,
         Placement, Point, REMOVE_OBJECT_2, SHOW_FRAME, SYMBOL_CLASS, ShapeBody, Sprite, SpriteCopy,
-        Tag, names_movie, shape, tags,
+        Symbol, Tag, names_movie, shape, tags,
     };
 
     fn tag(code: u16, body: &[u8]) -> Vec<u8> {
@@ -1181,6 +1242,67 @@ mod tests {
         let sprites = copied.sprites().unwrap();
         assert_eq!(sprites.iter().map(|s| s.id).collect::<Vec<_>>(), [3, 5]);
         assert_eq!(copied.classes(), Some(vec![(5, &b"icons.Copy"[..])]));
+    }
+
+    #[test]
+    fn symbols_become_sprites_of_their_shapes_under_their_names() {
+        let bytes = movie(&[
+            tag(DEFINE_SHAPE_3, &[7, 0, 0xAA]),
+            tag(DEFINE_SPRITE, &[3, 0, 1, 0, 0, 0]),
+            tag(SYMBOL_CLASS, b"\x01\x00\x03\x00icons.Old\0"),
+            tag(SHOW_FRAME, &[]),
+            tag(END, &[]),
+        ]);
+        let parsed = Movie::parse(&bytes).unwrap();
+        let symbol = |class: &[u8], shapes: &[&[u8]]| Symbol {
+            class: class.to_vec(),
+            shapes: shapes.iter().map(|b| body(0, b)).collect(),
+        };
+        let symbols = [
+            symbol(b"icons.One", &[&[0, 0, 1], &[0, 0, 2]]),
+            symbol(b"icons.Two", &[&[0, 0, 3]]),
+        ];
+
+        let grown = parsed.with_symbols(&symbols, b"abc").unwrap();
+
+        let grown = Movie::parse(&grown).unwrap();
+        // The ids go on after the highest one.
+        assert_eq!(
+            grown.classes(),
+            Some(vec![
+                (3, &b"icons.Old"[..]),
+                (10, &b"icons.One"[..]),
+                (12, &b"icons.Two"[..]),
+            ])
+        );
+        let sprites = grown.sprites().unwrap();
+        let placed: Vec<(u16, Vec<(Depth, Change)>)> = sprites
+            .iter()
+            .map(|s| {
+                (
+                    s.id,
+                    s.placements.iter().map(|p| (p.depth, p.change)).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            placed,
+            [
+                (3, vec![]),
+                (
+                    10,
+                    vec![(Depth(1), Change::Place(8)), (Depth(2), Change::Place(9))]
+                ),
+                (12, vec![(Depth(1), Change::Place(11))]),
+            ]
+        );
+        assert_eq!(grown.shape_counts().len(), 4);
+        assert!(grown.shape_counts().values().all(|&n| n == 1));
+        assert_eq!(grown.defined(DEFINE_SHAPE_3, 9), Some(&[9, 0, 2][..]));
+        assert_eq!(
+            parsed.with_symbols(&[symbol(b"icons\0One", &[])], &[]),
+            None
+        );
     }
 
     #[test]

@@ -121,7 +121,12 @@
 //! (e9765a7 there). This form keeps the per-lane control flow, stays out of
 //! divergent code, stores per lane instead of per half, and needs one
 //! barrier where they need two.
+//!
+//! Each hand-over is noted as one for the clean-up passes
+//! (`bitcode::Module::met`, from WinMac #610, c227f1c); the notes alone
+//! change nothing that is written.
 
+use super::super::bitcode::{First, Skip, Votes, opt};
 use super::*;
 
 /// D3D12's limit on a compute shader's thread-group shared memory, in bytes.
@@ -319,6 +324,7 @@ impl Lower<'_> {
         let from = self.s.m.bin(c, Bin::Add, from, k);
         let at = self.s.m.element(c, slots, from);
         let r = self.s.m.load(c, at);
+        self.s.m.lane_reads.push((r, lane));
         if together {
             // The next lane exchange may store to this set: none before
             // every thread has loaded (on a cycle, this one next round).
@@ -415,7 +421,9 @@ impl Lower<'_> {
         let lower_has = self.s.m.cmp(c, pred::NE, lo_bits, zero);
         let upper_none = self.s.m.cmp(c, pred::EQ, hi_bits, zero);
         let lower = self.s.m.bin(c, Bin::Or, lower_has, upper_none);
-        Some(self.s.m.select(c, lower, lo, hi))
+        let value = self.s.m.select(c, lower, lo, hi);
+        self.s.m.met_for_first(First { value, own: x, bit });
+        Some(value)
     }
 
     /// Whether the first-lane read `inst` (of the block being lowered) reads
@@ -530,6 +538,7 @@ impl Lower<'_> {
         let inside = self.s.m.cmp(at, pred::IULT, wave, n);
         let wave = self.s.m.select(at, inside, wave, zero);
         let own = self.s.m.element(at, slots, wave);
+        let from_here = self.s.m.made();
         self.s.m.store(at, own, x);
         self.exchange_barrier(at);
         let (even, one) = (self.s.m.i32(!1), self.s.m.i32(1));
@@ -553,6 +562,7 @@ impl Lower<'_> {
         if self.exchange_again(at) {
             self.exchange_barrier(at);
         }
+        self.s.m.met(from_here, None);
         (lo, hi)
     }
 
@@ -582,6 +592,7 @@ impl Lower<'_> {
             let index = l.s.m.bin(at, Bin::Add, base, i);
             l.s.m.element(at, slots, index)
         };
+        let from_here = self.s.m.made();
         for (i, &x) in (0..).zip(xs) {
             let own = slot(self, wave, i);
             self.s.m.store(at, own, x);
@@ -612,6 +623,7 @@ impl Lower<'_> {
         if self.exchange_again(at) {
             self.exchange_barrier(at);
         }
+        self.s.m.met(from_here, None);
         out
     }
 
@@ -706,6 +718,94 @@ impl Lower<'_> {
         false
     }
 
+    /// What `v_readfirstlane_b32` `inst` reads of `x` where every lane of the
+    /// wave is here, in EXEC or not (`emit::pairs`): the value of the lowest
+    /// lane in the console's EXEC, lane 0's where that is empty, as the
+    /// hardware reads. After vodka-macos's `first_lane`.
+    pub(super) fn first_in_exec(&mut self, inst: &Inst, x: V) -> Result<V, Why> {
+        let c = self.cur;
+        let i32t = self.s.t.i32;
+        let exec = inst.read(Reg::S(EXEC)).ok_or("a first-lane read with no EXEC")?;
+        let &m = self.x.st.masks.get(&exec).ok_or("a first-lane read under an EXEC not known per lane")?;
+        self.s.flags |= flags::WAVE_OPS;
+        if m == Bool::TRUE {
+            return Ok(self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[x]));
+        }
+        let active = self.boolean(m, c)?;
+        let four = self.s.m.named_struct("dx.types.fouri32", vec![i32t; 4]);
+        let r = self.s.op(c, "waveActiveBallot", Attr::NoUnwind, four, 116, &[active]);
+        let (lo, hi) = (self.s.m.extract(c, r, 0), self.s.m.extract(c, r, 1));
+        let (zero, k32) = (self.s.m.i32(0), self.s.m.i32(32));
+        // FirstbitLo: the lowest bit set.
+        let low = self.s.op(c, "unaryBits.i32", Attr::ReadNone, i32t, 32, &[lo]);
+        let high = self.s.op(c, "unaryBits.i32", Attr::ReadNone, i32t, 32, &[hi]);
+        let high = self.s.m.bin(c, Bin::Add, high, k32);
+        let in_low = self.s.m.cmp(c, pred::NE, lo, zero);
+        let in_high = self.s.m.cmp(c, pred::NE, hi, zero);
+        let lane = self.s.m.select(c, in_high, high, zero);
+        let lane = self.s.m.select(c, in_low, low, lane);
+        Ok(self.read_lane(x, lane))
+    }
+
+    /// The decision of a branch the console wave takes as one, in a program
+    /// whose host waves are to be whole console waves (`emit::pairs`): asked
+    /// of the wave itself, with no group memory and no barrier.
+    fn wave_stay(&mut self, gb: super::super::lockstep::GroupBranch) -> Result<V, Why> {
+        use super::super::lockstep::GroupCond;
+        let c = self.cur;
+        let i1t = self.s.t.i1;
+        self.s.flags |= flags::WAVE_OPS;
+        let some = |l: &mut Self, bit: V| l.s.op(c, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[bit]);
+        let not = |l: &mut Self, bit: V| {
+            let t = l.s.m.bool(true);
+            l.s.m.bin(c, Bin::Xor, bit, t)
+        };
+        Ok(match gb.cond {
+            GroupCond::Const(v) => self.s.m.bool(v),
+            GroupCond::AnyTrue(vcc) => {
+                let (active, v) = (self.boolean(gb.exec, c)?, self.boolean(vcc, c)?);
+                let hit = self.s.m.bin(c, Bin::And, active, v);
+                some(self, hit)
+            }
+            GroupCond::ActiveAndNoneTrue(vcc) => {
+                let (active, v) = (self.boolean(gb.exec, c)?, self.boolean(vcc, c)?);
+                let hit = self.s.m.bin(c, Bin::And, active, v);
+                let (any, set) = (some(self, active), some(self, hit));
+                let clear = not(self, set);
+                self.s.m.bin(c, Bin::And, any, clear)
+            }
+            GroupCond::ScalarStay { when, invert } => {
+                let (active, v) = (self.boolean(gb.exec, c)?, self.boolean(when, c)?);
+                let stay = if invert { not(self, v) } else { v };
+                let hit = self.s.m.bin(c, Bin::And, active, stay);
+                some(self, hit)
+            }
+            GroupCond::AnyTrueUnmasked(bit) => {
+                let b = self.boolean(bit, c)?;
+                some(self, b)
+            }
+            GroupCond::NoneTrue(bit) => {
+                let b = self.boolean(bit, c)?;
+                let any = some(self, b);
+                not(self, any)
+            }
+            GroupCond::AllTrue(bit) => {
+                let b = self.boolean(bit, c)?;
+                let clear = not(self, b);
+                let any = some(self, clear);
+                not(self, any)
+            }
+            GroupCond::LaneZero(bit) => {
+                let i32t = self.s.t.i32;
+                let b = self.boolean(bit, c)?;
+                let x = self.s.m.cast(c, Cast::ZExt, b, i32t);
+                let first = self.s.op(c, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[x]);
+                let zero = self.s.m.i32(0);
+                self.s.m.cmp(c, pred::NE, first, zero)
+            }
+        })
+    }
+
     /// Reduces a group-lockstep branch (`emit::lockstep`) across every host
     /// wave of the thread group so all threads take `stay` or `exit` together.
     /// `block` is the IR block the branch ends.
@@ -717,6 +817,9 @@ impl Lower<'_> {
         use super::super::lockstep::GroupCond;
         if let GroupCond::Const(v) = gb.cond {
             return Ok(self.s.m.bool(v));
+        }
+        if self.lockstep.is_some_and(|l| l.pairs) {
+            return self.wave_stay(gb);
         }
         let threads: u32 = self
             .s
@@ -760,12 +863,17 @@ impl Lower<'_> {
             l.s.m.extract(c, r, 0)
         };
         let mut lane0_only = false;
+        // What the thread would do by itself, and how the group decides
+        // (`opt::SKIPS`: without it nothing asks, and nothing is made for it).
+        let own_ways = self.s.clean & opt::SKIPS != 0;
+        let mut mine = None;
         let (wave_bits, cmp_pred, cmp_rhs) = match gb.cond {
             GroupCond::Const(_) => unreachable!(),
             GroupCond::AnyTrue(vcc) => {
                 let active = self.boolean(gb.exec, c)?;
                 let v = self.boolean(vcc, c)?;
                 let hit = self.s.m.bin(c, Bin::And, active, v);
+                mine = Some((hit, Votes::Any));
                 (ballot(self, hit), pred::NE, 0u32)
             }
             GroupCond::ScalarStay { when, invert } => {
@@ -795,14 +903,20 @@ impl Lower<'_> {
             }
             GroupCond::AnyTrueUnmasked(bit) => {
                 let b = self.boolean(bit, c)?;
+                mine = Some((b, if gb.skip { Votes::Idle } else { Votes::Any }));
                 (ballot(self, b), pred::NE, 0u32)
             }
             GroupCond::NoneTrue(bit) => {
                 let b = self.boolean(bit, c)?;
+                if own_ways {
+                    let t = self.s.m.bool(true);
+                    mine = Some((self.s.m.bin(c, Bin::Xor, b, t), Votes::All));
+                }
                 (ballot(self, b), pred::EQ, 0u32)
             }
             GroupCond::AllTrue(bit) => {
                 let b = self.boolean(bit, c)?;
+                mine = Some((b, Votes::All));
                 let t = self.s.m.bool(true);
                 let nb = self.s.m.bin(c, Bin::Xor, b, t);
                 (ballot(self, nb), pred::EQ, 0u32)
@@ -810,6 +924,7 @@ impl Lower<'_> {
             GroupCond::LaneZero(bit) => {
                 lane0_only = true;
                 let b = self.boolean(bit, c)?;
+                mine = Some((b, Votes::First));
                 (ballot(self, b), pred::NE, 0u32)
             }
         };
@@ -819,6 +934,7 @@ impl Lower<'_> {
         let inside = self.s.m.cmp(c, pred::IULT, wave, n);
         let wave = self.s.m.select(c, inside, wave, zero);
         let own = self.s.m.element(c, slots, wave);
+        let from_here = self.s.m.made();
         self.s.m.store(c, own, wave_bits);
         self.exchange_barrier(c);
         let idx0 = self.s.m.i32(0);
@@ -841,6 +957,9 @@ impl Lower<'_> {
             self.exchange_barrier(c);
         }
         let rhs = self.s.m.i32(cmp_rhs);
-        Ok(self.s.m.cmp(c, cmp_pred, combined, rhs))
+        let group = self.s.m.cmp(c, cmp_pred, combined, rhs);
+        let skip = mine.filter(|_| own_ways).map(|(own, by)| Skip { block: c, group, own, by });
+        self.s.m.met(from_here, skip);
+        Ok(group)
     }
 }

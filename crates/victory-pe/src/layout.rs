@@ -14,8 +14,25 @@ pub const FILE_HEADER_SIZE: usize = 20;
 /// `IMAGE_FILE_HEADER::Characteristics` (u16).
 pub const FILE_HEADER_CHARACTERISTICS: usize = 18;
 
+/// `IMAGE_FILE_HEADER::SizeOfOptionalHeader` (u16): the section headers
+/// stand right behind the optional header.
+pub const FILE_HEADER_SIZE_OF_OPTIONAL_HEADER: usize = 16;
+
+/// Size of one `IMAGE_SECTION_HEADER`.
+pub const SECTION_HEADER_SIZE: usize = 40;
+/// `IMAGE_SECTION_HEADER::SizeOfRawData` (u32).
+pub const SECTION_SIZE_OF_RAW_DATA: usize = 16;
+/// `IMAGE_SECTION_HEADER::PointerToRawData` (u32).
+pub const SECTION_POINTER_TO_RAW_DATA: usize = 20;
+
 /// `IMAGE_OPTIONAL_HEADER64::AddressOfEntryPoint` (u32).
 pub const OPT_ADDRESS_OF_ENTRY_POINT: usize = 16;
+/// `IMAGE_OPTIONAL_HEADER64::SectionAlignment` (u32).
+pub const OPT_SECTION_ALIGNMENT: usize = 32;
+/// `IMAGE_OPTIONAL_HEADER64::FileAlignment` (u32).
+pub const OPT_FILE_ALIGNMENT: usize = 36;
+/// `IMAGE_OPTIONAL_HEADER64::SizeOfHeaders` (u32).
+pub const OPT_SIZE_OF_HEADERS: usize = 60;
 /// `IMAGE_OPTIONAL_HEADER64::CheckSum` (u32).
 pub const OPT_CHECKSUM: usize = 64;
 /// `IMAGE_OPTIONAL_HEADER64::DllCharacteristics` (u16).
@@ -84,6 +101,13 @@ pub fn optional_header_offset(data: &[u8]) -> Option<usize> {
 pub fn file_header_offset(data: &[u8]) -> Option<usize> {
     let lfanew = read_u32(data, DOS_E_LFANEW)? as usize;
     lfanew.checked_add(NT_SIGNATURE_SIZE)
+}
+
+/// Offset of the first section header from the start of the file.
+pub fn section_headers_offset(data: &[u8]) -> Option<usize> {
+    let at = file_header_offset(data)?.checked_add(FILE_HEADER_SIZE_OF_OPTIONAL_HEADER)?;
+    let size = u16::from_le_bytes(data.get(at..at.checked_add(2)?)?.try_into().ok()?);
+    optional_header_offset(data)?.checked_add(usize::from(size))
 }
 
 /// Offset of data directory `index` from the start of the file.

@@ -29,7 +29,58 @@ impl PreparedImage {
     pub fn file_name(&self) -> String {
         format!("victory-image-{}.dll", &self.original_hash.to_hex()[..16])
     }
+
+    /// mac (`VICTORY_IMAGE_PAGES=1`): the patched file for a loader that maps
+    /// a section only from a whole page of the file on and reads any other
+    /// into memory of the process, as Wine's does: the same image, each
+    /// section's bytes at the next whole page. Code that nothing changes is
+    /// then the file's own pages and no copy of them. None where the headers
+    /// leave no room, or the sections stand at places a loader rounds: the
+    /// file is to stay as it is.
+    ///
+    /// From larp (9700eb38, GPL-3.0-or-later, `crates/larp-loader/src/prepare.rs`).
+    pub fn in_whole_pages(&self) -> Option<Vec<u8>> {
+        let bytes = &self.bytes[..];
+        let opt = layout::optional_header_offset(bytes)?;
+        let table = layout::section_headers_offset(bytes)?;
+        let used = layout::read_u32(bytes, opt + layout::OPT_SIZE_OF_HEADERS)? as usize;
+        let room = used.checked_next_multiple_of(PAGE)?;
+        let first = self.info.sections.iter().map(|section| section.rva as usize).min()?;
+        let alignment = layout::read_u32(bytes, opt + layout::OPT_SECTION_ALIGNMENT)? as usize;
+        if room > first || alignment < PAGE {
+            return None;
+        }
+        let mut out = Vec::with_capacity(bytes.len().checked_add((self.info.sections.len() + 1) * PAGE)?);
+        out.extend_from_slice(bytes.get(..used)?);
+        out.resize(room, 0);
+        write_u32(&mut out, opt + layout::OPT_FILE_ALIGNMENT, PAGE as u32).ok()?;
+        write_u32(&mut out, opt + layout::OPT_SIZE_OF_HEADERS, u32::try_from(room).ok()?).ok()?;
+        for i in 0..self.info.sections.len() {
+            let header = table + i * layout::SECTION_HEADER_SIZE;
+            let len = layout::read_u32(bytes, header + layout::SECTION_SIZE_OF_RAW_DATA)? as usize;
+            let start = layout::read_u32(bytes, header + layout::SECTION_POINTER_TO_RAW_DATA)? as usize;
+            if len == 0 {
+                continue;
+            }
+            if !start.is_multiple_of(SECTOR) || !len.is_multiple_of(SECTOR) {
+                return None;
+            }
+            let at = out.len();
+            out.extend_from_slice(bytes.get(start..start.checked_add(len)?)?);
+            out.resize(out.len().checked_next_multiple_of(PAGE)?, 0);
+            let whole = u32::try_from(out.len() - at).ok()?;
+            write_u32(&mut out, header + layout::SECTION_SIZE_OF_RAW_DATA, whole).ok()?;
+            write_u32(&mut out, header + layout::SECTION_POINTER_TO_RAW_DATA, u32::try_from(at).ok()?).ok()?;
+        }
+        Some(out)
+    }
 }
+
+/// The page an x86-64 process maps files by.
+const PAGE: usize = 0x1000;
+/// What a loader rounds a section's place and size in the file to, whatever
+/// `FileAlignment` says.
+const SECTOR: usize = 0x200;
 
 /// Produces the patched copy. The changes are:
 ///
@@ -331,6 +382,132 @@ mod tests {
         let array = 0x200 + (0xFFFF_FF00u32 - 0xFFFF_F000) as usize;
         d[array..array + 8].copy_from_slice(&0u64.to_le_bytes());
         d
+    }
+
+    /// An image of three sections as a linker lays them out, none at a whole
+    /// page of the file: code, data with more room than bytes, and a last
+    /// one; and its sections' bytes by address. Without entry or imports.
+    pub(crate) fn small_image() -> (Vec<u8>, [(usize, Vec<u8>); 3]) {
+        let bytes = |from: usize, len: usize| (0..len).map(|i| ((from + i * 31) % 251) as u8 + 1).collect::<Vec<u8>>();
+        let sections = [(0x1000, bytes(3, 0x1400)), (0x3000, bytes(77, 0x200)), (0x6000, bytes(150, 0xa00))];
+        let mut file = vec![0; 0x400];
+        let put = |file: &mut Vec<u8>, at: usize, value: &[u8]| file[at..at + value.len()].copy_from_slice(value);
+        put(&mut file, 0, b"MZ");
+        put(&mut file, layout::DOS_E_LFANEW, &0x80u32.to_le_bytes());
+        put(&mut file, 0x80, b"PE\0\0");
+        put(&mut file, 0x84, &victory_pe::MACHINE_AMD64.to_le_bytes());
+        put(&mut file, 0x86, &3u16.to_le_bytes()); // sections
+        put(&mut file, 0x94, &240u16.to_le_bytes()); // optional header size
+        put(&mut file, 0x96, &0x22u16.to_le_bytes()); // executable, large addresses
+        let opt = 0x98;
+        put(&mut file, opt, &0x20Bu16.to_le_bytes()); // PE32+
+        put(&mut file, opt + 24, &0x1_8000_0000u64.to_le_bytes()); // image base
+        put(&mut file, opt + layout::OPT_SECTION_ALIGNMENT, &0x1000u32.to_le_bytes());
+        put(&mut file, opt + layout::OPT_FILE_ALIGNMENT, &0x200u32.to_le_bytes());
+        put(&mut file, opt + 40, &6u16.to_le_bytes()); // operating system
+        put(&mut file, opt + 48, &6u16.to_le_bytes()); // subsystem's version
+        put(&mut file, opt + 56, &0x7000u32.to_le_bytes()); // size of image
+        put(&mut file, opt + layout::OPT_SIZE_OF_HEADERS, &0x400u32.to_le_bytes());
+        put(&mut file, opt + 68, &3u16.to_le_bytes()); // console
+        put(&mut file, opt + layout::OPT_DLL_CHARACTERISTICS, &0x160u16.to_le_bytes()); // any place, no code in data
+        put(&mut file, opt + layout::OPT_NUMBER_OF_RVA_AND_SIZES, &16u32.to_le_bytes());
+        let mut at = file.len();
+        for (i, ((rva, bytes), (room, flags))) in
+            sections.iter().zip([(0x1400u32, 0x6000_0020u32), (0x2800, 0xC000_0040), (0xa00, 0x4000_0040)]).enumerate()
+        {
+            let header = opt + 240 + i * layout::SECTION_HEADER_SIZE;
+            put(&mut file, header, format!(".s{i}").as_bytes());
+            put(&mut file, header + 8, &room.to_le_bytes());
+            put(&mut file, header + 12, &(*rva as u32).to_le_bytes());
+            put(&mut file, header + layout::SECTION_SIZE_OF_RAW_DATA, &(bytes.len() as u32).to_le_bytes());
+            put(&mut file, header + layout::SECTION_POINTER_TO_RAW_DATA, &(at as u32).to_le_bytes());
+            put(&mut file, header + 36, &flags.to_le_bytes());
+            at += bytes.len();
+        }
+        sections.iter().for_each(|(_, bytes)| file.extend_from_slice(bytes));
+        (file, sections)
+    }
+
+    #[test]
+    fn whole_pages_move_each_section_and_change_nothing_it_holds() {
+        let (file, sections) = small_image();
+        let prepared = prepare(&file).unwrap();
+        let moved = prepared.in_whole_pages().unwrap();
+        let info = ImageInfo::parse(&moved).unwrap();
+        assert_eq!(info.sections.len(), 3);
+        for (s, (rva, bytes)) in info.sections.iter().zip(&sections) {
+            let at = s.file_offset as usize;
+            assert!(at.is_multiple_of(PAGE) && (s.file_size as usize).is_multiple_of(PAGE), "{s:?}");
+            assert_eq!(s.rva as usize, *rva);
+            let there = &moved[at..at + s.file_size as usize];
+            assert!(there[..bytes.len()] == bytes[..] && there[bytes.len()..].iter().all(|&b| b == 0), "{s:?}");
+        }
+        assert_eq!(moved.len(), 0x1000 + 0x2000 + 0x1000 + 0x1000);
+        // The headers are the prepared ones but for the fields that say where things lie in the file.
+        let mut headers = moved[..0x400].to_vec();
+        let opt = layout::optional_header_offset(&file).unwrap();
+        let table = layout::section_headers_offset(&file).unwrap();
+        let of_sections = (0..3).flat_map(|i| [16, 20].map(|field| table + i * layout::SECTION_HEADER_SIZE + field));
+        for at in [opt + layout::OPT_FILE_ALIGNMENT, opt + layout::OPT_SIZE_OF_HEADERS].into_iter().chain(of_sections) {
+            headers[at..at + 4].copy_from_slice(&prepared.bytes[at..at + 4]);
+        }
+        assert!(headers == prepared.bytes[..0x400]);
+    }
+
+    #[test]
+    fn an_image_that_cannot_lie_in_whole_pages_stays_as_it_is() {
+        let (file, _) = small_image();
+        let (opt, table) = (layout::optional_header_offset(&file).unwrap(), layout::section_headers_offset(&file).unwrap());
+        let moves = |at: usize, value: u32| {
+            let mut file = file.clone();
+            write_u32(&mut file, at, value).unwrap();
+            prepare(&file).unwrap().in_whole_pages().is_some()
+        };
+        assert!(moves(opt + layout::OPT_CHECKSUM, 0), "the image itself is moved");
+        assert!(!moves(opt + layout::OPT_SECTION_ALIGNMENT, 0x200), "sections closer than a page in memory");
+        assert!(!moves(opt + layout::OPT_SIZE_OF_HEADERS, 0x1200), "headers that reach into the first section");
+        assert!(!moves(table + layout::SECTION_SIZE_OF_RAW_DATA, 0x13f0), "a size that a loader rounds");
+        assert!(!moves(table + layout::SECTION_POINTER_TO_RAW_DATA, 0x410), "a place that a loader rounds");
+    }
+
+    /// Mapped by the system's loader, both files are the same image: code and
+    /// data where they were and nothing behind them; and code there is
+    /// changed as our hooks change it, in memory and not in the file.
+    #[cfg(windows)]
+    #[test]
+    fn an_image_in_whole_pages_is_the_same_in_memory_and_can_be_hooked() {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::FreeLibrary;
+        use windows_sys::Win32::System::LibraryLoader::LoadLibraryExW;
+        let (file, sections) = small_image();
+        let prepared = prepare(&file).unwrap();
+        let moved = prepared.in_whole_pages().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        for (name, bytes) in [("as-it-is.dll", &prepared.bytes), ("whole-pages.dll", &moved)] {
+            let path = folder.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            // SAFETY: a NUL-terminated path; the image has neither an entry point nor imports.
+            let module = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+            assert!(!module.is_null(), "{name}: {}", std::io::Error::last_os_error());
+            for (rva, bytes) in &sections {
+                // SAFETY: the image is mapped, and the section's pages lie in it and may be read.
+                let there = unsafe {
+                    std::slice::from_raw_parts((module as *const u8).add(*rva), bytes.len().next_multiple_of(PAGE))
+                };
+                assert!(there[..bytes.len()] == bytes[..], "{name}: the section at {rva:#x}");
+                assert!(there[bytes.len()..].iter().all(|&b| b == 0), "{name}: behind the section at {rva:#x}");
+            }
+            let (rva, code) = (sections[0].0, &sections[0].1);
+            let original: [u8; 8] = code[0x20..0x28].try_into().unwrap();
+            assert!(crate::patch_code(module as u64, rva as u32 + 0x20, &original, &[0xCC; 8]), "{name}: not changed");
+            // SAFETY: as above.
+            let now = unsafe { std::slice::from_raw_parts((module as *const u8).add(rva), 0x40) };
+            assert!(now[0x20..0x28] == [0xCC; 8] && now[..0x20] == code[..0x20] && now[0x28..] == code[0x28..0x40], "{name}");
+            assert!(std::fs::read(&path).unwrap() == *bytes, "{name}: the file is changed");
+            // SAFETY: the reference taken above, given back once.
+            unsafe { FreeLibrary(module) };
+        }
     }
 
     #[test]

@@ -33,8 +33,8 @@ const SINGLE: usize = 0x41c_5e30;
 const DUAL: usize = 0xc1_6170;
 const DUAL_TABLE: usize = 0x65b_4c68;
 
-type Single = extern "system" fn(*const u8, usize, usize);
-type Dual = extern "system" fn(*mut u8, usize, usize);
+type Single = extern "system" fn(*const u8, usize, usize) -> u64;
+type Dual = extern "system" fn(*mut u8, usize, usize) -> u64;
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 /// Whether the PS5 split is on: a PlayStation pad is open.
@@ -60,16 +60,19 @@ pub fn split(x: f32) -> (f32, f32) {
     }
 }
 
-extern "system" fn single(this: *const u8, arg: usize, sink: usize) {
+/// In place of the title's single-strength emitter. The caller gets what the
+/// title's emitter answers: that one's own, or with the PS5 split on the
+/// two-motor one's, which the Xbox emitter hands on to as well; 0 where neither
+/// runs.
+extern "system" fn single(this: *const u8, arg: usize, sink: usize) -> u64 {
     let base = BASE.load(Ordering::Relaxed);
     if !ACTIVE.load(Ordering::Relaxed) {
         // SAFETY: the Xbox single-strength emitter `SLOT` held.
-        let original: Single = unsafe { std::mem::transmute(base + SINGLE) };
-        original(this, arg, sink);
-        return;
+        let original: Single = unsafe { std::mem::transmute(base.wrapping_add(SINGLE)) };
+        return original(this, arg, sink);
     }
     if sink == 0 || this.is_null() {
-        return;
+        return 0;
     }
     // SAFETY: `this` is the title's single-strength emitter object (strength
     // at +0x10, its id at +8, as the Xbox emitter reads them); the object
@@ -78,12 +81,12 @@ extern "system" fn single(this: *const u8, arg: usize, sink: usize) {
         let strength = std::ptr::read_unaligned(this.add(0x10) as *const f32);
         let (large, small) = split(strength);
         let mut dual = [0u8; 0x18];
-        dual[..8].copy_from_slice(&(base + DUAL_TABLE).to_le_bytes());
+        dual[..8].copy_from_slice(&base.wrapping_add(DUAL_TABLE).to_le_bytes());
         dual[8..12].copy_from_slice(&std::ptr::read_unaligned(this.add(8) as *const [u8; 4]));
         dual[0x10..0x14].copy_from_slice(&small.to_le_bytes());
         dual[0x14..0x18].copy_from_slice(&large.to_le_bytes());
-        let emit: Dual = std::mem::transmute(base + DUAL);
-        emit(dual.as_mut_ptr(), arg, sink);
+        let emit: Dual = std::mem::transmute(base.wrapping_add(DUAL));
+        emit(dual.as_mut_ptr(), arg, sink)
     }
 }
 
@@ -117,7 +120,33 @@ pub unsafe fn install(base: usize, size: usize) -> Result<(), &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use super::split;
+    use super::{ACTIVE, BASE, DUAL, Ordering, SINGLE, single, split};
+
+    /// The caller gets what the title's emitter that ran answers.
+    #[test]
+    fn the_caller_gets_the_titles_answer() {
+        const ANSWER: u64 = 0xA5A5_0004_0000_0000;
+        extern "system" fn xbox(_: *const u8, arg: usize, sink: usize) -> u64 {
+            ANSWER + (10 * arg + sink) as u64
+        }
+        extern "system" fn two_motors(object: *mut u8, arg: usize, sink: usize) -> u64 {
+            // SAFETY: the object `single` built, 0x18 bytes.
+            let large = unsafe { object.add(0x14).cast::<f32>().read_unaligned() };
+            assert!((large - 0.5375).abs() < 1e-6);
+            ANSWER + (100 * arg + sink) as u64
+        }
+        let mut object = [0u8; 0x18];
+        object[0x10..0x14].copy_from_slice(&0.5f32.to_le_bytes());
+        // One image cannot have both of the functions above in their places: one after the other.
+        BASE.store((xbox as *const () as usize).wrapping_sub(SINGLE), Ordering::Relaxed);
+        assert_eq!(single(object.as_ptr(), 2, 3), ANSWER + 23);
+        BASE.store((two_motors as *const () as usize).wrapping_sub(DUAL), Ordering::Relaxed);
+        ACTIVE.store(true, Ordering::Relaxed);
+        assert_eq!(single(object.as_ptr(), 2, 3), ANSWER + 203);
+        assert_eq!([single(object.as_ptr(), 2, 0), single(std::ptr::null(), 2, 3)], [0; 2]);
+        ACTIVE.store(false, Ordering::Relaxed);
+        BASE.store(0, Ordering::Relaxed);
+    }
 
     #[test]
     fn ps5_split() {

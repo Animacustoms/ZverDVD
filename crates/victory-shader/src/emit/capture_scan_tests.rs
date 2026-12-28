@@ -274,6 +274,8 @@ fn metal_run_options(hash: &str) -> crate::emit::Options {
             "plain_legacy_mul" => &mut o.plain_legacy_mul,
             "halves_group_skip" => &mut o.halves_group_skip,
             "halves_fast_first" => &mut o.halves_fast_first,
+            "halves_site_slots" => &mut o.halves_site_slots,
+            "halves_walk_copies" => &mut o.halves_walk_copies,
             other => panic!("SITE_SLOTS_SET: no option {other:?}"),
         };
         *field = on;
@@ -450,15 +452,84 @@ fn halves_scan() {
     }
 }
 
+/// Mac: a mark of every recorded container's translation, to compare two states
+/// of this crate: the FNV-1a (128 bits) of the program made, or of why none was,
+/// without any option, as the title's runs have them ([`metal_run_options`]) and
+/// with the clean-up `CAPTURE_SCAN_PASSES` besides (449). One line per program
+/// to `CAPTURE_SCAN_OUT`, in order. Usage as [`capture_scan`];
+/// `CAPTURE_SCAN_THREADS` (4).
+#[test]
+#[ignore]
+fn translations_scan() {
+    use crate::emit::{Options, translate_with};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let Ok(dir) = std::env::var("CAPTURE_SCAN_DIR") else {
+        return;
+    };
+    let out = std::env::var("CAPTURE_SCAN_OUT").unwrap();
+    let number = |name: &str, or: u32| std::env::var(name).map_or(or, |v| v.parse().expect("a number"));
+    let (threads, shader_clean) = (number("CAPTURE_SCAN_THREADS", 4), number("CAPTURE_SCAN_PASSES", 449));
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "cdxil"))
+        .collect();
+    files.sort();
+    let mark = |bytes: &[u8]| {
+        bytes.iter().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d_u128, |h, &b| {
+            (h ^ u128::from(b)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+        })
+    };
+    let next = AtomicUsize::new(0);
+    let lines = Mutex::new(vec![String::new(); files.len()]);
+    let made = AtomicUsize::new(0);
+    std::thread::scope(|sc| {
+        for _ in 0..threads {
+            std::thread::Builder::new()
+                .stack_size(256 << 20)
+                .spawn_scoped(sc, || {
+                    loop {
+                        let k = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(path) = files.get(k) else { break };
+                        let name = path.file_stem().unwrap().to_string_lossy().to_string();
+                        let bytes = std::fs::read(path).unwrap();
+                        let run = metal_run_options(name.split('.').next().unwrap_or(&name));
+                        let mut line = name;
+                        for options in [Options::default(), run, Options { shader_clean, ..run }] {
+                            let said = match catch_unwind(AssertUnwindSafe(|| translate_with(&bytes, options))) {
+                                Ok(Ok(s)) => {
+                                    made.fetch_add(1, Ordering::Relaxed);
+                                    format!(" {}:{:032x}", s.dxil.len(), mark(&s.dxil))
+                                }
+                                Ok(Err(e)) => format!(" none:{:032x}", mark(e.to_string().as_bytes())),
+                                Err(_) => " panicked".into(),
+                            };
+                            line.push_str(&said);
+                        }
+                        lines.lock().unwrap()[k] = line;
+                    }
+                })
+                .unwrap();
+        }
+    });
+    std::fs::write(&out, lines.into_inner().unwrap().join("\n") + "\n").unwrap();
+    println!("containers {}, translations made {} of {}", files.len(), made.into_inner(), 3 * files.len());
+}
+
 /// Mac (prep110): the clean-up passes (`Options::shader_clean`, from
 /// notmytempo's `emit/bitcode/opt.rs`) over the recorded containers. Each is
-/// translated with the run's options and every pass; for the module it
+/// translated with the run's options and the passes `CAPTURE_SCAN_PASSES`
+/// names (a mask, default `clean::ALL`; with 128 whole thread groups are run
+/// too, and the barriers written and met are said), with
+/// `CAPTURE_SCAN_METAL=1` as [`metal_run_options`] has them; for the module it
 /// keeps, `bitcode::opt::check` gives the written instructions (joins
 /// included), blocks and conditional branches and the bitcode's bytes
 /// without and with the passes, whether the module is in SSA form, and
 /// whether it does what it did on made-up inputs. One line per program to
 /// `CAPTURE_SCAN_OUT`; totals by stage printed. Usage as [`capture_scan`],
-/// with `capture_scan::shader_clean_scan`; `CAPTURE_SCAN_THREADS` (default 4).
+/// with `capture_scan::shader_clean_scan`; `CAPTURE_SCAN_THREADS` (default 4),
+/// `CAPTURE_SCAN_BLOCKS` (how many blocks a wave of a group runs at most, 6000).
 #[test]
 #[ignore]
 fn shader_clean_scan() {
@@ -479,6 +550,9 @@ fn shader_clean_scan() {
         .filter(|p| p.extension().is_some_and(|x| x == "cdxil"))
         .collect();
     files.sort();
+    let metal = std::env::var("CAPTURE_SCAN_METAL").is_ok_and(|v| v == "1");
+    let run = if metal { metal_run_options } else { run_options };
+    let passes: u32 = std::env::var("CAPTURE_SCAN_PASSES").map_or(crate::emit::clean::ALL, |p| p.parse().expect("CAPTURE_SCAN_PASSES"));
     let next = AtomicUsize::new(0);
     let lines = Mutex::new(Vec::<(String, String)>::new());
     let tally = Mutex::new(BTreeMap::<String, [usize; 8]>::new());
@@ -502,11 +576,15 @@ fn shader_clean_scan() {
                         let r = catch_unwind(AssertUnwindSafe(|| {
                             check::arm(true);
                             let options = crate::emit::Options {
-                                shader_clean: crate::emit::clean::ALL,
-                                ..run_options(&hash)
+                                shader_clean: passes,
+                                ..run(hash.split('.').next().unwrap_or(&hash))
                             };
                             let t = crate::emit::translate_with(&bytes, options);
                             let found = t.as_ref().ok().map(|s| (s.stage, check::take(&s.dxil)));
+                            // `CAPTURE_SCAN_DXIL=<folder outside git>`: the translations too, for Apple's converter.
+                            if let (Ok(to), Ok(s)) = (std::env::var("CAPTURE_SCAN_DXIL"), &t) {
+                                std::fs::write(std::path::Path::new(&to).join(format!("{hash}.dxil")), &s.dxil).unwrap();
+                            }
                             check::arm(false);
                             found
                         }));
@@ -546,6 +624,32 @@ fn shader_clean_scan() {
                                     add("cut".into(), [1, 0, 0, 0, 0, 0, 0, 0]);
                                     flags.push("cut".into());
                                 }
+                                if rep.barriers != (0, 0) {
+                                    add("barriers".into(), [1, rep.barriers.0, rep.barriers.1, 0, 0, 0, 0, 0]);
+                                    flags.push(format!("barriers {} {}", rep.barriers.0, rep.barriers.1));
+                                }
+                                if rep.groups.0 > 0 {
+                                    let met = (rep.met.0 as usize, rep.met.1 as usize);
+                                    add("groups run, judged".into(), [1, rep.groups.0, rep.groups.1, 0, 0, 0, 0, 0]);
+                                    add("barriers met".into(), [1, met.0, met.1, 0, 0, 0, 0, 0]);
+                                    flags.push(format!("groups {} judged {} met {} {}", rep.groups.0, rep.groups.1, met.0, met.1));
+                                    // Where the halves read different values from the title's memory: programs
+                                    // that could be judged, and those that then do something else than without
+                                    // the passes, or wait for lanes that do not come (there must be none).
+                                    add("groups reading apart, judged".into(), [1, rep.apart.0, rep.apart.1, 0, 0, 0, 0, 0]);
+                                    flags.push(format!("apart {} judged {}", rep.apart.0, rep.apart.1));
+                                    if rep.apart.1 == 0 {
+                                        add("apart: not judged".into(), [1, 0, 0, 0, 0, 0, 0, 0]);
+                                    }
+                                    if let Some(d) = &rep.apart_stuck {
+                                        add("apart: stuck".into(), [1, 0, 0, 0, 0, 0, 0, 0]);
+                                        flags.push(format!("APART_STUCK {d}"));
+                                    }
+                                    if let Some(d) = &rep.apart_differs {
+                                        add("apart: rests on both halves reading the same".into(), [1, 0, 0, 0, 0, 0, 0, 0]);
+                                        flags.push(format!("APART_DIFFERS {d}"));
+                                    }
+                                }
                                 format!(
                                     "{stage:?} insts {} {} blocks {} {} branches {} {} bytes {} {} {}",
                                     b.1, a.1, b.0, a.0, b.2, a.2, rep.bytes_before, rep.bitcode.0,
@@ -571,6 +675,8 @@ fn shader_clean_scan() {
         if what == "all bytes" {
             let cut = 100.0 * (v[1] as f64 - v[2] as f64) / v[1].max(1) as f64;
             println!("bitcode bytes: {} -> {} (-{cut:.1} %)", v[1], v[2]);
+        } else if what.starts_with("barriers") || what.starts_with("groups") {
+            println!("{what}: {} programs, {} -> {}", v[0], v[1], v[2]);
         } else if v[1] > 0 {
             let pct = |x: usize, y: usize| 100.0 * (x as f64 - y as f64) / x.max(1) as f64;
             println!(

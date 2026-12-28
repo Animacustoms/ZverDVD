@@ -31,6 +31,8 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use windows_sys::core::BOOL;
 
+use victory_gpu::forget_reserved;
+
 use crate::{HleModule, hle_export};
 
 const MIB: usize = 1 << 20;
@@ -90,6 +92,77 @@ static PLACEHOLDER_RESERVATIONS: RwLock<BTreeMap<usize, usize>> = RwLock::new(BT
 fn unmap_placeholder_on_free() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::var("VICTORY_XMEM_UNMAP_PLACEHOLDER").as_deref() == Ok("1"))
+}
+
+/// `VICTORY_XMEM_RESERVATIONS=1` (off by default; from larp dde59866, which
+/// has it from skuza-oss/vodka 3d4510e6; GPL-3.0-or-later; changed for our
+/// two lists): the lists above follow what the system holds. A new
+/// reservation takes the place of whatever a list still says of its
+/// addresses: an old entry inside it hides it ([`in_direct_reservation`]
+/// asks the nearest start below), and physical pages mapped behind that
+/// entry fail. And one the system refuses to release stays listed. Each is
+/// counted and said, the 1st, 2nd, 4th time and so on.
+fn reservations_followed() -> bool {
+    #[cfg(test)]
+    if let Some(asked) = tests::FOLLOWED.with(|f| f.get()) {
+        return asked;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_XMEM_RESERVATIONS").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("VICTORY_XMEM_RESERVATIONS=1: entries of reservations that are gone are dropped, those not released are kept");
+        }
+        on
+    })
+}
+
+/// The system just gave `[at, at + size)` as a new reservation: what the
+/// lists still say of it is of one that is gone. (Before its own entry is
+/// made; a release takes its entry out before the system can give the
+/// addresses again, so no live one is met.)
+fn forget_gone(at: usize, size: usize) {
+    static GONE: AtomicUsize = AtomicUsize::new(0);
+    let end = at.saturating_add(size);
+    let [direct, placeholders] = [&DIRECT_RESERVATIONS, &PLACEHOLDER_RESERVATIONS].map(|list| {
+        // Mostly nothing is there, and mappings on other threads read the list.
+        let met = list.read().unwrap_or_else(|e| e.into_inner()).range(..end).next_back().is_some_and(|(_, &e)| e > at);
+        if met { forget_reserved(&mut list.write().unwrap_or_else(|e| e.into_inner()), at, end) } else { Vec::new() }
+    });
+    // The GPU side keeps a list of the direct ones too.
+    victory_gpu::metal_physical_gone(at, end);
+    let touched = direct.len() + placeholders.len();
+    if touched > 0 {
+        let times = GONE.fetch_add(1, Ordering::Relaxed) + 1;
+        if times.is_power_of_two() {
+            tracing::warn!(
+                times,
+                touched,
+                "VICTORY_XMEM_RESERVATIONS: a new reservation at {at:#x} of {size:#x} bytes stands where the lists had old ones: dropped (times: since the start)"
+            );
+        }
+    }
+}
+
+/// The system refused to release the reservation `[at, end)` that `list`
+/// had: it is listed again, and true. Not where the list has another of its
+/// addresses by now: the entry was of one long gone then, and another
+/// thread's new one stands there.
+fn still_reserved(list: &RwLock<BTreeMap<usize, usize>>, at: usize, end: usize) -> bool {
+    static KEPT: AtomicUsize = AtomicUsize::new(0);
+    let error = std::io::Error::last_os_error();
+    {
+        let mut list = list.write().unwrap_or_else(|e| e.into_inner());
+        if list.range(..end).next_back().is_some_and(|(_, &e)| e > at) {
+            return false;
+        }
+        list.insert(at, end);
+    }
+    let times = KEPT.fetch_add(1, Ordering::Relaxed) + 1;
+    if times.is_power_of_two() {
+        tracing::warn!(times, %error, "VICTORY_XMEM_RESERVATIONS: the reservation at {at:#x} was not released and stays listed (times: since the start)");
+    }
+    true
 }
 
 /// mac: the title's releases (`VirtualFree` with `MEM_RELEASE` and no size)
@@ -154,14 +227,15 @@ const MEM_WRITE_WATCH: u32 = 0x20_0000;
 /// from the field at bit 12, or 40 bits without one: the console keeps
 /// title memory there, and its ray-tracing structures must be (Grand Theft
 /// Auto VI's BVH builder refuses one above; the title asks for its GPU heap
-/// with no field). Decision 0001.
+/// with no field). Decision 0001. mac: in an ARM64 Wine from higher up
+/// (`victory_gpu::title_floor`), where a native process has room.
 fn address_range(flags: u64) -> (usize, usize) {
     let bits = match (flags & ADDRESS_32BIT, flags >> 12 & 7) {
         (0, 0) => 40,
         (0, field) => 47 - field,
         _ => return (0, u32::MAX as usize),
     };
-    (1 << 32, (1 << bits) - 1)
+    (victory_gpu::title_floor(), (1 << bits) - 1)
 }
 
 pub extern "system" fn XMemVirtualAlloc(
@@ -281,6 +355,12 @@ pub extern "system" fn XMemVirtualAlloc(
             );
         }
     }
+    // A new reservation, of any kind and also at an address the title names (the system starts it at or below that one). A
+    // commit alone lies in a reservation there is, and so does what replaces a placeholder.
+    if !at.is_null() && kind & (MEM_RESERVE | MEM_REPLACE_PLACEHOLDER) == MEM_RESERVE && reservations_followed() {
+        let before = if constrained { 0 } else { (base as usize).saturating_sub(at as usize) };
+        forget_gone(at as usize, size.saturating_add(before));
+    }
     if !at.is_null() && direct_metal {
         DIRECT_RESERVATIONS
             .write()
@@ -346,8 +426,9 @@ pub extern "system" fn XMemVirtualAlloc(
         );
     }
     // mac: `VICTORY_MEMORY_KINDS` (one load without it).
-    // (And with `VICTORY_MEMORY_LEDGER`, for its wraps line.)
-    if !at.is_null() && (victory_gpu::memory_kinds() || victory_gpu::ledger_on()) {
+    // (And with `VICTORY_MEMORY_LEDGER`, for its wraps line, and with
+    // `VICTORY_METAL_INDIRECT_GONE`, for what a command's memory was.)
+    if !at.is_null() && (victory_gpu::memory_kinds() || victory_gpu::ledger_on() || victory_gpu::indirect_gone_on()) {
         victory_gpu::memory_kind_region(at as usize, size, asked, flags);
     }
     // mac (`VICTORY_METAL_ALIAS_SHARE`; one load without it): the
@@ -1402,7 +1483,16 @@ pub extern "system" fn XMemMapPhysicalPages(
         };
         resident_now(waiting);
     }
+    // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`, two loads without it): waited for here, not with the page table's lock held.
+    victory_gpu::metal_submissions_made();
     let mut physical = physical_as(table_lock::MAP);
+    // mac (`VICTORY_XMEM_EMPTY_CLEAR=1`; one load without it; not with stage 2's counts, which see every call).
+    let empty_clears = pages.is_null() && !counting && empty_clear::on();
+    if empty_clears && empty_clear::nothing_in(&physical.views, base, n) {
+        drop(physical);
+        empty_clear::note(true);
+        return address;
+    }
     if !pages.is_null() {
         // SAFETY: the title passes `n` page numbers.
         let pages = unsafe { std::slice::from_raw_parts(pages, n) };
@@ -1442,6 +1532,10 @@ pub extern "system" fn XMemMapPhysicalPages(
     if pages.is_null() {
         if let Some(tally) = tally {
             victory_gpu::physical_pages_changed(tally);
+        }
+        if empty_clears {
+            drop(physical);
+            empty_clear::note(false);
         }
         return address;
     }
@@ -1808,6 +1902,8 @@ fn scatter_by_runs(entries: &[(usize, usize)], check: bool) -> BOOL {
 mod wraps;
 // mac (`VICTORY_XMEM_STATS=1`, log only): who holds the tables' lock while another waits.
 mod table_lock;
+// mac (`VICTORY_XMEM_EMPTY_CLEAR=1`; from WinMac e47a584): unmaps of nothing return at once.
+mod empty_clear;
 
 mod portions {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1928,6 +2024,8 @@ fn by_portions(entries: Vec<Entry>, still: fn(&Physical, usize, &Slice) -> bool,
     }
     let (mut count, mut shown, mut applied) = (0, 0, last.len());
     for (nth, portion) in last.chunks(portions::pages()).enumerate() {
+        // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`): as in `XMemMapPhysicalPages`.
+        victory_gpu::metal_submissions_made();
         // (A copy of mappings' portions count as the copy's: `table_lock::copying`.)
         let mut physical = physical_as(table_lock::SCATTER_PORTIONS);
         if portion.iter().any(|(_, want, source)| want.as_ref().is_some_and(|slice| !still(&physical, *source, slice))) {
@@ -2275,6 +2373,8 @@ pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
         };
         resident_now(waiting);
     }
+    // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`): as in `XMemMapPhysicalPages`.
+    victory_gpu::metal_submissions_made();
     let mut physical = physical_as(table_lock::COPY);
     if from != 0
         && (0..len).step_by(PAGE).all(|k| {
@@ -2585,6 +2685,8 @@ fn map(physical: &mut Physical, base: usize, len: usize, slice: Slice) -> bool {
         victory_gpu::alias_physical_mapped(base, len, heap, slice.index as u32);
     }
     physical.views.insert(base, (len, slice));
+    // mac (`VICTORY_METAL_BARRIER_REACH`): the pages kept by who asked ([`mapped_pages`]) are of another state now.
+    victory_gpu::title_pages_changed();
     true
 }
 
@@ -2753,6 +2855,8 @@ fn unmap_as(physical: &mut Physical, base: usize, len: usize, detach: bool, over
     // where views were (the review I7).
     if !hit.is_empty() {
         victory_gpu::streamed::unmapped(base, len, over);
+        // mac (`VICTORY_METAL_BARRIER_REACH`): as in [`map`]. (The table's lock is held until all of it is done.)
+        victory_gpu::title_pages_changed();
     }
     for at in hit {
         let Some((size, slice)) = physical.views.remove(&at) else {
@@ -3085,11 +3189,9 @@ mod told {
     /// The return addresses above this, as `module+rva`: ours first (how many
     /// of them inlining leaves is the build's), then the title's.
     fn callers() -> String {
-        use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
-        let mut frames = [std::ptr::null_mut(); 6];
-        // SAFETY: fills at most `frames.len()` return addresses.
-        let n = unsafe { RtlCaptureStackBackTrace(1, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) };
-        let names: Vec<_> = frames[..usize::from(n)].iter().map(|&f| victory_loader::locate(f as usize)).collect();
+        let mut frames = [0; 6];
+        let n = victory_gpu::stack::callers(1, &mut frames);
+        let names: Vec<_> = frames[..n].iter().map(|&f| victory_loader::locate(f)).collect();
         names.join(" < ")
     }
 
@@ -3154,11 +3256,15 @@ pub extern "system" fn XMemTransferMemory(kind: u32, size: usize) -> BOOL {
 /// the allocation before the OS frees or recycles the address range.
 extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u32) -> BOOL {
     const MEM_COALESCE_PLACEHOLDERS: u32 = 1;
+    // mac (`VICTORY_XMEM_RESERVATIONS`): the entry taken out below, for a release the system refuses.
+    let mut taken: Option<(&RwLock<BTreeMap<usize, usize>>, usize)> = None;
     if kind & (MEM_PRESERVE_PLACEHOLDER | MEM_COALESCE_PLACEHOLDERS) != 0 {
         if in_direct_reservation(address as usize, size.max(1)) {
             return 1;
         }
     } else {
+        // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`): as in `XMemMapPhysicalPages`.
+        victory_gpu::metal_submissions_made();
         if kind & MEM_RELEASE != 0 && size == 0 {
             let res_len = DIRECT_RESERVATIONS
                 .read()
@@ -3170,11 +3276,13 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
                 let _ = take_direct_reservation(address as usize);
                 victory_gpu::metal_physical_released(address as usize);
                 note_release(RELEASE_DIRECT, 0);
+                taken = Some((&DIRECT_RESERVATIONS, (address as usize).saturating_add(res_len)));
             } else if let Some(end) = PLACEHOLDER_RESERVATIONS
                 .write()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&(address as usize))
             {
+                taken = Some((&PLACEHOLDER_RESERVATIONS, end));
                 // mac: views still in a placeholder reservation the title lets go.
                 let at = address as usize;
                 let mut physical = physical();
@@ -3192,7 +3300,20 @@ extern "system" fn title_virtual_free(address: *mut c_void, size: usize, kind: u
         victory_gpu::metal_memory_unmapping(address as usize, len);
     }
     // SAFETY: the title's own arguments.
-    unsafe { VirtualFree(address, size, kind) }
+    let released = unsafe { VirtualFree(address, size, kind) };
+    if released == 0
+        && let Some((list, end)) = taken
+        && reservations_followed()
+    {
+        // SAFETY: this thread's own value, which the title may ask for next.
+        let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        if still_reserved(list, address as usize, end) && std::ptr::eq(list, &DIRECT_RESERVATIONS) {
+            victory_gpu::metal_physical_reserved(address as usize, end - address as usize);
+        }
+        // SAFETY: as above.
+        unsafe { windows_sys::Win32::Foundation::SetLastError(error) };
+    }
+    released
 }
 
 /// [`title_virtual_free`] for the title's imports of `VirtualFree`.
@@ -3232,6 +3353,120 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// `VICTORY_XMEM_RESERVATIONS` for this thread's calls, in place of the process's.
+        pub(super) static FOLLOWED: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn a_new_reservation_takes_only_its_own_range_out_of_the_list() {
+        let list = || BTreeMap::from([(1, 2), (2, 5), (5, 6), (6, 9), (9, 10)]);
+        let after = |from, to| {
+            let mut l = list();
+            let touched = forget_reserved(&mut l, from, to).len();
+            (touched, l.into_iter().collect::<Vec<_>>())
+        };
+        assert_eq!(after(3, 8), (3, vec![(1, 2), (2, 3), (8, 9), (9, 10)]));
+        assert_eq!(after(3, 4), (1, vec![(1, 2), (2, 3), (4, 5), (5, 6), (6, 9), (9, 10)]), "both ends of one stay");
+        assert_eq!(after(2, 5), (1, vec![(1, 2), (5, 6), (6, 9), (9, 10)]), "neighbours that touch it stay");
+        assert_eq!(after(10, 20), (0, list().into_iter().collect()));
+        assert_eq!(after(0, 20), (5, vec![]));
+    }
+
+    /// An entry of a reservation that is gone lies inside a new one: pages of the new one are taken for no direct
+    /// reservation's until it is dropped. (Addresses no host gives: above the title's and the host's.)
+    #[test]
+    fn an_old_entry_does_not_hide_the_new_reservation() {
+        const AT: usize = 0x7FF0_0000_0000_0000;
+        let listed = |at: usize, pages: usize| DIRECT_RESERVATIONS.write().unwrap().insert(at, at + pages * PAGE);
+        listed(AT + 2 * PAGE, 1);
+        listed(AT, 8);
+        assert!(!in_direct_reservation(AT + 4 * PAGE, PAGE), "the nearest start below is the old entry's");
+        DIRECT_RESERVATIONS.write().unwrap().remove(&AT);
+        forget_gone(AT, 8 * PAGE);
+        listed(AT, 8);
+        assert!(in_direct_reservation(AT + 4 * PAGE, PAGE) && in_direct_reservation(AT, 8 * PAGE));
+        assert_eq!(take_direct_reservation(AT), Some(8 * PAGE));
+        assert!(!in_direct_reservation(AT + 2 * PAGE, PAGE));
+    }
+
+    /// A plain reservation at an address the title names is a new one too; a commit in it is not.
+    #[test]
+    fn a_plain_reservation_at_a_named_address_drops_the_old_entry() {
+        let listed = |at: usize| PLACEHOLDER_RESERVATIONS.read().unwrap().get(&at).copied();
+        let title = |at: usize, kind| XMemVirtualAlloc(at as *mut c_void, 2 * PAGE, kind, 0, PAGE_READWRITE);
+        for (followed, stays) in [(false, true), (true, false)] {
+            FOLLOWED.with(|f| f.set(Some(followed)));
+            // (Another test may take the freed addresses first: then others.)
+            let at = (0..16)
+                .find_map(|_| {
+                    // SAFETY: a reservation of the test's own, released at once.
+                    let free = unsafe { VirtualAlloc(std::ptr::null(), 2 * PAGE, MEM_RESERVE, PAGE_NOACCESS) };
+                    assert!(!free.is_null());
+                    // SAFETY: as above.
+                    assert_ne!(unsafe { VirtualFree(free, 0, MEM_RELEASE) }, 0);
+                    let at = free as usize;
+                    PLACEHOLDER_RESERVATIONS.write().unwrap().insert(at, at + PAGE);
+                    let given = title(at, MEM_RESERVE) as usize == at;
+                    if !given {
+                        PLACEHOLDER_RESERVATIONS.write().unwrap().remove(&at);
+                    }
+                    given.then_some(at)
+                })
+                .expect("an address given again");
+            assert_eq!(listed(at).is_some(), stays, "{followed}");
+            PLACEHOLDER_RESERVATIONS.write().unwrap().insert(at, at + PAGE);
+            assert_eq!(title(at, MEM_COMMIT) as usize, at);
+            assert_eq!(listed(at), Some(at + PAGE), "a commit is no new reservation");
+            PLACEHOLDER_RESERVATIONS.write().unwrap().remove(&at);
+            // SAFETY: the reservation above.
+            assert_ne!(unsafe { VirtualFree(at as *mut c_void, 0, MEM_RELEASE) }, 0);
+        }
+        FOLLOWED.with(|f| f.set(None));
+    }
+
+    /// An entry comes back only where nothing else of its addresses is listed.
+    #[test]
+    fn an_entry_comes_back_only_to_an_empty_place() {
+        for (others, comes) in [
+            (vec![], true),
+            (vec![(1, 4), (8, 9)], true),
+            (vec![(4, 20)], false),
+            (vec![(6, 7)], false),
+            (vec![(1, 5)], false),
+            (vec![(7, 12)], false),
+        ] {
+            let list = RwLock::new(BTreeMap::from_iter(others.iter().copied()));
+            assert_eq!(still_reserved(&list, 4, 8), comes, "{others:?}");
+            let mut after = BTreeMap::from_iter(others.iter().copied());
+            if comes {
+                after.insert(4, 8);
+            }
+            assert_eq!(*list.read().unwrap(), after, "{others:?}");
+        }
+    }
+
+    /// The system refuses to release an address that begins no reservation: the entry stays with the switch, and goes
+    /// without it, as before.
+    #[test]
+    fn a_reservation_that_is_not_released_stays_listed() {
+        // SAFETY: a reservation of the test's own, released below.
+        let own = unsafe { VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE, PAGE_NOACCESS) };
+        assert!(!own.is_null());
+        let (at, end) = (own as usize + PAGE, own as usize + 2 * PAGE);
+        let listed = || PLACEHOLDER_RESERVATIONS.read().unwrap().get(&at).copied();
+        for (followed, stays) in [(false, None), (true, Some(end))] {
+            FOLLOWED.with(|f| f.set(Some(followed)));
+            PLACEHOLDER_RESERVATIONS.write().unwrap().insert(at, end);
+            assert_eq!(title_virtual_free(at as *mut c_void, 0, MEM_RELEASE), 0);
+            assert_eq!(listed(), stays, "{followed}");
+        }
+        PLACEHOLDER_RESERVATIONS.write().unwrap().remove(&at);
+        FOLLOWED.with(|f| f.set(None));
+        // SAFETY: the reservation above.
+        assert_ne!(unsafe { VirtualFree(own, 0, MEM_RELEASE) }, 0);
+    }
 
     /// mac (`VICTORY_XMEM_BATCH`): the last entry of an address wins, as one
     /// page at a time has it; addresses in a row that all map or all unmap
@@ -3854,6 +4089,10 @@ mod tests {
     /// already is left alone (no map is made for it).
     #[test]
     fn a_call_by_portions_leaves_what_one_page_at_a_time_leaves() {
+        if victory_gpu::metal_tls_key().is_none() {
+            println!("SKIPPED a_call_by_portions_leaves_what_one_page_at_a_time_leaves: no Metal bridge: what is left of a view cut in two is mapped anew, and the count is another");
+            return;
+        }
         let _one = ADDRESS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let pages = allocate(4);
         let base = XMemVirtualAlloc(std::ptr::null_mut(), 6 * PAGE, MEM_RESERVE | PAGES_64K, 0, PAGE_READWRITE);

@@ -5,6 +5,7 @@
 
 use super::world::{World, cells, vector};
 use super::{Native, Natives, read, title_block};
+use crate::title_code::Code;
 use std::time::{Duration, Instant};
 
 const PIN: usize = 0x381_A110;
@@ -13,19 +14,9 @@ const VEHICLE_TASK: u64 = 0xB160_382E_3F59_FF92;
 const SPAWN_WAIT: Duration = Duration::from_secs(30);
 
 /// Both helpers must be checked against the image before installing the hook.
-pub(super) const HELPERS: [(usize, [u8; 13]); 2] = [
-    (
-        PIN,
-        [
-            0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x38,
-        ],
-    ),
-    (
-        UNPIN,
-        [
-            0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28,
-        ],
-    ),
+pub(super) const HELPERS: [Code; 2] = [
+    Code { at: PIN, len: 13, hash: "bdabf73a9b1fcf8c" },
+    Code { at: UNPIN, len: 13, hash: "80ed600803322bc9" },
 ];
 
 #[derive(Debug)]
@@ -229,7 +220,7 @@ pub(super) fn spawn_vehicle(
         return Err(RouteError("the vehicle create native gave no task".into()));
     }
     // SAFETY: checked helper, live task from the create native, and a holder of ours.
-    let pin: extern "win64" fn(*mut u64, u64) =
+    let pin: extern "system" fn(*mut u64, u64) =
         unsafe { std::mem::transmute(n.title_base() + PIN) };
     pin(holder.as_mut_ptr(), task);
     if holder[0] as u32 == 0 {
@@ -295,7 +286,7 @@ impl Spawning {
             return Err(RouteError("the vehicle create task lost its holder".into()));
         };
         // SAFETY: checked helper and live holder, and the task's status is done.
-        let unpin: extern "win64" fn(*mut u64, u64) =
+        let unpin: extern "system" fn(*mut u64, u64) =
             unsafe { std::mem::transmute(n.title_base() + UNPIN) };
         unpin(holder.as_mut_ptr(), 0);
         if q[0x20..0x28] != [0; 8] {

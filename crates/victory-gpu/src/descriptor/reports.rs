@@ -60,8 +60,9 @@
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use std::ffi::{c_int, c_void};
 use std::sync::atomic::{
-    AtomicPtr, AtomicU8, AtomicU64, AtomicUsize,
+    AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::{Mutex, OnceLock, RwLock};
@@ -162,6 +163,15 @@ const CHUNK: usize = 128;
 /// one of its copies did.
 pub const STORE: u8 = 1;
 const COPY: u8 = 2;
+/// mac (`VICTORY_SLOT_LATE=close`): the bits of a slot's byte that hold the
+/// number of the closing list that makes the slot ([`Closing`]), above what
+/// told of it: the next store clears them. The number says whose mark it is:
+/// a list lets go of its own alone, not of one that another list took over
+/// after the title wrote the slot again.
+const MAKING: u8 = 0xF8;
+const NUMBER_AT: u32 = MAKING.trailing_zeros();
+/// mac: what the byte of a chunk says then: closing lists looked at all it had.
+const LOOKED: u8 = 2;
 
 /// Where the stores' cells are, for `descriptor_sites::apply`.
 pub fn marks_address() -> usize {
@@ -200,6 +210,10 @@ struct Adopted {
 }
 
 static ADOPTED: RwLock<Option<Adopted>> = RwLock::new(None);
+
+/// mac (`VICTORY_SLOT_LATE`): the first byte of the marked heap while its told
+/// slots stand for the written pages ([`Told::Use`]), else 0.
+static USED: AtomicU64 = AtomicU64::new(0);
 
 /// Maps of heaps that went, by slot count: never freed (a store of the
 /// title's may be marking while its heap goes), used again by a heap of
@@ -268,6 +282,9 @@ fn adopt_as(start: u64, count: u32, mode: Mode, all_patched: bool) -> bool {
     MARKS.start.store(start, Release);
     // Last: a store that sees a length sees the rest.
     MARKS.len.store(count as u64 * 32, Release);
+    if told == Told::Use {
+        USED.store(start, Release);
+    }
     *adopted = Some(Adopted { start, count, slots, chunks, writers, told });
     let [patched, sites] = [2, 3].map(|i| IMAGE[i].load(Relaxed));
     match (mode, told) {
@@ -304,6 +321,7 @@ pub(crate) fn let_go(start: u64) {
     }
     let mut adopted = ADOPTED.write().unwrap_or_else(|e| e.into_inner());
     if adopted.as_ref().is_some_and(|a| a.start == start) {
+        USED.store(0, Release);
         MARKS.len.store(0, Release);
         if let Some(a) = adopted.take() {
             SPARE.lock().unwrap_or_else(|e| e.into_inner()).push((a.slots, a.chunks, a.writers));
@@ -352,6 +370,32 @@ pub(crate) fn take_most(start: u64, most: usize) -> Vec<(u32, u32)> {
         return Vec::new();
     };
     let mut runs: Vec<(u32, u32)> = Vec::new();
+    #[cfg(not(target_arch = "arm64ec"))]
+    let by = take_told(a, most, &mut runs);
+    // SAFETY: the native ARM64 build runs on Apple's processors alone, and the least of them, M1, has the
+    // instructions the function is built with.
+    #[cfg(target_arch = "arm64ec")]
+    let by = unsafe { take_told(a, most, &mut runs) };
+    COUNTS[TOLD_BY_STORE].fetch_add(by[0], Relaxed);
+    COUNTS[TOLD_BY_COPY].fetch_add(by[1], Relaxed);
+    COUNTS[TAKINGS].fetch_add(1, Relaxed);
+    runs
+}
+
+/// The loop of [`take_most`]: the marks taken, onto `runs`, and how many were a store's and a copy's.
+///
+/// In the native ARM64 build (ARM64EC) this function alone is built with the single instructions for atomic
+/// operations (LSE; the rest of the program has loops of an exclusive load and store, which are the faster on one
+/// word again and again, as `.cargo/config.toml` says). Each exchange here is of another byte, and there the single
+/// instruction is the faster. Measured on 27 December 2026 (M1 Max, an ARM64 Wine 11.23, no game; this loop on
+/// marks of its own, 86 thousand slots told a frame and eight takings, three rounds): 4.34 to 4.40 ns a told slot
+/// by the loops, 3.10 to 3.12 by the single instructions, 3.69 to 3.70 in the x86-64 build under Apple's
+/// translator; with six threads marking beside, 4.55, 3.22 and 3.75 to 3.86. In the runs of that morning the
+/// native build's takings were 0.50 to 0.54 ms a frame to the x86-64 build's 0.39. The x86-64 build is as it was
+/// (the function is put back into its caller there).
+#[cfg_attr(target_arch = "arm64ec", target_feature(enable = "lse"))]
+#[cfg_attr(not(target_arch = "arm64ec"), inline(always))]
+fn take_told(a: &Adopted, most: usize, runs: &mut Vec<(u32, u32)>) -> [u64; 2] {
     let mut by = [0u64; 2];
     for (c, chunk) in a.chunks.iter().enumerate() {
         if by[0] + by[1] >= most as u64 {
@@ -370,7 +414,8 @@ pub(crate) fn take_most(start: u64, most: usize) -> Vec<(u32, u32)> {
             if mark == 0 {
                 continue;
             }
-            by[usize::from(mark != STORE)] += 1;
+            // (mac: a closing list may have it, `early`; each mark is counted where it goes.)
+            by[usize::from(mark & !MAKING != STORE)] += 1;
             let index = (first + i) as u32;
             match runs.last_mut() {
                 Some((at, len)) if *at + *len == index => *len += 1,
@@ -378,10 +423,120 @@ pub(crate) fn take_most(start: u64, most: usize) -> Vec<(u32, u32)> {
             }
         }
     }
+    by
+}
+
+/// mac (`VICTORY_SLOT_LATE`): whether every slot the title writes of the heap
+/// at `start` is told of. No lock.
+#[inline]
+pub(crate) fn uses(start: u64) -> bool {
+    start != 0 && USED.load(Acquire) == start
+}
+
+/// mac (`VICTORY_SLOT_LATE`): whether slot `index` of the heap at `start` is
+/// told of and not made yet, where told slots stand for the written pages
+/// ([`uses`]). No lock: a draw asks it of a slot it finds changed.
+#[inline]
+pub(crate) fn marked(start: u64, index: u32) -> bool {
+    if !uses(start) || u64::from(index) * 32 >= MARKS.len.load(Acquire) {
+        return false;
+    }
+    // SAFETY: the maps are leaked and as long as the length says.
+    unsafe { (*MARKS.slots.load(Acquire).add(index as usize)).load(Acquire) != 0 }
+}
+
+/// mac (`VICTORY_SLOT_LATE=close`): the numbers of the lists that close now,
+/// a bit each; 1 to 31.
+static NUMBERS: AtomicU32 = AtomicU32::new(1);
+
+/// mac (`VICTORY_SLOT_LATE=close`): a list that closes, and the told slots it
+/// has taken on. Its number is its own until it goes.
+pub(crate) struct Closing {
+    number: u8,
+    /// As [`take`]'s.
+    pub(crate) runs: Vec<(u32, u32)>,
+}
+
+impl Closing {
+    /// `None` where 31 lists close at once: the submission makes the slots.
+    fn new() -> Option<Closing> {
+        let free = |taken: u32| (taken != u32::MAX).then(|| taken | (taken + 1));
+        let before = NUMBERS.fetch_update(AcqRel, Acquire, free).ok()?;
+        Some(Closing { number: before.trailing_ones() as u8, runs: Vec::new() })
+    }
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        NUMBERS.fetch_and(!(1 << self.number), AcqRel);
+    }
+}
+
+/// mac (`VICTORY_SLOT_LATE=close`): the slots told of that no closing list has
+/// looked at, for one that closes now. Their marks stay until [`made_early`]:
+/// a submission that comes before looks at them itself and waits for nobody.
+pub(crate) fn early(start: u64) -> Option<Closing> {
+    let adopted = ADOPTED.try_read().ok()?;
+    let a = adopted.as_ref().filter(|a| a.start == start)?;
+    let mut closing = Closing::new()?;
+    let mine = closing.number << NUMBER_AT;
+    let runs = &mut closing.runs;
+    for (c, chunk) in a.chunks.iter().enumerate() {
+        // Set before its slots are read: a store meanwhile sets it back.
+        if chunk.load(Relaxed) != 1 || chunk.compare_exchange(1, LOOKED, AcqRel, Relaxed).is_err() {
+            continue;
+        }
+        let first = c * CHUNK;
+        for (i, slot) in a.slots[first..(first + CHUNK).min(a.count)].iter().enumerate() {
+            let mark = slot.load(Relaxed);
+            if mark == 0 || mark & MAKING != 0 || slot.compare_exchange(mark, mark | mine, AcqRel, Relaxed).is_err() {
+                continue;
+            }
+            let index = (first + i) as u32;
+            match runs.last_mut() {
+                Some((at, len)) if *at + *len == index => *len += 1,
+                _ => runs.push((index, 1)),
+            }
+        }
+    }
+    Some(closing)
+}
+
+/// mac (`VICTORY_SLOT_LATE=close`): a closing list is done with the slots of
+/// `ranges` (`[first, last)` each) of those it took on: the marks go of those
+/// that are `made`, that no store told of since, and that are still its own.
+/// Of the others the next closing list looks at those that are to be looked
+/// at `again` (it would have made them and could not); the rest are left to
+/// the submission.
+pub(crate) fn made_early(start: u64, closing: &Closing, ranges: &[(u32, u32)], again: impl Fn(u32) -> bool, made: impl Fn(u32) -> bool) {
+    let adopted = ADOPTED.read().unwrap_or_else(|e| e.into_inner());
+    let Some(a) = adopted.as_ref().filter(|a| a.start == start) else {
+        return;
+    };
+    let mut by = [0u64; 2];
+    for index in ranges.iter().flat_map(|&(first, last)| first..last) {
+        let Some(slot) = a.slots.get(index as usize) else { break };
+        let mark = slot.load(Relaxed);
+        if mark >> NUMBER_AT != closing.number {
+            continue;
+        }
+        if made(index) {
+            #[cfg(test)]
+            tests::stop_at(tests::BEFORE_A_MARK_GOES);
+            if slot.compare_exchange(mark, 0, AcqRel, Relaxed).is_ok() {
+                by[usize::from(mark & !MAKING != STORE)] += 1;
+            }
+        } else if again(index) {
+            #[cfg(test)]
+            tests::stop_at(tests::BEFORE_A_MARK_IS_GIVEN_BACK);
+            if slot.compare_exchange(mark, mark & !MAKING, AcqRel, Relaxed).is_ok() {
+                // After the slot's, as a store does.
+                a.chunks[index as usize / CHUNK].store(1, Release);
+            }
+        }
+    }
     COUNTS[TOLD_BY_STORE].fetch_add(by[0], Relaxed);
     COUNTS[TOLD_BY_COPY].fetch_add(by[1], Relaxed);
-    COUNTS[TAKINGS].fetch_add(1, Relaxed);
-    runs
 }
 
 /// Slots `first..first + count` of the heap at `start` are told again: a
@@ -536,13 +691,24 @@ fn ask_due_every(frame: u64, every: u64) -> bool {
     true
 }
 
+/// Whether the title's `memcpy` and `memmove` are bound to the functions here that tell of what they copy into the
+/// marked heap ([`import`]): then they are not to be bound to anything else.
+pub fn copies_told() -> bool {
+    mode() != Mode::Off && copies()
+}
+
 /// The runtime's own `memcpy` and `memmove` ([`import`]).
 static REAL: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
 /// What the title's import of `name` (bound to `address`) is bound to:
 /// with the switch on, its `memcpy` and `memmove` mark the view records
 /// they copy into the marked heap.
+///
+/// mac: with `VICTORY_OWN_COPY=1` its `memcpy`, `memmove`, `memset` and
+/// `memcmp` are the program's own in place of the host's ([`own_copy`]),
+/// whether the marks are on or not.
 pub fn import(name: &str, address: usize) -> usize {
+    let address = own_copy(name).unwrap_or(address);
     let (which, ours) = match name {
         "memcpy" => (0, copy as *const () as usize),
         "memmove" => (1, shift as *const () as usize),
@@ -554,6 +720,29 @@ pub fn import(name: &str, address: usize) -> usize {
     REAL[which].store(address, Relaxed);
     IMPORTS.fetch_add(1, Relaxed);
     ours
+}
+
+/// `VICTORY_OWN_COPY=1` (`victory-alloc`'s `own`): the program's function of
+/// that name, by the name the program itself calls it by. In a program
+/// without `victory-alloc` (this crate's tests) that is the C library's.
+fn own_copy(name: &str) -> Option<usize> {
+    unsafe extern "C" {
+        fn memmove(to: *mut c_void, from: *const c_void, n: usize) -> *mut c_void;
+        fn memset(to: *mut c_void, byte: c_int, n: usize) -> *mut c_void;
+        fn memcmp(a: *const c_void, b: *const c_void, n: usize) -> c_int;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    let own = match name {
+        "memcpy" | "memmove" => memmove as *const () as usize,
+        "memset" => memset as *const () as usize,
+        "memcmp" => memcmp as *const () as usize,
+        _ => return None,
+    };
+    if !*ON.get_or_init(|| std::env::var("VICTORY_OWN_COPY").as_deref() == Ok("1")) {
+        return None;
+    }
+    tracing::info!(name, "VICTORY_OWN_COPY=1: the title's import is bound to the program's own function");
+    Some(own)
 }
 
 type Copy = unsafe extern "system-unwind" fn(*mut u8, *const u8, usize) -> *mut u8;
@@ -579,6 +768,14 @@ unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize) -> *mut u8
     let real: Copy = unsafe { std::mem::transmute(real) };
     // SAFETY: by the caller.
     let out = unsafe { real(to, from, n) };
+    mark_copy(to, n);
+    out
+}
+
+/// The marks of a copy of `n` bytes to `to`, made already: each slot of the marked heap it wrote into that now holds a
+/// view record's tag.
+#[inline]
+fn mark_copy(to: *mut u8, n: usize) {
     let len = MARKS.len.load(Acquire);
     if len != 0 && n >= 4 {
         let start = MARKS.start.load(Relaxed);
@@ -598,7 +795,25 @@ unsafe fn copied(to: *mut u8, from: *const u8, n: usize, real: usize) -> *mut u8
             }
         }
     }
-    out
+}
+
+/// [`mark_copy`], for a copy made by x86-64 code of the program's own in the native ARM64 build
+/// (`apps/victory/src/own_copy.rs`: the title's `memcpy` and `memmove` there copy without going over to native code,
+/// and come here only where the copy reached into the marked heap).
+pub extern "system" fn mark_written(to: *mut u8, n: usize) {
+    mark_copy(to, n);
+}
+
+/// An import of the title's `memcpy` or `memmove` was bound to that code: counted with those [`import`] binds, for the
+/// reports' line, which would say 0 of them otherwise.
+pub fn bound_to_bytes() {
+    IMPORTS.fetch_add(1, Relaxed);
+}
+
+/// Where the marked heap's length and its start are kept (two words that change while the title runs), for that code's
+/// look before it comes to [`mark_written`].
+pub fn marks_bounds() -> [usize; 2] {
+    [(&raw const MARKS.len) as usize, (&raw const MARKS.start) as usize]
 }
 
 /// The counts of the frame line, since the last one.
@@ -812,6 +1027,164 @@ pub(crate) mod tests {
         let _guard2 = AdoptedGuard(start + 0x20_0000);
         assert_eq!(MARKS.slots.load(Relaxed), maps);
         assert_eq!(take(start + 0x20_0000), [], "the mark of slot 5 went with the heap");
+    }
+
+    /// Places in [`made_early`]: between its look at a slot that is made and the end of its mark, and between that at one
+    /// that is not and the return of its mark to the next closing list.
+    pub(crate) const BEFORE_A_MARK_GOES: usize = 0;
+    pub(crate) const BEFORE_A_MARK_IS_GIVEN_BACK: usize = 1;
+    /// What a test does once at each.
+    pub(crate) static STOPS: Mutex<[Option<Box<dyn FnOnce() + Send>>; 2]> = Mutex::new([None, None]);
+
+    pub(super) fn stop_at(place: usize) {
+        let stop = STOPS.lock().unwrap_or_else(|e| e.into_inner())[place].take();
+        if let Some(stop) = stop {
+            stop();
+        }
+    }
+
+    /// mac (`VICTORY_SLOT_LATE=close`; with the next one from HybridMac,
+    /// changed, `NOTICE.txt`): a list that closes looks at each told slot
+    /// once; a submission finds those it has not finished and those told of
+    /// again meanwhile, whatever the closing list does after.
+    #[test]
+    fn a_closing_list_leaves_the_submission_what_it_has_not_made() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let start = 0x3000_0000u64;
+        assert!(adopt_as(start, 1000, Mode::Use, true));
+        let _guard = AdoptedGuard(start);
+        let tell = |slots: &[u64]| slots.iter().for_each(|s| store_marks(start + s * 32));
+        tell(&[3, 4, 5, 200]);
+        mark_slot(6, COPY);
+        assert_eq!([2, 3, 6, 200, 1000].map(|slot| marked(start, slot)), [false, true, true, true, false]);
+        let closing = early(start).unwrap();
+        assert_eq!(closing.runs, [(3, 4), (200, 1)]);
+        assert_eq!(early(start).unwrap().runs, [], "another closing list");
+        // Told of again before it is made, and one that could not be made: the submission's.
+        tell(&[4]);
+        made_early(start, &closing, &[(3, 7), (200, 201)], |_| false, |index| index != 200);
+        assert_eq!(take(start), [(4, 1), (200, 1)]);
+        assert_eq!(take(start), []);
+        // A submission between the look and the end of it takes them all; the end changes nothing then, and a mark set
+        // since stays.
+        tell(&[7, 8]);
+        let closing = early(start).unwrap();
+        assert_eq!((&closing.runs[..], &take(start)[..]), (&[(7, 2)][..], &[(7, 2)][..]));
+        tell(&[8]);
+        made_early(start, &closing, &[(7, 9)], |_| false, |_| true);
+        assert_eq!(early(start).unwrap().runs, [(8, 1)], "told of again: the next closing list's");
+        assert_eq!(take(start), [(8, 1)]);
+        // One that could not make all it would have leaves the rest to the next closing list, but for those no closing
+        // list makes (303); and each mark is counted once, by what told of it.
+        for count in [&COUNTS[TOLD_BY_STORE], &COUNTS[TOLD_BY_COPY]] {
+            count.store(0, Relaxed);
+        }
+        mark_slot(300, COPY);
+        tell(&[301, 302, 303]);
+        let closing = early(start).unwrap();
+        made_early(start, &closing, &[(300, 304)], |index| index != 303, |index| index == 301);
+        assert_eq!(early(start).unwrap().runs, [(300, 1), (302, 1)]);
+        assert_eq!(take(start), [(300, 1), (302, 2)]);
+        assert_eq!([TOLD_BY_STORE, TOLD_BY_COPY].map(|i| COUNTS[i].load(Relaxed)), [3, 1]);
+        let_go(start);
+        assert!(!uses(start) && !marked(start, 8));
+    }
+
+    /// Told of again and taken on by another list just when the first one
+    /// lets its mark go: the mark is the other's and stays, whether that list
+    /// is done or not.
+    #[test]
+    fn a_closing_list_lets_go_of_its_own_marks_alone() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let start = 0x3800_0000u64;
+        assert!(adopt_as(start, 1000, Mode::Use, true));
+        let _guard = AdoptedGuard(start);
+        for other_done in [false, true] {
+            store_marks(start + 9 * 32);
+            let first = early(start).unwrap();
+            assert_eq!(first.runs, [(9, 1)]);
+            let other = std::cell::RefCell::new(None);
+            made_early(start, &first, &[(9, 10)], |_| false, |_| {
+                store_marks(start + 9 * 32);
+                let second = early(start).unwrap();
+                assert_eq!(second.runs, [(9, 1)]);
+                other.replace((!other_done).then_some(second));
+                true
+            });
+            assert!(marked(start, 9));
+            assert_eq!(take(start), [(9, 1)], "the other list done: {other_done}");
+        }
+    }
+
+    /// Each closing list has a number of its own; the 32nd at once has none,
+    /// takes nothing on and leaves the marks as they are.
+    #[test]
+    fn a_closing_list_without_a_number_takes_nothing() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let start = 0x3900_0000u64;
+        assert!(adopt_as(start, 1000, Mode::Use, true));
+        let _guard = AdoptedGuard(start);
+        let mut all: Vec<Closing> = std::iter::from_fn(Closing::new).collect();
+        let mut numbers: Vec<u8> = all.iter().map(|c| c.number).collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, (1..=31).collect::<Vec<u8>>());
+        store_marks(start + 9 * 32);
+        assert!(early(start).is_none());
+        let freed = all.remove(4).number;
+        let closing = early(start).expect("a number is free again");
+        assert_eq!((closing.number, &closing.runs[..]), (freed, &[(9, 1)][..]));
+        assert_eq!(take(start), [(9, 1)]);
+    }
+
+    /// The same with a thread that tells, two that close and one that
+    /// submits: a value told of is in the "made" copy at every submission
+    /// after it.
+    #[test]
+    fn nothing_told_of_is_lost_between_closing_lists_and_submissions() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        const SLOTS: usize = 1000;
+        let start = 0x4000_0000u64;
+        assert!(adopt_as(start, SLOTS as u32, Mode::Use, true));
+        let _guard = AdoptedGuard(start);
+        let cells = || (0..SLOTS).map(|_| AtomicU64::new(0)).collect::<Vec<_>>();
+        let (records, made, done) = (cells(), cells(), std::sync::atomic::AtomicBool::new(false));
+        // As the twin does: one lock for looking and making.
+        let lock = Mutex::new(());
+        let make = |slots: &mut dyn Iterator<Item = u32>| {
+            for index in slots.map(|index| index as usize) {
+                let _held = lock.lock().unwrap();
+                made[index].store(records[index].load(Acquire), Release);
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !done.load(Relaxed) {
+                        let closing = early(start).expect("two lists close at once, no more");
+                        let ranges: Vec<_> = closing.runs.iter().map(|&(first, n)| (first, first + n)).collect();
+                        make(&mut ranges.iter().flat_map(|&(first, last)| first..last));
+                        made_early(start, &closing, &ranges, |_| true, |i| made[i as usize].load(Acquire) == records[i as usize].load(Acquire));
+                    }
+                });
+            }
+            let (mut x, mut lost) = (1u64, None);
+            for round in 1..4000u64 {
+                for _ in 0..40 {
+                    x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                    let slot = (x >> 33) as usize % SLOTS;
+                    records[slot].store(round, Release);
+                    store_marks(start + slot as u64 * 32);
+                }
+                make(&mut take(start).into_iter().flat_map(|(first, n)| first..first + n));
+                if let Some(slot) = records.iter().zip(&made).position(|(record, made)| made.load(Acquire) != record.load(Relaxed)) {
+                    lost = Some((round, slot));
+                    break;
+                }
+            }
+            // (Before the check: the closing threads go on until then.)
+            done.store(true, Relaxed);
+            assert_eq!(lost, None, "the round and the slot");
+        });
     }
 
     use super::let_go as let_go_now;

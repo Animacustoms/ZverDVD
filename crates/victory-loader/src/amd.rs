@@ -44,6 +44,8 @@
 // only a Windows build patches with it.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use crate::title_code::Code;
+
 /// A `clzero` loop: its 12 bytes, and the register it compares `rax` with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ZeroLoop {
@@ -58,30 +60,26 @@ const ZERO_LOOP: usize = 12;
 
 const CLZERO: [u8; 3] = [0x0f, 0x01, 0xfc];
 
-fn zero_loop(code: &[u8]) -> Option<ZeroLoop> {
-    let &[
-        0x0f,
-        0x01,
-        0xfc,
-        0x48,
-        0x83,
-        0xc0,
-        0x40,
-        rex @ (0x48 | 0x4c),
-        0x39,
-        modrm,
-        0x72,
-        0xf4,
-    ] = code.get(..ZERO_LOOP)?
-    else {
-        return None;
-    };
+/// The first 16 digits of the BLAKE3 of such a loop with the bytes of [`LIMIT_BYTES`] zero (as in clzero.rs): the loop itself
+/// is not stored here (docs/asset-policy.md).
+const ZERO_HASH: &str = "c0ca45716d6cfc15";
+
+/// Where the two bytes are that say the limit's register: around the opcode of `cmp rax, limit`.
+const LIMIT_BYTES: [usize; 2] = [7, 9];
+
+/// The loop `code` begins with, if it is one known by `hash`.
+fn zero_loop(code: &[u8], hash: &'static str) -> Option<ZeroLoop> {
+    let mut plain: [u8; ZERO_LOOP] = *code.first_chunk()?;
+    let [rex, modrm] = LIMIT_BYTES.map(|at| plain[at]);
+    for at in LIMIT_BYTES {
+        plain[at] = 0;
+    }
+    let known = Code { at: 0, len: ZERO_LOOP, hash }.is(&plain);
     // `cmp rax, limit`, the limit no register the trampoline uses (rax, rcx,
     // rsp).
     let limit = (modrm >> 3) & 7 | (rex & 4) << 1;
-    (modrm & 0xc7 == 0xc0 && !matches!(limit, 0 | 1 | 4)).then_some(ZeroLoop {
-        compare: [rex, 0x39, modrm],
-    })
+    (known && matches!(rex, 0x48 | 0x4c) && modrm & 0xc7 == 0xc0 && !matches!(limit, 0 | 1 | 4))
+        .then_some(ZeroLoop { compare: [rex, 0x39, modrm] })
 }
 
 /// What stands for the loop at `site`, its first byte at `at`.
@@ -122,14 +120,14 @@ fn jump_back(c: &mut Vec<u8>, to: u64, at: u64) -> Option<()> {
 }
 
 /// The title's fence waits: `mov ecx, 2; xor eax, eax; mwaitx; mov rdx,
-/// [rdi]; cmp rdx, -1`. The first [`WAIT_LEN`] bytes are replaced; the two
-/// instructions behind them are what makes `rdx` and the flags the
-/// trampoline's to change.
-const WAIT: [u8; 17] = [
-    0xb9, 2, 0, 0, 0, 0x31, 0xc0, 0x0f, 0x01, 0xfb, 0x48, 0x8b, 0x17, 0x48, 0x83, 0xfa, 0xff,
-];
-/// `mov ecx, 2; xor eax, eax; mwaitx`.
+/// [rdi]; cmp rdx, -1`. These are the first three, which are replaced; the
+/// two instructions behind them are what makes `rdx` and the flags the
+/// trampoline's to change, and are known by their hash ([`WAIT_NEXT`]).
+const WAIT: [u8; WAIT_LEN] = [0xb9, 2, 0, 0, 0, 0x31, 0xc0, 0x0f, 0x01, 0xfb];
 const WAIT_LEN: usize = 10;
+/// The two instructions behind a [`WAIT`]: how many bytes, and their FNV-1a
+/// hash.
+const WAIT_NEXT: (usize, u64) = (7, 0xF2C5_8174_4768_91C3);
 /// The waits of the supported build, each with a `monitorx` before it:
 /// `xor ecx, ecx; xor edx, edx; monitorx; mov rdx, [rdi]`.
 const WAITS: usize = 2;
@@ -154,6 +152,9 @@ fn wait_trampoline(wait: u64, site: u64, at: u64) -> Option<Vec<u8>> {
     for n in 0..6u8 {
         c.extend([0x0f, 0x11, 0x44 | n << 3, 0x24, 0x20 + 0x10 * n]);
     }
+    // (ARM64EC: `mov rdx, rsi`, what `wait_from_site` does in the x86-64 build before it goes on to `wait_for`.)
+    #[cfg(target_arch = "arm64ec")]
+    c.extend([0x48, 0x89, 0xf2]);
     // mov rcx, rdi; mov rax, wait; call rax
     c.extend([0x48, 0x89, 0xf9]);
     c.extend([0x48, 0xb8]);
@@ -320,10 +321,22 @@ extern "system" fn wait(line: *const u64) {
 /// [`wake_wait`], which also gets the wait's target from `rsi` (the title's
 /// fence wait keeps it there, and the trampoline leaves it as it is: `rdx`
 /// is free, the instruction behind the site loads it).
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[unsafe(naked)]
 extern "system" fn wait_from_site(_line: *const u64) {
     core::arch::naked_asm!("mov rdx, rsi", "jmp {f}", f = sym wait_for)
+}
+
+/// What a wait's trampoline calls. In the native ARM64 build (ARM64EC) the routine above, x86-64 assembly, is not there:
+/// its one instruction stands in the trampoline itself ([`wait_trampoline`]), which is x86-64 code either way, and the
+/// call goes to [`wait_for`].
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn wait_entry() -> u64 {
+    wait_from_site as *const () as u64
+}
+#[cfg(all(windows, target_arch = "arm64ec"))]
+fn wait_entry() -> u64 {
+    wait_for as *const () as u64
 }
 
 #[cfg(windows)]
@@ -532,6 +545,20 @@ fn places(code: &[u8], pattern: &[u8]) -> Vec<usize> {
         .collect()
 }
 
+/// Where `code` has the title's fence waits: a [`WAIT`] with [`WAIT_NEXT`]
+/// behind it.
+fn waits(code: &[u8]) -> Vec<usize> {
+    let (len, hash) = WAIT_NEXT;
+    places(code, &WAIT)
+        .into_iter()
+        .filter(|at| {
+            let next = at + WAIT_LEN;
+            code.get(next..next + len)
+                .is_some_and(|next| crate::title_guards::fnv1a(next) == hash)
+        })
+        .collect()
+}
+
 /// What to put in place of a kind's instruction at an address.
 enum Kind {
     Insert(Insert),
@@ -539,8 +566,8 @@ enum Kind {
     Wait,
 }
 
-/// What `code`, mapped at `start`, has of each kind, and its `monitorx`s.
-fn find(code: &[u8], start: u64, found: &mut Vec<(u64, Kind)>, monitors: &mut Vec<u64>) {
+/// What `code`, mapped at `start`, has of each kind (the `clzero` loops known by `loops`), and its `monitorx`s.
+fn find(code: &[u8], start: u64, loops: &'static str, found: &mut Vec<(u64, Kind)>, monitors: &mut Vec<u64>) {
     found.extend(
         inserts(code)
             .into_iter()
@@ -549,10 +576,10 @@ fn find(code: &[u8], start: u64, found: &mut Vec<(u64, Kind)>, monitors: &mut Ve
     found.extend(
         places(code, &CLZERO)
             .into_iter()
-            .filter_map(|at| Some((start + at as u64, Kind::Zero(zero_loop(&code[at..])?)))),
+            .filter_map(|at| Some((start + at as u64, Kind::Zero(zero_loop(&code[at..], loops)?)))),
     );
     found.extend(
-        places(code, &WAIT)
+        waits(code)
             .into_iter()
             .map(|at| (start + at as u64, Kind::Wait)),
     );
@@ -616,7 +643,7 @@ pub fn patch(base: u64, info: &victory_pe::ImageInfo, wanted: [bool; 3]) -> Patc
         let len = s.virtual_size.min(s.file_size) as usize;
         // SAFETY: the mapped section, readable code.
         let code = unsafe { std::slice::from_raw_parts(start as *const u8, len) };
-        find(code, start, &mut found, &mut monitors);
+        find(code, start, ZERO_HASH, &mut found, &mut monitors);
     }
     let counts = counts(&found);
     let right = [
@@ -691,7 +718,7 @@ pub fn patch(base: u64, info: &victory_pe::ImageInfo, wanted: [bool; 3]) -> Patc
             Kind::Wait => (
                 2,
                 WAIT_LEN,
-                wait_trampoline(wait_from_site as *const () as u64, *site, at),
+                wait_trampoline(wait_entry(), *site, at),
             ),
         };
         let (Some(code), Some(jump)) = (code, crate::masked::jump(*site, len, at)) else {
@@ -731,9 +758,12 @@ pub fn patch(base: u64, info: &victory_pe::ImageInfo, wanted: [bool; 3]) -> Patc
 mod tests {
     use super::*;
 
-    const LOOP_R10: [u8; 12] = [
-        0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xd0, 0x72, 0xf4,
-    ];
+    /// Bytes of our own in a loop's place: a `clzero`, by which the search finds it, a real compare at its place and nothing
+    /// that is an instruction of the loop; and what they are known by. (Where they are run, a jump stands over all twelve.)
+    fn ours(rex: u8, modrm: u8) -> ([u8; ZERO_LOOP], &'static str) {
+        let of = |rex, modrm| [CLZERO[0], CLZERO[1], CLZERO[2], 0x93, 0x94, 0x95, 0x96, rex, 0x39, modrm, 0x97, 0x98];
+        (of(rex, modrm), Code::of(0, &of(0, 0)).hash)
+    }
 
     #[test]
     fn the_switch_names_kinds() {
@@ -746,35 +776,36 @@ mod tests {
 
     #[test]
     fn clzero_loops_are_told_by_their_twelve_bytes() {
-        // clzero; add rax, 0x40; cmp rax, r10; jb
+        // The limit in r10.
+        let (loop_r10, hash) = ours(0x4c, 0xd0);
         assert_eq!(
-            zero_loop(&LOOP_R10),
+            zero_loop(&loop_r10, hash),
             Some(ZeroLoop {
                 compare: [0x4c, 0x39, 0xd0]
             })
         );
-        // cmp rax, rdx
-        let mut rdx = LOOP_R10;
-        rdx[7..10].copy_from_slice(&[0x48, 0x39, 0xd0]);
-        assert!(zero_loop(&rdx).is_some());
+        assert_eq!(zero_loop(&loop_r10, ZERO_HASH), None, "ours is not the title's");
+        // In rdx.
+        assert!(zero_loop(&ours(0x48, 0xd0).0, hash).is_some());
         // The limit in a register the trampoline uses: rcx, rax, rsp.
         for modrm in [0xc8, 0xc0, 0xe0] {
-            let mut own = LOOP_R10;
-            own[7..10].copy_from_slice(&[0x48, 0x39, modrm]);
-            assert_eq!(zero_loop(&own), None, "{modrm:#x}");
+            assert_eq!(zero_loop(&ours(0x48, modrm).0, hash), None, "{modrm:#x}");
         }
-        // Another step, another jump, a memory operand, too few bytes.
-        for (at, byte) in [(6, 0x20), (11, 0xf1), (9, 0x10)] {
-            let mut other = LOOP_R10;
-            other[at] = byte;
-            assert_eq!(zero_loop(&other), None, "byte {at}");
+        // Any other byte another, a memory operand, a prefix that is none of the two, too few bytes.
+        for at in (0..ZERO_LOOP).filter(|at| !LIMIT_BYTES.contains(at)) {
+            let mut other = loop_r10;
+            other[at] ^= 1;
+            assert_eq!(zero_loop(&other, hash), None, "byte {at}");
         }
-        assert_eq!(zero_loop(&LOOP_R10[..11]), None);
+        assert_eq!(zero_loop(&ours(0x4c, 0x10).0, hash), None);
+        assert_eq!(zero_loop(&ours(0x4d, 0xd0).0, hash), None);
+        assert_eq!(zero_loop(&loop_r10[..11], hash), None);
     }
 
     #[test]
     fn a_clzero_trampoline_keeps_the_loop_and_returns_behind_it() {
-        let s = zero_loop(&LOOP_R10).unwrap();
+        let (loop_r10, hash) = ours(0x4c, 0xd0);
+        let s = zero_loop(&loop_r10, hash).unwrap();
         let (site, at) = (0x1_4000_1000u64, 0x1_3fff_0000u64);
         let c = zero_trampoline(&s, site, at).unwrap();
         #[rustfmt::skip]
@@ -838,7 +869,32 @@ mod tests {
         assert_eq!(end[7], 0xe9);
         let rel = i64::from(i32::from_le_bytes(end[8..].try_into().unwrap()));
         assert_eq!(at as i64 + c.len() as i64 + rel, site as i64 + 10);
-        assert_eq!(WAIT[WAIT_LEN..], [0x48, 0x8b, 0x17, 0x48, 0x83, 0xfa, 0xff]);
+    }
+
+    /// A fence wait as the title has it: a [`WAIT`], then a load and a
+    /// compare.
+    fn wait_site() -> Vec<u8> {
+        let mut site = WAIT.to_vec();
+        site.extend([0x48, 0x8b, 0x17]); // mov rdx, [rdi]
+        site.extend([0x48, 0x83, 0xfa, 0xff]); // cmp rdx, -1
+        site
+    }
+
+    #[test]
+    fn a_wait_is_one_only_with_its_load_and_compare_behind_it() {
+        let site = wait_site();
+        assert_eq!(site.len(), WAIT_LEN + WAIT_NEXT.0);
+        assert_eq!(waits(&site), [0]);
+        // Any other byte in any place, or an end before the last one.
+        for at in 0..site.len() {
+            let mut other = site.clone();
+            other[at] ^= 1;
+            assert!(waits(&other).is_empty(), "byte {at}");
+            assert!(waits(&site[..at]).is_empty(), "{at} bytes");
+        }
+        // Two, one right behind the other, and something around them.
+        let two = [&[0x90][..], &site[..], &site[..], &[0x90][..]].concat();
+        assert_eq!(waits(&two), [1, 1 + site.len()]);
     }
 
     #[test]
@@ -875,16 +931,17 @@ mod tests {
     #[test]
     fn kinds_are_found_where_their_bytes_are() {
         let mut code = vec![0x90u8; 256];
-        code[8..20].copy_from_slice(&LOOP_R10);
+        let (loop_r10, hash) = ours(0x4c, 0xd0);
+        code[8..20].copy_from_slice(&loop_r10);
         // A clzero that is no loop.
         code[40..43].copy_from_slice(&CLZERO);
         code[64..74].copy_from_slice(&MONITOR);
-        code[80..97].copy_from_slice(&WAIT);
+        code[80..97].copy_from_slice(&wait_site());
         // A mwaitx with other instructions around it.
         code[120..123].copy_from_slice(&[0x0f, 0x01, 0xfb]);
         code[130..136].copy_from_slice(&[0xf2, 0x0f, 0x78, 0xc1, 16, 16]);
         let (mut found, mut monitors) = (Vec::new(), Vec::new());
-        find(&code, 0x1000, &mut found, &mut monitors);
+        find(&code, 0x1000, hash, &mut found, &mut monitors);
         assert_eq!(counts(&found), [1, 1, 1]);
         let at: Vec<u64> = found.iter().map(|(at, _)| *at).collect();
         assert_eq!(at, [0x1000 + 130, 0x1000 + 8, 0x1000 + 80]);
@@ -939,9 +996,10 @@ mod tests {
             struct Lines([u8; 1024]);
             let mut lines = Lines([0xff; 1024]);
             // The loop with r10 as its limit, then `pushfq; pop r11; ret`.
-            let mut site = super::LOOP_R10.to_vec();
+            let (loop_r10, hash) = super::ours(0x4c, 0xd0);
+            let mut site = loop_r10.to_vec();
             site.extend([0x9c, 0x41, 0x5b, 0xc3]);
-            let s = zero_loop(&site).unwrap();
+            let s = zero_loop(&site, hash).unwrap();
             let code = page(&site, ZERO_LOOP, |site, at| {
                 zero_trampoline(&s, site, at).unwrap()
             });
@@ -1038,7 +1096,7 @@ mod tests {
         #[test]
         fn a_patched_wait_leaves_the_state_the_site_left() {
             // The wait's bytes, then `pushfq; pop rsi; ret`.
-            let mut site = WAIT.to_vec();
+            let mut site = super::wait_site();
             site.extend([0x9c, 0x5e, 0xc3]);
             let wait = victory_amd_test_wait as *const () as u64;
             let code = page(&site, WAIT_LEN, |site, at| {

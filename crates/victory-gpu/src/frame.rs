@@ -109,6 +109,13 @@ pub(crate) fn current() -> u64 {
     FRAME.load(Ordering::Relaxed)
 }
 
+/// mac: tests: a frame has begun, if none has.
+#[cfg(test)]
+pub(crate) fn one_begun() -> u64 {
+    FRAME.fetch_max(1, Ordering::Relaxed);
+    current()
+}
+
 /// mac: [`current`], for the runtime's log lines (the title's frame a
 /// DirectStorage batch was sent in: `VICTORY_DSTORAGE_STATS=1` with
 /// `VICTORY_PAUSE_WATCH=1`).
@@ -165,6 +172,9 @@ pub(crate) extern "system" fn wait(
     flags: u32,
     token: *mut u64,
 ) -> HRESULT {
+    // mac: a slow frame's end (log only): this call, a sleep of zero too (it gives up the core).
+    #[cfg(windows)]
+    let _wait = crate::metal::on().then(crate::slow_frame::frame_wait);
     let origin = kind == ORIGIN;
     let limit = Duration::from_millis(u64::from(timeout_ms));
     // The tick is only logged (diagnostics); taking it is what counts.

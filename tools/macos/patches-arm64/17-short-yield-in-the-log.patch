@@ -1,0 +1,21 @@
+ntdll: WINE_SHORT_YIELD=1 says in the log that it is on, once a process.
+
+Without a line a run could not show that the switch (the change before
+this one, 16) had reached Wine. Two threads that ask at once may both say
+it. Without the variable nothing changes.
+
+Author:   ZverDVD
+Licence:  LGPL-2.1-or-later, as Wine
+---
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 7b4d6caaf0cfd3f192ea1da44cc0807cba2e03a7..ec3208f4ccb7b10e9032fd406e16befd9fbceeff 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2472,6 +2472,7 @@ static BOOL short_yield(void)
+     {
+         const char *env = getenv( "WINE_SHORT_YIELD" );
+         on = env && atoi( env );
++        if (on) fprintf( stderr, "ntdll: WINE_SHORT_YIELD=1: a thread that polls takes short naps.\n" );
+     }
+     return on;
+ }

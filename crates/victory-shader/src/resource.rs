@@ -2367,17 +2367,17 @@ pub(crate) mod tests {
     fn root_descriptors_are_built_in_code() {
         let r = track_words(
             &[
-                0x8801_FF0B,
-                0x0010_0000, // s_or_b32 s1, s11, 0x100000
-                0xBE80_030A, // s_mov_b32 s0, s10
-                0xBE82_03C1, // s_mov_b32 s2, -1
                 0xBE83_03FF,
                 0x1101_4FAC, // s_mov_b32 s3, 0x11014fac
+                0xBE80_030C, // s_mov_b32 s0, s12
+                0xBE82_03C1, // s_mov_b32 s2, -1
+                0x8801_FF0D,
+                0x0010_0000, // s_or_b32 s1, s13, 0x100000
                 0xF430_0000,
                 0xFA00_0000, // s_buffer_load_dwordx16 s[0:15], s[0:3], null
                 S_ENDPGM,
             ],
-            &[param(Descriptor, 10, 2)],
+            &[param(Descriptor, 12, 2)],
             HwStage::Vs,
         );
         assert_eq!(

@@ -56,6 +56,11 @@ impl Object {
             refs: AtomicU32::new(0),
         }
     }
+
+    /// Whether its methods are `table`'s: what kind of object it is.
+    pub(crate) fn is_of<const N: usize>(&self, table: &'static Table<N>) -> bool {
+        std::ptr::eq(self.functions, table.0.as_ptr())
+    }
 }
 
 pub(crate) type This = *const Object;
@@ -359,14 +364,14 @@ extern "system" fn missing<const KIND: usize, const SLOT: usize>(
 fn caller() -> String {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
         use windows_sys::Win32::System::LibraryLoader::{
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             GetModuleHandleExW,
         };
-        let mut frame = std::ptr::null_mut();
-        // SAFETY: room for one frame; skips this function and its caller.
-        if unsafe { RtlCaptureStackBackTrace(2, 1, &mut frame, std::ptr::null_mut()) } == 1 {
+        let mut frames = [0];
+        // Skips this function and its caller.
+        if crate::stack::callers(2, &mut frames) == 1 {
+            let frame = frames[0] as *mut core::ffi::c_void;
             let mut module = std::ptr::null_mut();
             // SAFETY: looks up the module holding the address, no reference.
             let found = unsafe {
@@ -449,6 +454,28 @@ mod tests {
 
     const TAG: Iid = [1; 16];
     const OTHER_TAG: Iid = [2; 16];
+
+    /// The log of a method that is not written names the one who called it,
+    /// not the method and not that one's caller (an ARM64 Wine's own walk was
+    /// a frame off).
+    #[cfg(windows)]
+    #[test]
+    fn the_caller_named_is_the_one_who_called_the_method() {
+        #[inline(never)]
+        extern "system" fn method() -> usize {
+            let named = caller();
+            usize::from_str_radix(named.trim_start_matches("+0x"), 16).unwrap_or_else(|_| panic!("{named}"))
+        }
+        #[inline(never)]
+        fn title() -> usize {
+            std::hint::black_box(method())
+        }
+        let named = std::hint::black_box(title());
+        // (Where the function begins and ends, for an x86-64 one and for a native ARM64 one, whose table entry has
+        // no end.)
+        let (image, begin, end) = crate::profile::walk::function_range(title as *const () as u64).expect("a function of ours");
+        assert!((begin as usize..=end as usize).contains(&named), "+{named:#x}, not in {begin:#x}..{end:#x} of {image:#x}");
+    }
 
     extern "system" fn release_test_object(this: This) -> u32 {
         release_boxed::<Object>(this)

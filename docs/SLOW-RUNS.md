@@ -15,7 +15,7 @@ defaults delete -g NSAppSleepDisabled              # undo
 
 - It turns App Nap off for all your apps, not only the game, so apps in the background use a little more power.
 - In our test the first launch after it never entered App Nap and had no low-priority samples. One launch so far.
-- A fix inside our Wine, for the game alone, is planned.
+- The profile does it for the game alone (`VICTORY_METAL_NO_APP_NAP=1`, native Metal): with it this setting is not needed.
 
 ## If runs slow down partway
 

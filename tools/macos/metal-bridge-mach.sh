@@ -25,6 +25,13 @@ struct mach_look_args {
 };
 struct mach_name_args { u64 at, ok, offset; char image[64]; char symbol[128]; };
 
+#if !defined(__x86_64__)
+// (The looks read x86 registers: a native process has none. The profiler finds no thread.)
+static NTSTATUS mach_match(void *p) { ((struct mach_match_args *)p)->ok = 0; return 0; }
+static NTSTATUS mach_look(void *p) { ((struct mach_look_args *)p)->ok = 0; return 0; }
+static NTSTATUS mach_name(void *p) { ((struct mach_name_args *)p)->ok = 0; return 0; }
+static NTSTATUS mach_poll(void *p) { (void)p; return 0; }
+#else
 #define MACH_AUX (32 << 10)
 static u64 mach_aux[MACH_AUX / 8];
 #define MACH_KNOWN 4096
@@ -290,6 +297,8 @@ static NTSTATUS mach_name(void *p)
     return 0;
 }
 
+#endif
+
 // The calling thread's processor time so far, in nanoseconds (as macOS counts it for the thread the PE thread runs on).
 // Wine's GetThreadTimes gives the whole process's for the calling thread and nothing for another (17 December 2026).
 // And its priority as macOS has it: the base one (what Wine's server made of the Windows priority) and the one it
@@ -318,10 +327,55 @@ static NTSTATUS thread_cpu(void *p)
 // (31 and 9), timeshared: what Wine's server gives THREAD_PRIORITY_HIGHEST. how 3: nothing is set. After 0 to 3 the
 // thread's priority as macOS has it, base and current, each plus 1 (0: not known); `error`: the first refusal of
 // thread_policy_set (0: none). Wine's server sets these two policies anew at every SetThreadPriority of the thread.
+// how 5 (VICTORY_GUARD_LIFT): nothing is set either, and besides the priority: in `how` the thread's processor time so far
+// in ns, in `error` its state (TH_STATE_RUNNING, on a core or ready for one, is 1; 0 is none of them, and what a bridge
+// without this question answers).
 struct thread_level_args { u64 port, how, base, current, error; };
+// how 6 (VICTORY_GUARD_LIFT=1): the thread gets priority 47 (31 and 16), not timeshared: above the title's recording
+// threads (41), under what is set higher on purpose. What it had is given in `how` for how 7: bit 33, bit 32 where it is
+// timeshared, and its importance in the low half; `error` is a refusal, and then nothing is changed. how 7: it gets back
+// what `base` says, but only while it still has what how 6 gave: what Wine's server or another set meanwhile stays. In
+// `how`: 1 it is given back, 2 it was changed meanwhile and is left; or a refusal in `error` (the thread is gone).
+// Not closed: what the server sets in the microseconds between the asking and the setting here is lost, at either. At
+// how 6 the thread is given back what it had before that; at how 7 the same. The recording threads look after their own
+// level (every 64 lists); another keeps the older one until the title sets it again.
+enum { THREAD_LIFTED = 16 };
+static void thread_lift(struct thread_level_args *a, u64 had)
+{
+    const mach_port_t thread = (mach_port_t)a->port;
+    const int back = a->how == 7;
+    a->how = 0;
+    thread_extended_policy_data_t share = { 0 };
+    thread_precedence_policy_data_t ahead = { 0 };
+    mach_msg_type_number_t n = THREAD_EXTENDED_POLICY_COUNT, m = THREAD_PRECEDENCE_POLICY_COUNT;
+    boolean_t usual = FALSE;
+    kern_return_t r = thread_policy_get(thread, THREAD_EXTENDED_POLICY, (thread_policy_t)&share, &n, &usual);
+    usual = FALSE;
+    if (!r) r = thread_policy_get(thread, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&ahead, &m, &usual);
+    if (r) { a->error = (u64)(uint32_t)r; return; }
+    const thread_extended_policy_data_t had_share = share;
+    if (back) {
+        if (share.timeshare || ahead.importance != THREAD_LIFTED) { a->how = 2; return; }
+        share.timeshare = (had >> 32) & 1;
+        ahead.importance = (integer_t)(uint32_t)had;
+    } else {
+        a->how = 1ull << 33 | (u64)(share.timeshare != 0) << 32 | (uint32_t)ahead.importance;
+        share.timeshare = 0;
+        ahead.importance = THREAD_LIFTED;
+    }
+    r = thread_policy_set(thread, THREAD_EXTENDED_POLICY, (thread_policy_t)&share, THREAD_EXTENDED_POLICY_COUNT);
+    if (!r) {
+        r = thread_policy_set(thread, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&ahead, THREAD_PRECEDENCE_POLICY_COUNT);
+        // (Never one half of the two.)
+        if (r) thread_policy_set(thread, THREAD_EXTENDED_POLICY, (thread_policy_t)&had_share, THREAD_EXTENDED_POLICY_COUNT);
+    }
+    if (r) { a->how = 0; a->error = (u64)(uint32_t)r; }
+    else if (back) a->how = 1;
+}
 static NTSTATUS thread_level(void *p)
 {
     struct thread_level_args *a = p;
+    const u64 given = a->base;
     a->base = a->current = a->error = 0;
     if (a->how == 0) a->port = mach_thread_self();
     const mach_port_t thread = (mach_port_t)a->port;
@@ -329,6 +383,10 @@ static NTSTATUS thread_level(void *p)
     if (a->how == 4) {
         mach_port_deallocate(mach_task_self(), thread);
         a->port = 0;
+        return 0;
+    }
+    if (a->how == 6 || a->how == 7) {
+        thread_lift(a, given);
         return 0;
     }
     if (a->how == 1 || a->how == 2) {
@@ -342,6 +400,10 @@ static NTSTATUS thread_level(void *p)
     if (!thread_info(thread, THREAD_EXTENDED_INFO, (thread_info_t)&ex, &c)) {
         a->base = (u64)ex.pth_priority + 1;
         a->current = (u64)ex.pth_curpri + 1;
+        if (a->how == 5) {
+            a->how = ex.pth_user_time + ex.pth_system_time;
+            a->error = (u64)(uint32_t)ex.pth_run_state;
+        }
     }
     return 0;
 }

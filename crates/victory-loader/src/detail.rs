@@ -11,7 +11,8 @@
 //! 1.0.2.1, the function `crate::resolution` changes the output size in)
 //! that copy each value from the live settings into the global the engine
 //! reads are made to store the value asked for instead. Each place is
-//! compared byte for byte first and left alone, said so, if it differs.
+//! compared first, by the hash of all its bytes, and left alone, said so, if
+//! it differs.
 //!
 //! The places and globals are ToLIManl/VIctory-Hydra's (ecbd78be7, "Stage
 //! 14"); the code here is ours. What they did there (RTX 3060, Ryzen 5 5600X,
@@ -44,7 +45,8 @@
 // Ported from VIctory-xmem df5e808 (places from ToLIManl/VIctory-Hydra ecbd78be7), GPL-3.0-or-later.
 #[cfg(windows)]
 use crate::resolution::Patched;
-use crate::resolution::Site;
+use crate::resolution::Block;
+use crate::title_code::Code;
 
 /// The global the engine reads the world LOD scale from; written by
 /// [`LOD_SCALE`], then turned into a distance (`clamp(s, 0, 1) * 950 + 50`
@@ -54,43 +56,28 @@ pub(crate) const LOD_SCALE_GLOBAL: usize = 0xa15e200;
 pub(crate) const LOD_METRES_GLOBAL: usize = 0x6b520b0;
 /// The small-object cull threshold's global ([`SMALL_CULL`]).
 pub(crate) const SMALL_CULL_GLOBAL: usize = 0x684984c;
-/// The vehicle LOD bias's global, stored by its setter +0x5eef340 (`vmovss
-/// [+0x8fe0850], xmm0; ret`), which [`VEHICLE_LOD_BIAS`] calls.
+/// The vehicle LOD bias's global, stored by its setter +0x5eef340, which
+/// [`VEHICLE_LOD_BIAS`] calls.
 pub(crate) const VEHICLE_LOD_BIAS_GLOBAL: usize = 0x8fe0850;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) const VEHICLE_LOD_BIAS_SETTER: usize = 0x5eef340;
 
-/// +0x224360a: `vmovss xmm0, [rsi+0xd4]` (the settings' `lodScale`) ;
-/// `vmovss [+0xa15e200], xmm0`.
-pub(crate) const LOD_SCALE: Site = Site {
-    at: 0x224360a,
+/// The settings' `lodScale` loaded and stored to its global.
+pub(crate) const LOD_SCALE: Block = Block {
     what: "world LOD scale",
-    bytes: &[
-        0xc5, 0xfa, 0x10, 0x86, 0xd4, 0x00, 0x00, 0x00, // vmovss xmm0, [rsi+0xd4]
-        0xc5, 0xfa, 0x11, 0x05, 0xe6, 0xab, 0xf1, 0x07, // vmovss [rip+0x7f1abe6], xmm0
-    ],
+    code: Code { at: 0x224360a, len: 16, hash: "c2ece5fdb8bc433a" },
 };
 
-/// +0x2243651: `vmovss xmm0, [rsi+0x10c]` (`smallCullThreshold`) ;
-/// `vmovss [+0x684984c], xmm0`.
-pub(crate) const SMALL_CULL: Site = Site {
-    at: 0x2243651,
+/// `smallCullThreshold` loaded and stored to its global.
+pub(crate) const SMALL_CULL: Block = Block {
     what: "small-object cull threshold",
-    bytes: &[
-        0xc5, 0xfa, 0x10, 0x86, 0x0c, 0x01, 0x00, 0x00, // vmovss xmm0, [rsi+0x10c]
-        0xc5, 0xfa, 0x11, 0x05, 0xeb, 0x61, 0x60, 0x04, // vmovss [rip+0x46061eb], xmm0
-    ],
+    code: Code { at: 0x2243651, len: 16, hash: "55595c4229f8f21a" },
 };
 
-/// +0x2243720: `vmovss xmm0, [rsi+0x184]` (`vehicleLodBias`) ; `call
-/// +0x5eef340`.
-pub(crate) const VEHICLE_LOD_BIAS: Site = Site {
-    at: 0x2243720,
+/// `vehicleLodBias` loaded and handed to its setter.
+pub(crate) const VEHICLE_LOD_BIAS: Block = Block {
     what: "vehicle LOD bias",
-    bytes: &[
-        0xc5, 0xfa, 0x10, 0x86, 0x84, 0x01, 0x00, 0x00, // vmovss xmm0, [rsi+0x184]
-        0xe8, 0x13, 0xbc, 0xca, 0x03, // call +0x5eef340
-    ],
+    code: Code { at: 0x2243720, len: 13, hash: "1e2d98e1dfae6dbd" },
 };
 
 /// `rel32` from the end of an instruction at image offset `next` to `to`.
@@ -105,7 +92,7 @@ pub(crate) fn lod_scale_code(scale: f32) -> Vec<u8> {
     let mut c = vec![0xb8];
     c.extend(scale.to_bits().to_le_bytes());
     c.extend([0x89, 0x05]);
-    c.extend(rel(LOD_SCALE_GLOBAL, LOD_SCALE.at + c.len() + 4));
+    c.extend(rel(LOD_SCALE_GLOBAL, LOD_SCALE.code.at + c.len() + 4));
     c.extend([0xc5, 0xf9, 0x6e, 0xc0, 0x90]);
     c
 }
@@ -126,10 +113,10 @@ fn store_code(at: usize, global: usize, value: f32, len: usize) -> Vec<u8> {
 /// global.
 pub(crate) fn small_cull_code(threshold: f32) -> Vec<u8> {
     store_code(
-        SMALL_CULL.at,
+        SMALL_CULL.code.at,
         SMALL_CULL_GLOBAL,
         threshold,
-        SMALL_CULL.bytes.len(),
+        SMALL_CULL.code.len,
     )
 }
 
@@ -137,10 +124,10 @@ pub(crate) fn small_cull_code(threshold: f32) -> Vec<u8> {
 /// global its setter writes, the setter not called.
 pub(crate) fn vehicle_lod_bias_code(bias: f32) -> Vec<u8> {
     store_code(
-        VEHICLE_LOD_BIAS.at,
+        VEHICLE_LOD_BIAS.code.at,
         VEHICLE_LOD_BIAS_GLOBAL,
         bias,
-        VEHICLE_LOD_BIAS.bytes.len(),
+        VEHICLE_LOD_BIAS.code.len,
     )
 }
 
@@ -237,7 +224,7 @@ fn hold(base: usize, held: Vec<(usize, f32)>) {
 /// What a switch asks: the place, its code, its value for the log, and the
 /// globals kept at their values.
 #[cfg(windows)]
-type Asked = (&'static Site, Vec<u8>, String, Vec<(usize, f32)>);
+type Asked = (&'static Block, Vec<u8>, String, Vec<(usize, f32)>);
 
 /// Applies what the switches ask for, and keeps it so ([`hold`]); a line
 /// each in the log and on standard output.
@@ -277,7 +264,7 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     for (site, code, value, globals) in asked {
         // SAFETY: the caller's promise.
         let done = unsafe { crate::resolution::write(base, size, site, &code) };
-        let offset = format!("{:#x}", site.at);
+        let offset = format!("{:#x}", site.code.at);
         match done {
             Patched::Done => {
                 tracing::info!(site = %offset, what = site.what, value, "detail: patched")
@@ -303,6 +290,19 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     }
 }
 
+/// The three places in an image's code (`VICTORY_TEST_TITLE_IMAGE`): those and no other, and each stores to the global (or
+/// calls the setter) that the module says. For the test of all guards ([`crate::title_guards`]).
+#[cfg(all(test, windows))]
+pub(crate) fn known_in<'a>(code: impl Fn(usize, usize) -> &'a [u8]) {
+    let places = [(LOD_SCALE, LOD_SCALE_GLOBAL), (SMALL_CULL, SMALL_CULL_GLOBAL), (VEHICLE_LOD_BIAS, VEHICLE_LOD_BIAS_SETTER)];
+    for (Block { what, code: place }, to) in places {
+        let bytes = code(place.at, place.len);
+        place.is_only(bytes);
+        let rel = i32::from_le_bytes(bytes[place.len - 4..].try_into().unwrap());
+        assert_eq!((place.at + place.len) as i64 + i64::from(rel), to as i64, "{what}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,25 +315,11 @@ mod tests {
             as usize
     }
 
+    /// Inside ApplySettings, after the output size block `crate::resolution` changes.
     #[test]
-    fn the_places_are_the_titles_reads_of_its_settings() {
-        // Each stores (or calls) where the module says.
-        assert_eq!(target(LOD_SCALE.at, LOD_SCALE.bytes, 16), LOD_SCALE_GLOBAL);
-        assert_eq!(
-            target(SMALL_CULL.at, SMALL_CULL.bytes, 16),
-            SMALL_CULL_GLOBAL
-        );
-        assert_eq!(
-            target(VEHICLE_LOD_BIAS.at, VEHICLE_LOD_BIAS.bytes, 13),
-            VEHICLE_LOD_BIAS_SETTER
-        );
-        // Inside ApplySettings, after the output size block `crate::resolution` changes.
-        let output_end = crate::resolution::OUTPUT.at + crate::resolution::OUTPUT.bytes.len();
-        assert!(
-            [LOD_SCALE.at, SMALL_CULL.at, VEHICLE_LOD_BIAS.at]
-                .iter()
-                .all(|&at| at >= output_end)
-        );
+    fn the_places_are_behind_the_output_size() {
+        let output_end = crate::resolution::OUTPUT.code.at + crate::resolution::OUTPUT.code.len;
+        assert!([LOD_SCALE, SMALL_CULL, VEHICLE_LOD_BIAS].iter().all(|place| place.code.at >= output_end));
     }
 
     #[test]
@@ -342,21 +328,21 @@ mod tests {
         assert_eq!(parse("1.5", LOD_SCALE_RANGE), Some(1.5));
         assert_eq!(parse("1.6", LOD_SCALE_RANGE), None);
         let code = lod_scale_code(1.3);
-        assert_eq!(code.len(), LOD_SCALE.bytes.len());
+        assert_eq!(code.len(), LOD_SCALE.code.len);
         assert_eq!(code[1..5], 1.3f32.to_bits().to_le_bytes());
     }
 
     #[test]
     fn the_codes_store_the_value_where_the_title_did() {
         let lod = lod_scale_code(0.35);
-        assert_eq!(lod.len(), LOD_SCALE.bytes.len());
+        assert_eq!(lod.len(), LOD_SCALE.code.len);
         assert_eq!(lod[0], 0xb8);
         assert_eq!(
             f32::from_bits(u32::from_le_bytes(lod[1..5].try_into().unwrap())),
             0.35
         );
         assert_eq!(lod[5..7], [0x89, 0x05]);
-        assert_eq!(target(LOD_SCALE.at, &lod, 11), LOD_SCALE_GLOBAL);
+        assert_eq!(target(LOD_SCALE.code.at, &lod, 11), LOD_SCALE_GLOBAL);
         assert_eq!(
             lod[11..],
             [0xc5, 0xf9, 0x6e, 0xc0, 0x90],
@@ -371,11 +357,11 @@ mod tests {
                 vehicle_lod_bias_code(-0.5),
             ),
         ] {
-            assert_eq!(code.len(), site.bytes.len());
+            assert_eq!(code.len(), site.code.len);
             assert_eq!(code[..2], [0xc7, 0x05], "mov dword [rip+d], imm32");
             // The displacement counts from the end of the 10-byte instruction.
             let disp = i32::from_le_bytes(code[2..6].try_into().unwrap());
-            assert_eq!((site.at as i64 + 10 + i64::from(disp)) as usize, global);
+            assert_eq!((site.code.at as i64 + 10 + i64::from(disp)) as usize, global);
             assert!(code[10..].iter().all(|&b| b == 0x90));
         }
         assert_eq!(

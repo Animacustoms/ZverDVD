@@ -4,7 +4,7 @@ import Foundation
 public struct Settings: Codable, Equatable, Sendable {
     /// The repository checkout (the folder with tools/macos/forjavi-play.sh); empty: found from where the app is.
     public var repoRoot: String = ""
-    /// "system", "ru", "pt-BR" or "en-GB".
+    /// "system", "ru", "pt-BR", "en-GB" or "uk".
     /// The interface language: English unless another is chosen (since 0.3.1: before it the system's language was
     /// taken where it was one of the three). "system" follows the system, and is a choice like the others.
     public var language: String = Lang.enGB.rawValue
@@ -17,7 +17,7 @@ public struct Settings: Codable, Equatable, Sendable {
     public var output: String = ""
     /// VICTORY_UI_SIZE; empty: the script's profile's.
     public var uiSize: String = ""
-    /// VICTORY_RENDER_SIZE; empty: the title's own 2/3.
+    /// The size drawn, VICTORY_FFX_SCALE; empty: the mode's own.
     public var renderSize: String = ""
     /// VICTORY_METAL_TEX_MIP_DROP; empty: the script's profile's.
     public var mipDrop: String = ""
@@ -52,19 +52,27 @@ public struct Settings: Codable, Equatable, Sendable {
     /// The HDR switch, as chosen: kept while the screen there is now is no HDR one, and not passed then
     /// (`EnvBuilder.build`).
     public var hdr: Bool = false
-    /// "i just want to play now" (`PlayNow`): what is above, but the folders, is then not passed, and stays.
+    /// "Recommended" (`PlayNow`): what is above, but the folders, is then not passed, and stays.
     public var playNow: Bool = true
+    /// Of the two modes of zverdvd_eco the one drawn smaller, "Speed" (nothing with the other profile).
+    public var speed: Bool = false
+    /// The mode was chosen in Advanced: it stays on a Mac the main window does not offer it to (`MacLevel`).
+    public var modeByHand: Bool = false
     /// HDR in that mode: its own choice, on unless turned off.
     public var playHDR: Bool = true
-    /// Generated frames in Max and Pro.
+    /// Generated frames in that mode: its own choice too, on unless turned off.
+    public var playFrameGen: Bool = true
+    /// Generated frames in the other modes.
     public var frameGen: Bool = false
     /// The window's music.
     public var music: Bool = false
+    /// What the player holds, in every mode (`Controls`).
+    public var controls: Controls = .pad
     /// 3 since the launcher sets no switch of its own by default (0.2.0, 21 December 2026: the script's
     /// profile is the set); 4 since there is one profile, the console is Series S unless chosen anew and the
-    /// language English unless chosen (0.3.1, 22 December 2026). Settings with a lower number, or none, are an
-    /// older launcher's.
-    public var settingsVersion: Int = 4
+    /// language English unless chosen (0.3.1, 22 December 2026); 5 since zverdvd_eco is two modes, each with its own sizes
+    /// (0.6). Settings with a lower number, or none, are an older launcher's.
+    public var settingsVersion: Int = 5
 
     public init() {}
 
@@ -104,12 +112,17 @@ public struct Settings: Codable, Equatable, Sendable {
         dualSense = try c.decodeIfPresent(Bool.self, forKey: .dualSense) ?? d.dualSense
         hdr = try c.decodeIfPresent(Bool.self, forKey: .hdr) ?? d.hdr
         playNow = try c.decodeIfPresent(Bool.self, forKey: .playNow) ?? d.playNow
+        speed = try c.decodeIfPresent(Bool.self, forKey: .speed) ?? d.speed
+        modeByHand = try c.decodeIfPresent(Bool.self, forKey: .modeByHand) ?? d.modeByHand
         playHDR = try c.decodeIfPresent(Bool.self, forKey: .playHDR) ?? d.playHDR
+        playFrameGen = try c.decodeIfPresent(Bool.self, forKey: .playFrameGen) ?? d.playFrameGen
         frameGen = try c.decodeIfPresent(Bool.self, forKey: .frameGen) ?? d.frameGen
         music = try c.decodeIfPresent(Bool.self, forKey: .music) ?? d.music
+        // (A word of a later launcher's is no reason to lose the rest.)
+        controls = (try? c.decodeIfPresent(Controls.self, forKey: .controls)) ?? d.controls
         // Before version 3 the launcher carried the set itself (the preset's switches, the output, the mip
         // drop): those values would now override the script's profile with an older set. They go; the paths,
-        // the language, the console, the time step and the render size stay.
+        // the language, the console and the time step stay.
         if (try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 2) < 3 {
             // (A DualSense turned on among the old switches stays on, as the new switch.)
             if flags["VICTORY_DUALSENSE"] == "1" { dualSense = true }
@@ -126,6 +139,17 @@ public struct Settings: Codable, Equatable, Sendable {
         if (try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 2) < 4 {
             console = d.console
             if Lang(rawValue: language) == nil { language = d.language }
+        }
+        // Before version 5 Pro was one mode with a size to choose, 1080p or 720p. Now the size is the mode's: who had 720p has
+        // "Speed", anyone else "Balanced". (Those sizes would be passed over the mode's own, and some of them the game would
+        // refuse with it.) A size chosen in Max stays. The size drawn goes in either: it was passed as VICTORY_RENDER_SIZE, which
+        // does nothing beside MetalFX, so nobody has seen the one they chose.
+        if (try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 2) < 5 {
+            renderSize = d.renderSize
+            if profile == ScriptProfile.ecoName {
+                speed = output == "1280x720"
+                (output, uiSize) = (d.output, d.uiSize)
+            }
         }
         settingsVersion = d.settingsVersion
     }
@@ -193,7 +217,7 @@ public enum EnvBuilder {
     }
 
     /// - numeric: the switches whose values are numbers (written with a point whatever was typed).
-    /// - renderSizeOK: whether `renderSize` fits the output (else it is not passed).
+    /// - renderSizeOK: whether the game takes `renderSize` for the output (else it is not passed).
     /// Where the bridge's Metal cache is kept when no folder is chosen: without any folder the bridge keeps
     /// nothing between runs, and every run compiles its Metal shaders and pipelines again (since 0.3.3; the
     /// bridge makes the folder at the first run).
@@ -219,8 +243,9 @@ public enum EnvBuilder {
     /// - prefix: the Wine prefix the run uses (`prefix(of:repo:)`), to name paths inside it by drive C.
     /// - hdrScreen: whether the screen the game opens on is an HDR one (`HDRScreen`); without it HDR is not passed.
     /// - frameGeneration: what the switch for generated frames sets (`PlayNow.frameGeneration`).
+    /// - mode: what the mode has of its own: the two sizes where none is chosen, and what it sets over its profile.
     public static func build(_ s: Settings, prefix: String, numeric: Set<String>, renderSizeOK: Bool, hdrScreen: Bool = false,
-                             frameGeneration: [String: String] = [:]) -> [(String, String)] {
+                             frameGeneration: [String: String] = [:], mode: [String: String] = [:]) -> [(String, String)] {
         var env: [String: String] = [:]
         for (k, v) in s.flags where k != "VICTORY_TIME_STEP_MAX" {
             env[k] = numeric.contains(k) ? EnvNumber.normalize(v) : v
@@ -229,16 +254,20 @@ public enum EnvBuilder {
         if s.dualSense {
             for (k, v) in dualSense where env[k] == nil { env[k] = v }
         }
+        if let v = s.controls.value, env[Controls.variable] == nil { env[Controls.variable] = v }
         if s.hdr, hdrScreen, env["VICTORY_HDR"] == nil { env["VICTORY_HDR"] = "1" }
         if s.frameGen {
             for (k, v) in frameGeneration where env[k] == nil { env[k] = v }
         }
         // The size of the output and of the interface's layout: both always named, never left to a default
-        // of the scripts (1920x1080 where nothing is chosen, the profile's own; a size set by hand in Advanced
-        // through the flags wins).
-        if env["VICTORY_OUTPUT"] == nil { env["VICTORY_OUTPUT"] = s.output.isEmpty ? defaultSize : s.output }
-        if env["VICTORY_UI_SIZE"] == nil { env["VICTORY_UI_SIZE"] = s.uiSize.isEmpty ? defaultSize : s.uiSize }
-        if !s.renderSize.isEmpty, renderSizeOK { env["VICTORY_RENDER_SIZE"] = s.renderSize }
+        // of the scripts (the mode's own where nothing is chosen; a size set by hand in Advanced through the flags
+        // wins).
+        if env["VICTORY_OUTPUT"] == nil, !s.output.isEmpty { env["VICTORY_OUTPUT"] = s.output }
+        if env["VICTORY_UI_SIZE"] == nil, !s.uiSize.isEmpty { env["VICTORY_UI_SIZE"] = s.uiSize }
+        // (Not VICTORY_RENDER_SIZE: with VICTORY_METAL_UPSCALER=metalfx, which the profile has, that one does nothing.)
+        if env["VICTORY_FFX_SCALE"] == nil, !s.renderSize.isEmpty, renderSizeOK { env["VICTORY_FFX_SCALE"] = s.renderSize }
+        for (k, v) in mode where env[k] == nil { env[k] = v }
+        for k in ["VICTORY_OUTPUT", "VICTORY_UI_SIZE"] where env[k] == nil { env[k] = defaultSize }
         if !s.mipDrop.isEmpty { env["VICTORY_METAL_TEX_MIP_DROP"] = s.mipDrop }
         if let t = TimeStep.envValue(s.timeStep) { env["VICTORY_TIME_STEP_MAX"] = t }
         // series-s is the scripts' default: only another console is passed.
@@ -255,7 +284,7 @@ public enum EnvBuilder {
         return out
     }
 
-    /// The output and the interface's size where none is chosen: 1080p, as the profile's list has it.
+    /// The output and the interface's size where none is chosen and the mode names none: as the main list has it.
     public static let defaultSize = "1920x1080"
 
     /// What the DualSense switch sets: the pad itself, its triggers, motors and haptics. (The second look for a

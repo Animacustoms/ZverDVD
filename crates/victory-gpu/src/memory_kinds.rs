@@ -169,7 +169,7 @@ fn regions() -> &'static RwLock<Regions> {
 /// mac: kept with `VICTORY_MEMORY_LEDGER` too, for its wraps line
 /// ([`kind_of`]); the counts stay off without this module's switch.
 pub fn region(at: usize, len: usize, protect: u32, flags: u64) {
-    if !(on() || crate::metal::ledger::on()) || at == 0 || len == 0 {
+    if !(on() || crate::metal::ledger::on() || crate::metal::indirect_gone::on()) || at == 0 || len == 0 {
         return;
     }
     regions()

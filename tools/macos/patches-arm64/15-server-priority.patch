@@ -1,0 +1,59 @@
+server: WINE_SERVER_PRIORITY=1 (off by default): the thread that answers the requests runs at a fixed priority of 63.
+
+After the idea of WinMac's pull request #624 (WINMAC_SERVER_PRIORITY, by
+mattvicemusic, open since 23 December 2026), known here from its title and a
+short description only: the code is our own, its text was not taken. A
+client waits for the server's reply at whatever priority it has; the server
+at the default one (31, sinking while it works) queues behind every thread
+above it. 63 is what a time-critical thread gets, and what the message
+thread of msync sets for itself. Without the variable nothing changes but
+one getenv at the start.
+
+Checked: the function alone, compiled for arm64, takes its thread from 31
+(timeshare) to 63 (fixed), and leaves it at 31 without the variable. No gain
+measured here.
+
+Author:   ZverDVD; the idea is mattvicemusic's (WinMac, pull request #624)
+Licence:  LGPL-2.1-or-later, as Wine
+---
+diff --git a/server/thread.c b/server/thread.c
+index 0752ebb3c2c61aff585fe1a87c1b4ecc3f4d0e09..5399f86c1e917d5c6816d51330d99e5176b381be 100644
+--- a/server/thread.c
++++ b/server/thread.c
+@@ -221,6 +221,28 @@ static void apply_thread_priority( struct thread *thread )
+ #elif defined(__APPLE__)
+ static unsigned int mach_ticks_per_second;
+ 
++/* WINE_SERVER_PRIORITY=1: the thread that answers the requests runs at a fixed priority of 63, the
++ * highest below the realtime band and the one a time-critical thread gets in apply_thread_priority().
++ * A client waits for its reply at whatever priority it has; at the default one the server queues for
++ * a core behind every client thread of a higher priority. */
++static void raise_server_priority(void)
++{
++    const char *env = getenv( "WINE_SERVER_PRIORITY" );
++    struct thread_extended_policy extended = { 0 };        /* no timeshare: it does not sink while it works */
++    struct thread_precedence_policy precedence = { 32 };   /* over the base of 31 */
++    mach_port_t self;
++    kern_return_t kr;
++
++    if (!env || !atoi( env )) return;
++    self = mach_thread_self();
++    kr = thread_policy_set( self, THREAD_EXTENDED_POLICY, (thread_policy_t)&extended, THREAD_EXTENDED_POLICY_COUNT );
++    if (kr == KERN_SUCCESS)
++        kr = thread_policy_set( self, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&precedence, THREAD_PRECEDENCE_POLICY_COUNT );
++    mach_port_deallocate( mach_task_self(), self );
++    if (kr == KERN_SUCCESS) fprintf( stderr, "wineserver: requests are answered at a fixed priority of 63.\n" );
++    else fprintf( stderr, "wineserver: WINE_SERVER_PRIORITY had no effect, error %#x.\n", kr );
++}
++
+ void init_threading(void)
+ {
+     struct mach_timebase_info tb_info;
+@@ -233,6 +255,7 @@ void init_threading(void)
+         const unsigned int best_guess = 24000000U;
+         mach_ticks_per_second = best_guess;
+     }
++    raise_server_priority();
+ }
+ 
+ static int get_mach_importance( int effective_priority )

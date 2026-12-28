@@ -44,6 +44,7 @@ thread_local! {
 }
 
 extern "C" fn enter(site: usize, back: usize, first: usize) -> usize {
+    crate::crossings::count(crate::crossings::Kind::After);
     UNDER_WAY.with_borrow_mut(|calls| calls.push((site, back, first)));
     SITES.lock().unwrap_or_else(|e| e.into_inner())[site].callee
 }
@@ -55,10 +56,49 @@ extern "C" fn leave() -> usize {
     back
 }
 
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
     fn victory_after_thunk();
 }
 
+/// The thunk's address. In the native ARM64 build (ARM64EC) it is the same assembly as bytes in executable memory
+/// (`crate::x86_blob`), placed at the first call; `None` if that could not be done, and said.
+fn thunk() -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    if !as_bytes() {
+        return Some(victory_after_thunk as *const () as usize);
+    }
+    static PLACED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    *PLACED.get_or_init(|| {
+        let words = [("enter", enter as *const () as u64), ("leave", leave as *const () as u64)];
+        crate::x86_blob::place(&crate::x86_blob::after::AFTER, &words)
+            .inspect_err(|why| tracing::error!("the thunk for what runs after a call of the title's: {why}"))
+            .ok()
+            .and_then(|placed| placed.at("victory_after_thunk"))
+    })
+}
+
+/// Whether the thunk is there. In the native ARM64 build its bytes have to be placed, and the log says why they could
+/// not be: for an installation to ask before it changes anything.
+pub fn ready() -> bool {
+    thunk().is_some()
+}
+
+// Tests of the x86-64 build: the thread takes the thunk as the native ARM64 build has it.
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    pub(crate) static AS_BYTES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(target_arch = "x86_64")]
+fn as_bytes() -> bool {
+    #[cfg(test)]
+    return AS_BYTES.get();
+    #[cfg(not(test))]
+    false
+}
+
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     "
     .globl victory_after_thunk
@@ -141,6 +181,7 @@ fn make_stub_executable(stub: usize, size: usize) -> bool {
 /// it, no exception through it); no title code runs yet.
 pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), cookie: usize) -> Result<(), DetourError> {
     const STUB: usize = 24;
+    let thunk = thunk().ok_or(DetourError::NoRoom(target))?;
     let callee = (target + 5).wrapping_add_signed(i32::from_le_bytes([old[1], old[2], old[3], old[4]]) as isize);
     let site = {
         let mut sites = SITES.lock().unwrap_or_else(|e| e.into_inner());
@@ -152,7 +193,7 @@ pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), 
     code[..2].copy_from_slice(&[0x49, 0xBB]);
     code[2..10].copy_from_slice(&(site as u64).to_le_bytes());
     code[10..12].copy_from_slice(&[0x48, 0xB8]);
-    code[12..20].copy_from_slice(&(victory_after_thunk as *const () as u64).to_le_bytes());
+    code[12..20].copy_from_slice(&(thunk as u64).to_le_bytes());
     code[20..22].copy_from_slice(&[0xFF, 0xE0]);
     // SAFETY: a fresh allocation of ours, written and then made executable;
     // the call is replaced as `call_site` requires, by contract.
@@ -185,6 +226,70 @@ mod tests {
     }
 
     fn after(_first: usize, _cookie: usize) {}
+
+    /// The bytes the native ARM64 build has for the thunk are the thunk the assembler made here.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_bytes_are_the_assemblers_thunk() {
+        let names = [("enter", enter as *const () as u64), ("leave", leave as *const () as u64)];
+        let blob = &crate::x86_blob::after::AFTER;
+        // SAFETY: the thunk's start.
+        assert_eq!(unsafe { crate::x86_blob::same_as_compiled(blob, victory_after_thunk as *const u8, &names) }, Ok(36));
+        // A word taken for another's is seen.
+        let swapped = [("enter", names[1].1), ("leave", names[0].1)];
+        // SAFETY: as above.
+        assert!(unsafe { crate::x86_blob::same_as_compiled(blob, victory_after_thunk as *const u8, &swapped) }.is_err());
+    }
+
+    thread_local! {
+        static RAN: std::cell::Cell<Option<(usize, usize)>> = const { std::cell::Cell::new(None) };
+    }
+
+    fn noted(first: usize, cookie: usize) {
+        RAN.set(Some((first, cookie)));
+    }
+
+    extern "C" fn callee(a: usize, b: usize) -> usize {
+        assert!(RAN.get().is_none(), "ran before the function returned");
+        a.wrapping_mul(3).wrapping_add(b)
+    }
+
+    /// A call made to run something after it: the function gets its arguments, its answer comes back, and what was
+    /// asked for has run by then, with the call's first argument and the site's cookie.
+    fn runs_after(cookie: usize) {
+        // `sub rsp, 28h; call +7; add rsp, 28h; ret; int3 int3; mov rax, callee; jmp rax`
+        let mut code = vec![0x48, 0x83, 0xEC, 0x28, 0xE8, 0x07, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3, 0xCC, 0xCC, 0x48, 0xB8];
+        code.extend((callee as *const () as u64).to_le_bytes());
+        code.extend([0xFF, 0xE0]);
+        // SAFETY: a page of ours with that code, made executable; the call in it is replaced as `call_after` asks,
+        // and it is then called as the function it is.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize;
+            assert_ne!(page, 0);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
+            let mut was = 0u32;
+            assert_ne!(VirtualProtect(page as *const _, 0x1000, PAGE_EXECUTE_READ, &mut was), 0);
+            call_after(page + 4, &[0xE8, 0x07, 0, 0, 0], noted, cookie).expect("placed");
+            RAN.set(None);
+            let call = std::mem::transmute::<usize, extern "C" fn(usize, usize) -> usize>(page);
+            assert_eq!(call(5, 7), 22);
+            assert_eq!(RAN.take(), Some((5, cookie)));
+            assert_eq!(call(usize::MAX, 1), usize::MAX.wrapping_mul(3).wrapping_add(1));
+            assert_eq!(RAN.take(), Some((usize::MAX, cookie)));
+        }
+    }
+
+    /// With the thunk as it is in this build; in the x86-64 build also with the bytes the native ARM64 build has.
+    #[test]
+    fn what_is_asked_for_runs_after_the_call() {
+        runs_after(0x51);
+        #[cfg(target_arch = "x86_64")]
+        {
+            AS_BYTES.set(true);
+            runs_after(0x52);
+            AS_BYTES.set(false);
+        }
+    }
 
     #[test]
     fn call_after_patches_call_site_to_stub() {

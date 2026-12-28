@@ -2118,23 +2118,24 @@ mod tests {
     }
 
     /// `s_cselect` on the SCC a lane loop ended with (the blend-shape skinning
-    /// programs): the loop is left when no lane remains, so the select takes
-    /// its second operand; it was a uniform atom whose value no lane has.
+    /// programs do it; the registers here are ours): the loop is left when no
+    /// lane remains, so the select takes its second operand; it was a uniform
+    /// atom whose value no lane has.
     #[test]
     fn a_select_on_the_condition_a_lane_loop_ended_with_takes_its_second_operand() {
-        let cnd = 256 | (256 << 9) | (3 << 18);
+        let cnd = 256 | (256 << 9) | (5 << 18);
         let p = build(
             &[
-                0xBE83_037E, // 0: s_mov_b32 s3, exec_lo
-                0xBE9C_037E, // s_mov_b32 s28, exec_lo
-                0x7E3A_0507, // 8: v_readfirstlane_b32 s29, v7
-                0x7DA4_0E1D, // v_cmpx_eq_u32 exec_lo, s29, v7
-                0xBE9C_471C, // s_andn2_wrexec_b32 s28, s28
+                0xBE85_037E, // 0: s_mov_b32 s5, exec_lo
+                0xBE94_037E, // s_mov_b32 s20, exec_lo
+                0x7E2A_0509, // 8: v_readfirstlane_b32 s21, v9
+                0x7DA4_1215, // v_cmpx_eq_u32 exec_lo, s21, v9
+                0xBE94_4714, // s_andn2_wrexec_b32 s20, s20
                 0xBF89_FFFC, // s_cbranch_execnz -> 8
-                0xBEFE_0303, // s_mov_b32 exec_lo, s3
-                0x8503_807E, // s_cselect_b32 s3, exec_lo, 0
+                0xBEFE_0305, // s_mov_b32 exec_lo, s5
+                0x8505_807E, // s_cselect_b32 s5, exec_lo, 0
                 0xD501_0001,
-                cnd, // v_cndmask_b32 v1, v0, v0, s3
+                cnd, // v_cndmask_b32 v1, v0, v0, s5
                 S_ENDPGM,
             ],
             false,
@@ -2146,7 +2147,7 @@ mod tests {
             .flat_map(|b| &b.insts)
             .find(|i| i.name() == "s_cselect_b32")
             .expect("the select");
-        let mask = select.write(Reg::S(3)).unwrap();
+        let mask = select.write(Reg::S(5)).unwrap();
         assert_eq!(s.masks.get(&mask), Some(&Bool::FALSE));
     }
 
@@ -2154,35 +2155,35 @@ mod tests {
     /// round left), nor on the flag of an operation that writes no EXEC.
     #[test]
     fn a_select_on_a_mask_operations_flag_elsewhere_keeps_the_flag() {
-        let cnd = 256 | (256 << 9) | (3 << 18);
+        let cnd = 256 | (256 << 9) | (5 << 18);
         let inside = build(
             &[
-                0xBE83_037E, // 0: s_mov_b32 s3, exec_lo
-                0xBE9C_037E, // s_mov_b32 s28, exec_lo
-                0x7E3A_0507, // 8: v_readfirstlane_b32 s29, v7
-                0x7DA4_0E1D, // v_cmpx_eq_u32 exec_lo, s29, v7
-                0xBE9C_471C, // s_andn2_wrexec_b32 s28, s28
-                0x8503_807E, // s_cselect_b32 s3, exec_lo, 0
+                0xBE85_037E, // 0: s_mov_b32 s5, exec_lo
+                0xBE94_037E, // s_mov_b32 s20, exec_lo
+                0x7E2A_0509, // 8: v_readfirstlane_b32 s21, v9
+                0x7DA4_1215, // v_cmpx_eq_u32 exec_lo, s21, v9
+                0xBE94_4714, // s_andn2_wrexec_b32 s20, s20
+                0x8505_807E, // s_cselect_b32 s5, exec_lo, 0
                 0xBF89_FFFB, // s_cbranch_execnz -> 8
                 0xD501_0001,
-                cnd, // v_cndmask_b32 v1, v0, v0, s3
+                cnd, // v_cndmask_b32 v1, v0, v0, s5
                 S_ENDPGM,
             ],
             false,
         );
         let other = build(
             &[
-                0xBE83_037E, // 0: s_mov_b32 s3, exec_lo
-                0xBE9C_037E, // s_mov_b32 s28, exec_lo
-                0x7E3A_0507, // 8: v_readfirstlane_b32 s29, v7
-                0x7DA4_0E1D, // v_cmpx_eq_u32 exec_lo, s29, v7
-                0x8A1C_7E1C, // s_andn2_b32 s28, s28, exec_lo
-                0xBEFE_031C, // s_mov_b32 exec_lo, s28
+                0xBE85_037E, // 0: s_mov_b32 s5, exec_lo
+                0xBE94_037E, // s_mov_b32 s20, exec_lo
+                0x7E2A_0509, // 8: v_readfirstlane_b32 s21, v9
+                0x7DA4_1215, // v_cmpx_eq_u32 exec_lo, s21, v9
+                0x8A14_7E14, // s_andn2_b32 s20, s20, exec_lo
+                0xBEFE_0314, // s_mov_b32 exec_lo, s20
                 0xBF89_FFFB, // s_cbranch_execnz -> 8
-                0xBEFE_0303, // s_mov_b32 exec_lo, s3
-                0x8503_807E, // s_cselect_b32 s3, exec_lo, 0
+                0xBEFE_0305, // s_mov_b32 exec_lo, s5
+                0x8505_807E, // s_cselect_b32 s5, exec_lo, 0
                 0xD501_0001,
-                cnd, // v_cndmask_b32 v1, v0, v0, s3
+                cnd, // v_cndmask_b32 v1, v0, v0, s5
                 S_ENDPGM,
             ],
             false,
@@ -2193,7 +2194,7 @@ mod tests {
             let select = insts().find(|i| i.name() == "s_cselect_b32").expect("select");
             let scc = insts().find(|i| i.name() == writer).expect("the flag's writer");
             assert_eq!(select.read(Reg::Scc), scc.write(Reg::Scc), "{writer}");
-            let mask = s.masks[&select.write(Reg::S(3)).unwrap()];
+            let mask = s.masks[&select.write(Reg::S(5)).unwrap()];
             let flag = Atom::Uniform(select.read(Reg::Scc).unwrap());
             assert!(s.bools.support(mask).contains(&flag), "{writer}");
         }

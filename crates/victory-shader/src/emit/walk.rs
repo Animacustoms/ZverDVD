@@ -368,6 +368,8 @@ fn group_skipped<T>(
                 cond: lockstep::GroupCond::AnyTrueUnmasked(tested),
                 stay,
                 exit,
+                // (`idle` above.)
+                skip: true,
             },
         );
     }

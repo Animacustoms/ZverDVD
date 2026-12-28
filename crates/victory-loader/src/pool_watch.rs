@@ -67,8 +67,10 @@
 //! "InteriorInst"), a run with the pacing stopped at the same place, and the
 //! pacing is gone again.
 //!
-//! Only offsets and short byte patterns of the build are stored here
+//! Only offsets, a hash and short byte patterns of the build are stored here
 //! (docs/asset-policy.md).
+
+use crate::title_code::Code;
 
 /// The switch for the log line.
 pub const WATCH_SWITCH: &str = "VICTORY_MAPDATA_WATCH";
@@ -77,13 +79,8 @@ pub const WATCH_SWITCH: &str = "VICTORY_MAPDATA_WATCH";
 /// here to tell the build.
 const STEP: u32 = 0x016c_d4d0;
 const STEP_BYTES: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54];
-/// Its one per-frame caller: `sub rsp, 0x28; xor ecx, ecx; mov dl, 1;
-/// call <step>; mov al, 1; add rsp, 0x28; ret`.
-const THUNK: u32 = 0x022a_23a0;
-const THUNK_BYTES: [u8; 20] = [
-    0x48, 0x83, 0xec, 0x28, 0x31, 0xc9, 0xb2, 0x01, 0xe8, 0x23, 0xb1, 0x42, 0xff, 0xb0, 0x01, 0x48, 0x83, 0xc4,
-    0x28, 0xc3,
-];
+/// Its one per-frame caller, whole.
+const THUNK: Code = Code { at: 0x022a_23a0, len: 20, hash: "81dce3e9e74e5b99" };
 /// Head of the list of interiors with a change of state waiting: nodes of
 /// `{ interior, next }`, new ones put at the head.
 const WAITING: u32 = 0x076d_5098;
@@ -527,8 +524,19 @@ fn known(base: u64) -> bool {
     // SAFETY: the image is mapped and these RVAs are inside its code.
     unsafe {
         std::slice::from_raw_parts(at(STEP), STEP_BYTES.len()) == STEP_BYTES
-            && std::slice::from_raw_parts(at(THUNK), THUNK_BYTES.len()) == THUNK_BYTES
+            && THUNK.is_in(base as usize)
     }
+}
+
+/// The step's caller in an image's code (`VICTORY_TEST_TITLE_IMAGE`): that one and no other, and its call goes to the step
+/// these offsets name. For the test of all guards ([`crate::title_guards`]).
+#[cfg(all(test, windows))]
+pub(crate) fn known_in<'a>(code: impl Fn(usize, usize) -> &'a [u8]) {
+    let thunk = code(THUNK.at, THUNK.len);
+    THUNK.is_only(thunk);
+    assert_eq!(thunk[8], 0xe8);
+    let delta = i32::from_le_bytes(thunk[9..13].try_into().unwrap());
+    assert_eq!((THUNK.at as i64 + 13 + i64::from(delta)) as u32, STEP);
 }
 
 /// Reads of the title's memory that do not fault on a wild pointer: an
@@ -894,14 +902,6 @@ mod tests {
         assert!(!watch_wanted(Some("0")));
         assert!(!watch_wanted(Some("")));
         assert!(!watch_wanted(None));
-    }
-
-    /// The thunk's call goes to the step these offsets name.
-    #[test]
-    fn the_thunk_calls_the_step() {
-        assert_eq!(THUNK_BYTES[8], 0xe8);
-        let delta = i32::from_le_bytes(THUNK_BYTES[9..13].try_into().unwrap());
-        assert_eq!((i64::from(THUNK) + 13 + i64::from(delta)) as u32, STEP);
     }
 
     #[test]

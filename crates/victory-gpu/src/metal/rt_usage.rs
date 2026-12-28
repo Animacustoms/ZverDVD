@@ -162,23 +162,24 @@ pub(crate) fn note_repointed(slots: u64, wait_ns: u64) {
 
 /// The lazy candidates as a line, since the start.
 pub(crate) fn lazy_line() -> String {
+    let of = |counts: &[AtomicU64; 2]| counts.each_ref().map(|n| n.load(Ordering::Relaxed));
+    let by = PROMOTED_BY.each_ref().map(|n| n.load(Ordering::Relaxed));
+    lazy_text(of(&LAZY_MADE), of(&PROMOTED), by, REFUSED.load(Ordering::Relaxed), of(&REPOINTED))
+}
+
+/// That line of these counts, in the order and the units of the statics above.
+fn lazy_text(made: [u64; 2], promoted: [u64; 2], by_need: [u64; NEEDS], refused: u64, repointed: [u64; 2]) -> String {
     let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
-    let mut out = format!(
-        "made without both {} ({:.0} MB), promoted {} ({:.0} MB:",
-        LAZY_MADE[0].load(Ordering::Relaxed),
-        mb(LAZY_MADE[1].load(Ordering::Relaxed)),
-        PROMOTED[0].load(Ordering::Relaxed),
-        mb(PROMOTED[1].load(Ordering::Relaxed)),
-    );
-    for (n, by) in PROMOTED_BY.iter().enumerate() {
-        out.push_str(&format!(" {} {},", NAMES[n], by.load(Ordering::Relaxed)));
+    let mut out =
+        format!("made without both {} ({:.0} MB), promoted {} ({:.0} MB:", made[0], mb(made[1]), promoted[0], mb(promoted[1]));
+    for (n, by) in by_need.iter().enumerate() {
+        out.push_str(&format!(" {} {by},", NAMES[n]));
     }
     out.pop();
     out.push_str(&format!(
-        "), refused {}; slots rewritten {} after {:.1} ms waiting for the copies",
-        REFUSED.load(Ordering::Relaxed),
-        REPOINTED[0].load(Ordering::Relaxed),
-        REPOINTED[1].load(Ordering::Relaxed) as f64 / 1e6,
+        "), refused {refused}; slots rewritten {} after {:.1} ms waiting for the copies",
+        repointed[0],
+        repointed[1] as f64 / 1e6,
     ));
     out
 }
@@ -317,11 +318,19 @@ mod tests {
 
     #[test]
     fn the_lazy_line_counts_promotions_by_need() {
+        let text = lazy_text([3, 4 << 20], [1, 1 << 20], [0, 1, 0, 0], 2, [5, 1_500_000]);
+        assert!(text.starts_with("made without both 3 (4 MB), "), "{text}");
+        assert!(text.contains("promoted 1 (1 MB: aliased UAV 0, UAV view or clear 1, a view of another layout 0, remade 0)"), "{text}");
+        assert!(text.ends_with("refused 2; slots rewritten 5 after 1.5 ms waiting for the copies"), "{text}");
+        // The counts are the process's, and other tests make and promote targets too: each goes up by at least what was
+        // noted here, the promotions by their need.
+        let now = || [LAZY_MADE[0].load(Ordering::Relaxed), LAZY_MADE[1].load(Ordering::Relaxed), PROMOTED[1].load(Ordering::Relaxed), PROMOTED_BY[Need::Uav as usize].load(Ordering::Relaxed)];
+        let before = now();
         note_lazy(4 << 20);
         note_promoted(Need::Uav, 1 << 20);
-        let text = lazy_line();
-        assert!(text.contains("promoted 1 (1 MB: aliased UAV 0, UAV view or clear 1, a view of another layout 0, remade 0)"), "{text}");
-        assert!(text.contains("refused 0"), "{text}");
+        let after = now();
+        let least = [1, 4 << 20, 1 << 20, 1];
+        assert!((0..4).all(|i| after[i] - before[i] >= least[i]), "{before:?} {after:?}");
     }
 
     #[test]

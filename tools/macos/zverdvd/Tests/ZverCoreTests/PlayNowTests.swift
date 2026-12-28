@@ -1,7 +1,7 @@
 import XCTest
 @testable import ZverCore
 
-/// "i just want to play now": what it gives the game, and what it leaves alone.
+/// "Recommended": what it gives the game, and what it leaves alone.
 final class PlayNowTests: XCTestCase {
     private let launcher = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     private var root: String { launcher.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path }
@@ -41,7 +41,7 @@ final class PlayNowTests: XCTestCase {
         XCTAssertEqual(PlayNow.load(root: base.path, bundled: copy)?["VICTORY_OUTPUT"], "2x2")
     }
 
-    /// Nothing the person set under Max or Pro reaches the game in this mode, but the folders; and none of it is changed.
+    /// Nothing the person set under another mode reaches the game in this one, but the folders; and none of it is changed.
     func testOnlyTheFoldersOfWhatIsSetArePassed() throws {
         var s = Settings()
         let plain = given(s)
@@ -60,8 +60,32 @@ final class PlayNowTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s)), s)
     }
 
+    /// Generated frames turned off in this mode take with them every line that is for them, and no other: the rest of the list as
+    /// it is in the repository reaches the game the same, here and on a small Mac.
+    func testGeneratedFramesCanBeTurnedOff() throws {
+        let values = try XCTUnwrap(PlayNow.load(root: root, bundled: nil))
+        for base in [PlayMode.max, .pro] {
+            let list = try XCTUnwrap(PlayNow.set(base: base, list: values))
+            let given = { (s: Settings) in Dictionary(uniqueKeysWithValues: PlayNow.environment(s, list: list, prefix: "/p", hdrScreen: true)) }
+            var s = Settings()
+            let on = given(s)
+            XCTAssertEqual(on["VICTORY_FRAMEGEN"], "mvfg")
+            // (What is chosen for the other modes is nothing to it, either way.)
+            s.frameGen = true
+            XCTAssertEqual(given(s), on)
+            s.playFrameGen = false
+            let off = given(s)
+            XCTAssertFalse(off.keys.contains { $0.contains("FRAMEGEN") })
+            XCTAssertEqual(off, on.filter { !$0.key.hasPrefix("VICTORY_FRAMEGEN") })
+            XCTAssertEqual(off["VICTORY_HDR"], "1")
+        }
+        // Settings from before there was the choice, with the other modes' turned off: on.
+        let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"settingsVersion": 5, "frameGen": false}"#.utf8))
+        XCTAssertTrue(old.playFrameGen)
+    }
+
     /// HDR is on unless turned off, and not asked of a screen without it, whatever the list says.
-    func testHDRIsTheOneSwitch() {
+    func testHDRIsASwitchOfItsOwn() {
         var s = Settings()
         XCTAssertEqual(given(s)["VICTORY_HDR"], "1")
         XCTAssertNil(given(s, hdrScreen: false)["VICTORY_HDR"])
@@ -71,7 +95,8 @@ final class PlayNowTests: XCTestCase {
         XCTAssertFalse(named.contains { $0.0 == "VICTORY_HDR" })
     }
 
-    /// Settings of 0.4 open in this mode, with everything they had in its place.
+    /// Settings of 0.4 open in this mode, with what they had in its place. Its Pro was one mode with a size to choose: with 720p it
+    /// is "Speed" now, with another "Balanced", at the mode's own sizes; what was set in Max stays, and so does anything set since.
     func testSettingsOfTheVersionBefore() throws {
         let old = #"{"settingsVersion": 4, "profile": "zverdvd_eco", "flags": {"VICTORY_X": "1"}, "output": "1280x720", "advancedOpen": true}"#
         let s = try JSONDecoder().decode(Settings.self, from: Data(old.utf8))
@@ -79,10 +104,26 @@ final class PlayNowTests: XCTestCase {
         XCTAssertFalse(s.frameGen || s.music || s.hdr)
         XCTAssertEqual(s.profile, ScriptProfile.ecoName)
         XCTAssertEqual(s.flags, ["VICTORY_X": "1"])
-        XCTAssertEqual(s.output, "1280x720")
+        XCTAssertTrue(s.speed)
+        XCTAssertEqual([s.output, s.uiSize], ["", ""])
+        let read = { (profile: String, size: String, version: Int) in
+            try JSONDecoder().decode(Settings.self, from: Data(#"{"settingsVersion": \#(version), "profile": "\#(profile)", "output": "\#(size)", "uiSize": "\#(size)", "renderSize": "1024x576"}"#.utf8))
+        }
+        for size in ["1920x1080", "2560x1440", ""] {
+            let balanced = try read("zverdvd_eco", size, 4)
+            XCTAssertFalse(balanced.speed, size)
+            XCTAssertEqual([balanced.profile, balanced.output, balanced.uiSize, balanced.renderSize], ["zverdvd_eco", "", "", ""], size)
+        }
+        for size in ["1280x720", "2560x1440"] {
+            let max = try read("zverdvd", size, 4), now = try read("zverdvd_eco", size, 5)
+            XCTAssertFalse(max.speed || now.speed)
+            XCTAssertEqual([max.output, max.uiSize, now.output, now.uiSize], [size, size, size, size])
+            // (The size drawn had no effect before.)
+            XCTAssertEqual([max.renderSize, now.renderSize], ["", "1024x576"])
+        }
     }
 
-    /// The switch for generated frames in Max and Pro sets the list's lines; one set by hand wins.
+    /// The switch for generated frames in the other modes sets the list's lines; one set by hand wins.
     func testFrameGenerationInMaxAndPro() {
         var s = Settings()
         let build = { (s: Settings) in
@@ -129,9 +170,74 @@ final class PlayNowTests: XCTestCase {
         XCTAssertEqual(PlayNow.render(output: "1920x1080", scale: nil), "1280x720")
         XCTAssertEqual(PlayNow.render(output: "1920x1080", scale: "0.533334"), "1024x576")
         XCTAssertNil(PlayNow.render(output: "?", scale: nil))
-        XCTAssertEqual(PlayNow.serial(.play, output: "1664x936", frameGeneration: true, hdr: true), "ZV05-PLAY-0936-FGEN-HDR1")
-        XCTAssertEqual(PlayNow.serial(.max, output: "1920x1080", frameGeneration: false, hdr: false), "ZV05-MAXX-1080-NOFG-HDR0")
-        XCTAssertEqual(PlayNow.serial(.pro, output: "?", frameGeneration: false, hdr: false), "ZV05-PROO-AUTO-NOFG-HDR0")
+        // The game takes half of the output or more, of its shape; at another size it draws at its own 2/3.
+        for (drawn, shown, taken) in [("1152x648", "1664x936", true), ("1024x576", "1664x936", true), ("896x504", "1664x936", true), ("832x468", "1664x936", true),
+                                      ("768x432", "1664x936", false), ("896x504", "1920x1080", false), ("1280x700", "1664x936", false), ("1920x1080", "1664x936", false), ("1280x720", "?", false)] {
+            XCTAssertEqual(PlayNow.takes(drawn, of: shown), taken, "\(drawn) of \(shown)")
+        }
+        XCTAssertEqual(PlayNow.render(output: "1664x936", scale: "768x432"), "1109x624")
+        // What there is to choose from.
+        XCTAssertEqual(PlayNow.drawn(for: "1664x936"), ["896x504", "1024x576", "1152x648", "1280x720", "1408x792", "1536x864", "1664x936"])
+        XCTAssertEqual(PlayNow.drawn(for: "1280x720"), ["640x360", "768x432", "896x504", "1024x576", "1152x648", "1280x720"])
+        XCTAssertEqual(PlayNow.drawn(for: "1920x1080").first, "1024x576")
+        XCTAssertEqual(PlayNow.drawn(for: "1920x1080").last, "1920x1080")
+        XCTAssertEqual(PlayNow.drawn(for: "?"), [])
+    }
+
+    /// The size chosen for Render goes to the game under the name it takes beside MetalFX: over the mode's own, under one set
+    /// by hand, and not at all where the game would refuse it.
+    func testTheSizeDrawnReachesTheGame() {
+        var s = Settings()
+        s.renderSize = "1152x648"
+        let env = { (s: Settings, fits: Bool) in
+            Dictionary(uniqueKeysWithValues: EnvBuilder.build(s, prefix: "/p", numeric: [], renderSizeOK: fits, mode: ["VICTORY_FFX_SCALE": "896x504"]))
+        }
+        XCTAssertEqual(env(s, true)["VICTORY_FFX_SCALE"], "1152x648")
+        XCTAssertEqual(env(s, false)["VICTORY_FFX_SCALE"], "896x504")
+        XCTAssertNil(env(s, true)["VICTORY_RENDER_SIZE"])
+        s.flags = ["VICTORY_FFX_SCALE": "0.6"]
+        XCTAssertEqual(env(s, true)["VICTORY_FFX_SCALE"], "0.6")
+        XCTAssertEqual(PlayNow.serial(.play, output: "1664x936", frameGeneration: true, hdr: true), "ZV06-RECO-0936-FGEN-HDR1")
+        XCTAssertEqual(PlayNow.serial(.max, output: "1920x1080", frameGeneration: false, hdr: false), "ZV06-QUAL-1080-NOFG-HDR0")
+        XCTAssertEqual(PlayNow.serial(.pro, output: "?", frameGeneration: false, hdr: false), "ZV06-BALA-AUTO-NOFG-HDR0")
+        XCTAssertEqual(PlayNow.serial(.speed, output: "1664x936", frameGeneration: false, hdr: true), "ZV06-FAST-0936-NOFG-HDR1")
+    }
+
+    /// The window's version is the app's.
+    func testTheVersionIsTheApps() throws {
+        let script = try String(contentsOfFile: root + "/tools/macos/zverdvd/build.sh", encoding: .utf8)
+        XCTAssertTrue(script.contains("<key>CFBundleShortVersionString</key><string>\(Release.version)</string>"))
+        XCTAssertEqual(Release.short, "0.6")
+    }
+
+    /// The switch "Controls": the pad passes nothing, the mouse and keyboard one variable, in every mode the same; a value set
+    /// by hand wins in the other modes, and the first knows nothing of it.
+    func testControls() throws {
+        var s = Settings()
+        let max = { (s: Settings) in Dictionary(uniqueKeysWithValues: EnvBuilder.build(s, prefix: "/p", numeric: [], renderSizeOK: false)) }
+        XCTAssertEqual(s.controls, .pad)
+        XCTAssertNil(given(s)["VICTORY_MOUSE"])
+        XCTAssertNil(max(s)["VICTORY_MOUSE"])
+        XCTAssertEqual(Controls.allCases, [.pad, .keyboard])
+        s.controls = .keyboard
+        XCTAssertEqual(given(s)["VICTORY_MOUSE"], "full")
+        XCTAssertEqual(max(s)["VICTORY_MOUSE"], "full")
+        XCTAssertEqual(Controls(value: "full"), .keyboard)
+        s.flags = ["VICTORY_MOUSE": "0"]
+        XCTAssertEqual(max(s)["VICTORY_MOUSE"], "0")
+        XCTAssertEqual(given(s)["VICTORY_MOUSE"], "full")
+        XCTAssertEqual(Controls(value: "0"), .pad)
+        XCTAssertNil(Controls(value: "1"))
+        // The mouse alone, a choice of before: saved, it opens as the mouse and keyboard; by hand it is passed as it is.
+        XCTAssertNil(Controls(value: "direct"))
+        s.flags = ["VICTORY_MOUSE": "direct"]
+        XCTAssertEqual(max(s)["VICTORY_MOUSE"], "direct")
+        for (word, now) in [("mouse", Controls.keyboard), ("keyboard", .keyboard), ("pad", .pad)] {
+            XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: Data(#"{"settingsVersion": 4, "controls": "\#(word)"}"#.utf8)).controls, now, word)
+        }
+        XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s)), s)
+        XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: Data(#"{"settingsVersion": 4, "controls": "wheel", "music": true}"#.utf8)).controls, .pad)
+        for path in Controls.sources { XCTAssertTrue(FileManager.default.fileExists(atPath: root + "/" + path), path) }
     }
 
     /// `--settings <file>` names the settings of one start; without it, or with nothing after it, they are the usual ones.

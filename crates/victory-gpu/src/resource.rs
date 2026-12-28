@@ -2732,6 +2732,30 @@ impl Drop for Held {
     }
 }
 
+/// mac (`VICTORY_METAL_TARGET_EVICT`; from WinMac 3b1ecba): whether a texture
+/// of the title's of `width` x `height` stands at `address` now: a live
+/// resource of that size, or any texture placed there for a view without a
+/// resource (those are never released, so their address is taken for good).
+#[cfg(windows)]
+pub(crate) fn texture_stands_at(address: u64, width: u32, height: u32) -> bool {
+    let live = {
+        let map = TEXTURES_AT.read().unwrap_or_else(|e| e.into_inner());
+        map.get(&address).is_some_and(|list| {
+            list.iter().map(|&r| r as This).any(|r| {
+                // (In the list from its making to its drop, which takes it out under this lock.)
+                let d = &resource(r).desc;
+                d.width == u64::from(width) && d.height == height
+            })
+        })
+    };
+    live || placed_shard(address)
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .range((address, [0; 14])..=(address, [u32::MAX; 14]))
+        .next()
+        .is_some()
+}
+
 /// For a texture made for a placed view (`texture_at`): a title texture
 /// the GPU writes (render target, depth or unordered access) at the same
 /// memory, in the same layout and with the same bytes per row and rows
@@ -2823,6 +2847,12 @@ impl Drop for Resource {
                         emptied = true;
                     }
                 }
+            }
+            // mac (`VICTORY_METAL_TARGET_EVICT`; one load without it): after the list above, so that a look finds
+            // it gone.
+            #[cfg(windows)]
+            if crate::metal::on() {
+                crate::metal::texture::dead_targets::released(at, self.desc.width, self.desc.height);
             }
             if emptied && crate::metal::on() {
                 let has_placed = placed_shard(at)
@@ -3104,8 +3134,7 @@ pub(crate) fn placed_size(desc: &[u32; 14]) -> Option<u64> {
 #[cfg(windows)]
 fn written_twin(address: u64, desc: &ResourceDesc) -> Option<This> {
     const WRITTEN: u32 = 0x7; // render target, depth, unordered access
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| crate::switch::on("VICTORY_PLACED_TWIN")) || desc.layout != 0 {
+    if !placed_twin() || desc.layout != 0 {
         return None;
     }
     let key = memory_key(address, desc)?;
@@ -3135,6 +3164,24 @@ fn written_twin(address: u64, desc: &ResourceDesc) -> Option<This> {
         );
     }
     Some(twin)
+}
+
+/// Whether `VICTORY_PLACED_TWIN=1` ([`written_twin`]; read once).
+#[cfg(windows)]
+fn placed_twin() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_PLACED_TWIN"))
+}
+
+/// mac (`VICTORY_SLOT_TEXTURES`): whether [`texture_at`] gives one resource
+/// for good at an address with the description `desc` (as words): the one
+/// made there for it, which nothing takes away. Not so where
+/// [`written_twin`] is asked: that goes by the textures the title has there.
+#[cfg(windows)]
+pub(crate) fn placed_alone(desc: &[u32; 14]) -> bool {
+    // SAFETY: 56 bytes in the description's layout.
+    let d = unsafe { desc.as_ptr().cast::<ResourceDesc>().read_unaligned() };
+    d.dimension != BUFFER && (d.layout != 0 || !placed_twin())
 }
 
 /// mac: whether [`texture_at`] finds a resource for `address` and `desc`
@@ -3476,6 +3523,12 @@ pub(crate) fn test_texture_written_mips(width: u64, height: u32, format: u32, mi
 #[cfg(all(test, windows))]
 pub(crate) fn test_texture_depth(width: u64, height: u32) -> This {
     test_texture_flags(width, height, 40, 1, 2)
+}
+
+/// Tests: a depth target with a stencil (D32_FLOAT_S8X24_UINT).
+#[cfg(all(test, windows))]
+pub(crate) fn test_texture_depth_stencil(width: u64, height: u32) -> This {
+    test_texture_flags(width, height, 20, 1, 2)
 }
 
 /// [`test_target`] with `slices` slices, each of `mips` levels.

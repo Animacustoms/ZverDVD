@@ -13,6 +13,9 @@
 //! kept in `bcpack-tables.bin` beside this file ([`Tables::builtin`]).
 
 pub mod fast;
+// mac: HybridMac's decoder, for `VICTORY_BCPACK_FAST=check` and `wide` (its head says where it is from).
+#[allow(dead_code, clippy::all)]
+pub mod hybrid;
 
 use std::fmt;
 

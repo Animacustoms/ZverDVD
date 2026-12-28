@@ -26,9 +26,10 @@
 //! object), before anything is written; otherwise nothing is written and
 //! the start-up line says which.
 //!
-//! One start-up line says what was done. Only offsets and short byte
-//! patterns of the build are stored here (docs/asset-policy.md).
+//! One start-up line says what was done. Only offsets, a hash and short
+//! byte patterns of the build are stored here (docs/asset-policy.md).
 
+use crate::title_code::Code;
 #[cfg(windows)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -40,12 +41,11 @@ pub const SWITCH: &str = "VICTORY_RANGE_ALLOCATOR_FIX";
 const BUILD: &str = "b99f876b74d4a77f";
 
 /// The slot ensure, `(this, size, slot)`, by RVA, and its first whole
-/// instructions, the detour's displaced bytes: `push rsi; push rdi; push rbp;
-/// push rbx; sub rsp, 0x28; mov ebp, [r8+4]; mov rdi, r8`. No RIP-relative
-/// operand, no relative branch, and none of the function's branches lands in
-/// them (its targets are +0x35 and later).
+/// instructions, the detour's displaced bytes. No RIP-relative operand, no
+/// relative branch, and none of the function's branches lands in them (its
+/// targets are +0x35 and later).
 const SLOT_ENSURE: u32 = 0x00BC_0380;
-const SLOT_ENSURE_ENTRY: [u8; 15] = [0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x41, 0x8B, 0x68, 0x04, 0x4C, 0x89, 0xC7];
+const SLOT_ENSURE_ENTRY: Code = Code { at: SLOT_ENSURE as usize, len: 15, hash: "07b3fae6c1d11244" };
 
 /// The allocator's lock object, and its lock and unlock (each takes it in
 /// `rcx`), by RVA.
@@ -64,16 +64,41 @@ const FREE_NODE_JBE: [u8; 9] = [0x66, 0x39, 0x0D, 0x4E, 0x9D, 0x5B, 0x08, 0x76, 
 const HELPER_LOCKS: u32 = 0x00BC_04D8;
 const HELPER_LOCKS_BYTES: [u8; 12] = [0x48, 0x8D, 0x0D, 0x91, 0x89, 0xAF, 0x06, 0xE8, 0x5C, 0x46, 0x44, 0xFF];
 
+/// What is known of a place: its bytes, or how long they are and their hash.
+#[derive(Clone, Copy, Debug)]
+enum Known {
+    Bytes(&'static [u8]),
+    Hash(Code),
+}
+
+impl Known {
+    fn len(&self) -> usize {
+        match self {
+            Known::Bytes(bytes) => bytes.len(),
+            Known::Hash(code) => code.len,
+        }
+    }
+
+    fn is(&self, found: &[u8]) -> bool {
+        match self {
+            Known::Bytes(bytes) => found == *bytes,
+            Known::Hash(code) => code.is(found),
+        }
+    }
+}
+
+type Checks = [(u32, Known, &'static str); 5];
+
 /// Every byte the fixes rely on, by RVA, compared before anything is
 /// written: one differs and nothing is.
-const CHECKS: [(u32, &[u8], &str); 5] = [
-    (SLOT_ENSURE, &SLOT_ENSURE_ENTRY, "the slot ensure's entry"),
-    (FREE_NODE, &FREE_NODE_JE, "the free-node check"),
+const CHECKS: Checks = [
+    (SLOT_ENSURE, Known::Hash(SLOT_ENSURE_ENTRY), "the slot ensure's entry"),
+    (FREE_NODE, Known::Bytes(&FREE_NODE_JE), "the free-node check"),
     // push r15; push r14; push rsi; push rdi; push rbp; push rbx; sub rsp, 0x28.
-    (LOCK, &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28], "the lock's entry"),
+    (LOCK, Known::Bytes(&[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28]), "the lock's entry"),
     // mov rax, [rcx]; dec dword [rcx+0x10]; jne (the owner's re-entries).
-    (UNLOCK, &[0x48, 0x8B, 0x01, 0xFF, 0x49, 0x10, 0x75, 0x2A], "the unlock's entry"),
-    (HELPER_LOCKS, &HELPER_LOCKS_BYTES, "a helper's lock of the allocator's object"),
+    (UNLOCK, Known::Bytes(&[0x48, 0x8B, 0x01, 0xFF, 0x49, 0x10, 0x75, 0x2A]), "the unlock's entry"),
+    (HELPER_LOCKS, Known::Bytes(&HELPER_LOCKS_BYTES), "a helper's lock of the allocator's object"),
 ];
 
 /// Whether to put the fixes in, from everything but the image's bytes.
@@ -88,14 +113,15 @@ pub fn wanted(switch_value: Option<&str>, build: &str) -> Option<Result<(), Stri
     Some(if known { Ok(()) } else { Err("not the build it was written for (another executable)".into()) })
 }
 
-/// The first of [`CHECKS`] whose bytes are not the expected ones in an image
-/// of `size` bytes read by `at(rva, len)`, as the reason to write nothing.
-fn first_differing<'a>(size: u32, at: impl Fn(u32, usize) -> &'a [u8]) -> Result<(), String> {
-    for (rva, bytes, what) in CHECKS {
-        if u64::from(rva) + bytes.len() as u64 > u64::from(size) {
+/// The first of `checks` ([`CHECKS`]) whose bytes are not the expected ones in
+/// an image of `size` bytes read by `at(rva, len)`, as the reason to write
+/// nothing.
+fn first_differing<'a>(checks: &Checks, size: u32, at: impl Fn(u32, usize) -> &'a [u8]) -> Result<(), String> {
+    for (rva, known, what) in checks {
+        if u64::from(*rva) + known.len() as u64 > u64::from(size) {
             return Err("not the build it was written for (the image is too small)".into());
         }
-        if at(rva, bytes.len()) != bytes {
+        if !known.is(at(*rva, known.len())) {
             return Err(format!("the bytes at +{rva:#x} ({what}) are not the expected ones; nothing written"));
         }
     }
@@ -160,8 +186,10 @@ unsafe extern "system" fn slot_ensure_locked(this: usize, size: u32, slot: usize
 pub fn at_start(switch_value: Option<&str>, build: &str, base: u64, size: u32) -> Option<String> {
     let done = wanted(switch_value, build)?.and_then(|()| {
         // SAFETY: inside the mapped image (`first_differing` checks the size first).
-        first_differing(size, |rva, len| unsafe { std::slice::from_raw_parts((base + u64::from(rva)) as *const u8, len) })?;
+        first_differing(&CHECKS, size, |rva, len| unsafe { std::slice::from_raw_parts((base + u64::from(rva)) as *const u8, len) })?;
         let base = base as usize;
+        // SAFETY: as above; compared just now, so it is there.
+        let entry = unsafe { SLOT_ENSURE_ENTRY.bytes_in(base) }.ok_or("the slot ensure's entry changed since it was compared")?;
         OBJECT_AT.store(base + LOCK_OBJECT as usize, Ordering::Relaxed);
         LOCK_AT.store(base + LOCK as usize, Ordering::Relaxed);
         UNLOCK_AT.store(base + UNLOCK as usize, Ordering::Relaxed);
@@ -171,7 +199,7 @@ pub fn at_start(switch_value: Option<&str>, build: &str, base: u64, size: u32) -
         unsafe {
             crate::detour::detour(
                 base + SLOT_ENSURE as usize,
-                &SLOT_ENSURE_ENTRY,
+                &entry,
                 &[],
                 slot_ensure_locked as *const () as usize,
                 &ORIGINAL,
@@ -187,6 +215,14 @@ pub fn at_start(switch_value: Option<&str>, build: &str, base: u64, size: u32) -
         }
     });
     Some(line(&done))
+}
+
+/// The slot ensure's entry in an image's code (`VICTORY_TEST_TITLE_IMAGE`): that one and no other, and the image passes
+/// every check. For the test of all guards ([`crate::title_guards`]).
+#[cfg(all(test, windows))]
+pub(crate) fn known_in<'a>(code: impl Fn(usize, usize) -> &'a [u8]) {
+    SLOT_ENSURE_ENTRY.is_only(code(SLOT_ENSURE_ENTRY.at, SLOT_ENSURE_ENTRY.len));
+    assert_eq!(first_differing(&CHECKS, u32::MAX, |rva, len| code(rva as usize, len)), Ok(()));
 }
 
 #[cfg(test)]
@@ -208,9 +244,9 @@ mod tests {
         assert_eq!(i64::from(FREE_NODE) + 7 + cmp, 0x908_F030, "head A");
         assert_eq!((FREE_NODE_JE[7], FREE_NODE_JBE[7]), (0x74, 0x76), "je short, jbe short");
         assert_eq!(FREE_NODE_JE.iter().zip(FREE_NODE_JBE).filter(|(a, b)| *a != b).count(), 1);
-        assert!((5..=19).contains(&SLOT_ENSURE_ENTRY.len()));
-        assert_eq!(CHECKS[0].1, &SLOT_ENSURE_ENTRY[..]);
-        assert_eq!(CHECKS[1].1, &FREE_NODE_JE[..]);
+        assert!((5..=19).contains(&SLOT_ENSURE_ENTRY.len));
+        assert!(matches!(CHECKS[0].1, Known::Hash(Code { hash, .. }) if hash == SLOT_ENSURE_ENTRY.hash));
+        assert!(CHECKS[1].1.is(&FREE_NODE_JE) && CHECKS.iter().all(|(_, known, _)| known.len() >= 5));
     }
 
     #[test]
@@ -225,15 +261,23 @@ mod tests {
         assert!(KNOWN.starts_with(BUILD));
     }
 
-    /// Every byte is checked before anything is written: an image with all
+    /// Every byte is checked before anything is written (the slot ensure's
+    /// entry with bytes of our own in the title's place): an image with all
     /// of them passes, one byte off in any of them and the line names that
     /// one; one too small says so.
     #[test]
     fn one_byte_off_anywhere_writes_nothing() {
+        let ours: [u8; SLOT_ENSURE_ENTRY.len] = std::array::from_fn(|i| 0x91 ^ (i as u8 * 13));
+        let mut checks = CHECKS;
+        checks[0].1 = Known::Hash(Code::of(SLOT_ENSURE as usize, &ours));
+        let checks = &checks;
         let image = |off: Option<(usize, usize)>| {
             move |rva: u32, len: usize| -> &'static [u8] {
-                let (i, (_, bytes, _)) = CHECKS.iter().enumerate().find(|(_, c)| c.0 == rva).unwrap();
-                let mut v = bytes.to_vec();
+                let (i, (_, known, _)) = checks.iter().enumerate().find(|(_, c)| c.0 == rva).unwrap();
+                let mut v = match known {
+                    Known::Bytes(bytes) => bytes.to_vec(),
+                    Known::Hash(_) => ours.to_vec(),
+                };
                 assert_eq!(v.len(), len);
                 if let Some((_, byte)) = off.filter(|&(which, _)| which == i) {
                     v[byte] ^= 1;
@@ -242,15 +286,16 @@ mod tests {
             }
         };
         let size = 0x0800_0000;
-        assert_eq!(first_differing(size, image(None)), Ok(()));
-        for (i, (rva, bytes, what)) in CHECKS.iter().enumerate() {
-            for byte in [0, bytes.len() - 1] {
-                let why = first_differing(size, image(Some((i, byte)))).unwrap_err();
+        assert_eq!(first_differing(checks, size, image(None)), Ok(()));
+        assert!(first_differing(&CHECKS, size, image(None)).unwrap_err().contains("the slot ensure's entry"), "ours are not the title's");
+        for (i, (rva, known, what)) in checks.iter().enumerate() {
+            for byte in 0..known.len() {
+                let why = first_differing(checks, size, image(Some((i, byte)))).unwrap_err();
                 assert!(why.contains(&format!("+{rva:#x}")) && why.contains(what) && why.contains("nothing written"), "{why}");
             }
         }
         // The unlock's eight bytes end past an image that ends where they start.
-        assert!(first_differing(UNLOCK, image(None)).unwrap_err().contains("too small"));
+        assert!(first_differing(checks, UNLOCK, image(None)).unwrap_err().contains("too small"));
         assert!(line(&Ok(())).contains("+0xbc0380") && line(&Err("x".into())).ends_with("=1): x"));
     }
 

@@ -44,6 +44,10 @@ pub(crate) struct Raster {
     /// mac (`VICTORY_WIRE_OVERLAY`): opaque scene geometry the title draws with conservative
     /// rasterization ([`scene_wire`]): overhead wires and the like, drawn again after the upscale.
     pub(crate) scene_wire: bool,
+    /// mac (`VICTORY_METAL_SMALL_PASSES`): what its programs are in the list of short passes
+    /// (`crate::list::metal::small_passes::of`; 0: not in it), and the first target's blend word.
+    pub(crate) small: u8,
+    pub(crate) blend: u64,
 }
 
 /// A title pipeline on Metal.
@@ -52,6 +56,8 @@ pub(crate) struct MetalPipeline {
     pub(crate) mesh: bool,
     /// The compute or render pipeline.
     pub(crate) handle: Handle,
+    /// mac (`VICTORY_METAL_SHARED_PSO`, `VICTORY_METAL_SHARED_RENDER`): who owns `handle` with others; none: this pipeline's own.
+    pub(crate) shared: Option<Arc<super::shared_pso::SharedCompute>>,
     /// A compute program's or a mesh program's thread-group size.
     pub(crate) threads: [u64; 3],
     /// The depth-stencil state (0: none, for compute).
@@ -189,7 +195,9 @@ impl Drop for MetalPipeline {
     // Lists recorded or running may still use it (command buffers keep no
     // references): released frames on (`metal::memory::bury`).
     fn drop(&mut self) {
-        for h in [self.handle, self.depth, self.rect_vertex.unwrap_or(0)] {
+        // (A shared one is buried by its last owner.)
+        let own = if self.shared.is_some() { 0 } else { self.handle };
+        for h in [own, self.depth, self.rect_vertex.unwrap_or(0)] {
             if h != 0 {
                 crate::metal::memory::bury(h);
             }
@@ -371,6 +379,8 @@ fn graphics(g: &GraphicsState) -> Result<(RenderTargets, DepthArgs, bool, Raster
         bias: [depth_bias(g, d16s8_bias_on()), r.SlopeScaledDepthBias, r.DepthBiasClamp],
         clip: u64::from(!r.DepthClipEnable.as_bool()),
         scene_wire: scene_wire(g, &blend, stencil_on),
+        small: 0,
+        blend: t.blend[0],
     };
     Ok((t, depth, depth_on || stencil_on, raster))
 }
@@ -450,8 +460,12 @@ impl MetalPipeline {
             };
             let compute_samplers = vec![stage_samplers(Visibility::All)];
             let bounds = compute.map_or(Bounds::Checked, |cs| crate::mac_switches::bounds_of(&cs.hash));
-            let made = if bounds == Bounds::Unchecked { m.compute_pipeline_unchecked(&c) } else { m.compute_pipeline(&c) };
-            if let (Ok(p), Some(cs)) = (&made, compute) {
+            let unchecked = bounds == Bounds::Unchecked;
+            let may = compute.is_some_and(|cs| super::shared_pso::plain_program(&cs.hash));
+            let made = super::shared_pso::compute(&c, unchecked, may, || {
+                if unchecked { m.compute_pipeline_unchecked(&c) } else { m.compute_pipeline(&c) }
+            });
+            if let (Ok((p, _)), Some(cs)) = (&made, compute) {
                 note_compute(&cs.hash, p.handle, &c, p.threads);
                 no_bounds(m, &cs.hash, p.handle, &c);
                 // mac (`VICTORY_METAL_SKIP_DISPATCH`): the bridge runs none of its dispatches.
@@ -466,13 +480,15 @@ impl MetalPipeline {
                 if crate::mac_switches::barrier_runs_of(&cs.hash) {
                     m.watch_barrier_runs(p.handle, u64::from_str_radix(&cs.hash, 16).unwrap_or(0));
                 }
+                super::shadow_pairs::made(m, cs, p.handle);
                 second_half(m, cs, p, &layout);
             }
             return match made {
-                Ok(p) => Some(count_made(0, MetalPipeline {
+                Ok((p, shared)) => Some(count_made(0, MetalPipeline {
                     compute: true,
                     mesh: false,
                     handle: p.handle,
+                    shared,
                     threads: p.threads,
                     depth: 0,
                     wire: None,
@@ -543,10 +559,16 @@ impl MetalPipeline {
         // are made beside the pipelines): such a pipeline is tried again, three
         // times at most. A few merged variants crash the compiler every time;
         // those are refused, and their runs are drawn one by one.
+        let pixel_stage = stages.iter().find(|(_, v)| *v == Visibility::Pixel).map(|(ps, _)| ps.as_ref()).filter(|_| !merged);
         let mut tries = 0u64;
-        let pipeline = loop {
+        // mac (`VICTORY_METAL_SHARED_RENDER`): the one made of the same before, if it is held.
+        let made = super::shared_pso::render(first, fragment, &targets, &inputs, without_bounds_by(pixel_stage), || loop {
             match m.render_pipeline(first, fragment, &targets, &inputs) {
-                Ok(p) => break p,
+                Ok(p) => {
+                    // mac (`VICTORY_METAL_NOBOUNDS_PS`): its second without the pixel program's bounds checks (not for a merged variant's).
+                    pixel_without_bounds(m, pixel_stage, p.handle, first, fragment, &targets, &inputs);
+                    break Ok(p);
+                }
                 Err(e) if tries < 3 && e.contains("XPC_ERROR") => {
                     tries += 1;
                     tracing::info!(error = %e, tries, ?shaders, "metal: render pipeline compile interrupted; trying again");
@@ -554,13 +576,13 @@ impl MetalPipeline {
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, ?shaders, "metal: render pipeline refused");
-                    return refuse(2, "render pipeline", shaders);
+                    break Err(());
                 }
             }
+        });
+        let Ok((pipeline, shared)) = made else {
+            return refuse(2, "render pipeline", shaders);
         };
-        // mac (`VICTORY_METAL_NOBOUNDS_PS`): its second without the pixel program's bounds checks (not for a merged variant's).
-        let pixel_stage = stages.iter().find(|(_, v)| *v == Visibility::Pixel).map(|(ps, _)| ps.as_ref()).filter(|_| !merged);
-        pixel_without_bounds(m, pixel_stage, pipeline.handle, first, fragment, &targets, &inputs);
         let rect_vertex = (geometry.is_some() && crate::mac_switches::rect_vertex())
             .then(|| {
                 let made = || -> Result<Option<Handle>, String> {
@@ -594,6 +616,10 @@ impl MetalPipeline {
         // programs write no memory, heap or root UAV (counters are not scene geometry), and that is no merged
         // variant, gets its overlay variant here. Counted either way while the switch is on.
         let mut raster = raster;
+        if let (Some(ps), Some(vs), None) = (find("pixel"), find("vertex"), mesh) {
+            raster.small = crate::list::metal::small_passes::of(&ps.hash, &vs.hash);
+            crate::list::metal::small_passes::prepare(raster.small);
+        }
         let mut wire = None;
         if raster.scene_wire && crate::metal::wire_overlay::on() {
             let writes = stages.iter().any(|(s, _)| s.translated().is_none_or(|t| t.host.memory_writes || t.host.heap_writes || !t.host.root_uavs.is_empty()));
@@ -625,6 +651,7 @@ impl MetalPipeline {
             compute: false,
             mesh: is_mesh,
             handle: pipeline.handle,
+            shared,
             threads: pipeline.threads,
             depth,
             raster,
@@ -655,6 +682,8 @@ pub(crate) struct PullPipeline {
     /// ring's address, is the bridge's to bind) with the title pipeline's
     /// pixel program (its container and arguments unchanged) and targets.
     pub(crate) render: Handle,
+    /// mac (`VICTORY_METAL_SHARED_RENDER`): who owns `render` with others; none: this variant's own.
+    shared: Option<Arc<super::shared_pso::SharedCompute>>,
     /// Where the compute program's root arguments hold the address of the
     /// draw's record and of the scratch ring (bytes in), which the bridge
     /// writes.
@@ -746,7 +775,8 @@ fn pull_words(layout: &Layout, user: &[victory_shader::emit::UserData]) -> Strin
 
 impl Drop for PullPipeline {
     fn drop(&mut self) {
-        if self.render != 0 {
+        // (A shared one is buried by its last owner.)
+        if self.render != 0 && self.shared.is_none() {
             crate::metal::memory::bury(self.render);
         }
     }
@@ -992,7 +1022,7 @@ impl PullPipeline {
                 return none(NONE_OTHER);
             }
         };
-        let compute = match m.compute_pipeline(&container) {
+        let (compute, shared) = match pulled.compute_pipeline(m, &container) {
             Ok(p) => p,
             Err(e) => {
                 PULL_MADE[1].fetch_add(1, Ordering::Relaxed);
@@ -1009,6 +1039,7 @@ impl PullPipeline {
             compute: true,
             mesh: false,
             handle: compute.handle,
+            shared,
             threads: compute.threads,
             depth: 0,
             wire: None,
@@ -1050,8 +1081,16 @@ impl PullPipeline {
                 return none(NONE_OTHER);
             }
         };
-        let render = match m.render_pipeline(Program::Vertex(&vertex), fragment.as_deref(), &targets, &[]) {
-            Ok(p) => p.handle,
+        // mac (`VICTORY_METAL_SHARED_RENDER`): the one made of the same before, if it is held.
+        let ps = pixel.map(Arc::as_ref);
+        let made = super::shared_pso::render(Program::Vertex(&vertex), fragment.as_deref(), &targets, &[], without_bounds_by(ps), || {
+            let p = m.render_pipeline(Program::Vertex(&vertex), fragment.as_deref(), &targets, &[])?;
+            // mac (`VICTORY_METAL_NOBOUNDS_PS`): its second without the pixel program's bounds checks.
+            pixel_without_bounds(m, ps, p.handle, Program::Vertex(&vertex), fragment.as_deref(), &targets, &[]);
+            Ok::<_, String>(p)
+        });
+        let (render, shared) = match made {
+            Ok((p, shared)) => (p.handle, shared),
             Err(e) => {
                 PULL_MADE[2].fetch_add(1, Ordering::Relaxed);
                 tracing::info!(error = %e, ?shaders, "metal: mesh pull: render pipeline refused; mesh draws as before");
@@ -1060,10 +1099,8 @@ impl PullPipeline {
         };
         PULL_MADE[0].fetch_add(1, Ordering::Relaxed);
         note_graphics(shaders, render, "mesh pull", false);
-        // mac (`VICTORY_METAL_NOBOUNDS_PS`): its second without the pixel program's bounds checks.
-        pixel_without_bounds(m, pixel.map(Arc::as_ref), render, Program::Vertex(&vertex), fragment.as_deref(), &targets, &[]);
         let names = pull_names(ms, &pulled, &compute);
-        let mut made = PullPipeline { compute, render, record_at, ring_at, stride: u64::from(pulled.stride), merged, user, lean: None, names };
+        let mut made = PullPipeline { compute, render, shared, record_at, ring_at, stride: u64::from(pulled.stride), merged, user, lean: None, names };
         // The lean variant beside the plain one, for the lists of half B.
         if let Some(lean) = lean.filter(|_| halves) {
             let beside = || -> Result<PullPipeline, String> {
@@ -1077,7 +1114,7 @@ impl PullPipeline {
                 note_graphics(shaders, render, "mesh pull (lean)", false);
                 pixel_without_bounds(m, pixel.map(Arc::as_ref), render, Program::Vertex(&vertex), fragment.as_deref(), &targets, &[]);
                 let names = pull_names(ms, &lean, &compute);
-                Ok(PullPipeline { compute, render, record_at, ring_at, stride: u64::from(lean.stride), merged: None, user, lean: None, names })
+                Ok(PullPipeline { compute, render, shared: None, record_at, ring_at, stride: u64::from(lean.stride), merged: None, user, lean: None, names })
             };
             match beside() {
                 Ok(lean) => made.lean = Some(Box::new(lean)),
@@ -1187,12 +1224,13 @@ fn pull_compute(name: &str, pulled: &super::Pulled, m: &crate::metal::Metal) -> 
     let host = &pulled.compute.translated().ok_or("not translated")?.host;
     let layout = layout(&[(host, Visibility::All)], true, true);
     let container = with_root_signature(&host.dxil, &layout.root.for_stage(Visibility::All).serialize()).map_err(|e| e.to_string())?;
-    let p = m.compute_pipeline(&container)?;
+    let (p, shared) = pulled.compute_pipeline(m, &container)?;
     note_compute(name, p.handle, &container, p.threads);
     Ok(MetalPipeline {
         compute: true,
         mesh: false,
         handle: p.handle,
+        shared,
         threads: p.threads,
         depth: 0,
         wire: None,
@@ -1271,6 +1309,12 @@ fn no_bounds(m: &crate::metal::Metal, hash: &str, plain: Handle, container: &[u8
 /// their pixel program's bounds checks, pixel programs left with them as
 /// they write more than their targets, and seconds the bridge did not make.
 static PS_NOBOUNDS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// The pixel program `VICTORY_METAL_NOBOUNDS_PS` names, by which [`pixel_without_bounds`] gives a pipeline a second: such a
+/// pipeline is shared with those of the same program alone (`super::shared_pso::render`). Empty for any other.
+fn without_bounds_by(ps: Option<&Shader>) -> &str {
+    ps.map(|ps| ps.hash.as_str()).filter(|hash| crate::mac_switches::nobounds_ps(hash)).unwrap_or_default()
+}
 
 /// `VICTORY_METAL_NOBOUNDS_PS`: render pipeline `plain`, just made of `first`
 /// and pixel program `ps` (`fragment` its container as the pipeline has it),
@@ -1455,10 +1499,7 @@ mod tests {
         for hash in std::env::var("FNV_OF").expect("the hashes").split(',') {
             let bytes = std::fs::read(std::path::Path::new(&dir).join(format!("{hash}.compute.cdxil"))).expect(hash);
             // (As `Shader::options` has a compute program's.)
-            let options = victory_shader::emit::Options {
-                store_guard_all: crate::mac_switches::nobounds_all_hash(hash),
-                ..crate::shader_cache::runtime_options()
-            };
+            let options = crate::shader_cache::first_options(true, hash, crate::shader_cache::runtime_options());
             let host = crate::shader_cache::host_shader_with(&bytes, options).0.expect(hash);
             let layout = layout(&[(&host, Visibility::All)], true, true);
             let container = with_root_signature(&host.dxil, &layout.root.for_stage(Visibility::All).serialize()).expect(hash);
@@ -1794,5 +1835,35 @@ mod tests {
         assert_eq!((r.cull, r.winding, r.clip), (0, 1, 0));
         // D3D12's default blend: one, zero, add, every channel.
         assert_eq!(t.blend[0], blend_word(false, [1, 0, 0], [1, 0, 0], 15));
+    }
+
+    /// `VICTORY_METAL_SHARED_RENDER`: pipelines that differ in what a draw sets beside the pipeline are made of the same,
+    /// and those that differ in what Metal makes one of are not.
+    #[test]
+    fn culling_and_stencil_make_no_other_render_pipeline() {
+        let of = |f: &dyn Fn(&mut GraphicsState)| {
+            let mut g = GraphicsState::default();
+            g.targets.NumRenderTargets = 1;
+            g.targets.RTFormats[0] = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(28);
+            g.depth_format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(20);
+            g.topology = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            f(&mut g);
+            let (targets, _, _, raster) = graphics(&g).unwrap();
+            (super::super::shared_pso::render_key(Program::Vertex(b"vertex"), Some(b"pixel"), &targets, &[], ""), raster)
+        };
+        let (plain, back) = of(&|g| g.rasterizer.CullMode = D3D12_CULL_MODE_BACK);
+        let (key, none) = of(&|g| g.rasterizer.CullMode = D3D12_CULL_MODE_NONE);
+        assert!(key == plain && back != none, "culling is a draw's to set");
+        let beside: [(&str, &dyn Fn(&mut GraphicsState)); 4] = [
+            ("winding", &|g| g.rasterizer.FrontCounterClockwise = true.into()),
+            ("bias", &|g| g.rasterizer.DepthBias = 4),
+            ("stencil", &|g| (g.depth.StencilEnable, g.depth.StencilWriteMask) = (true.into(), 1)),
+            ("depth test", &|g| g.depth.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO),
+        ];
+        for (what, f) in beside {
+            assert_eq!(of(f).0, plain, "{what}");
+        }
+        assert_ne!(of(&|g| g.blend.RenderTarget[0].BlendEnable = true.into()).0, plain, "blending");
+        assert_ne!(of(&|g| g.depth_format = windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(40)).0, plain, "the depth target");
     }
 }

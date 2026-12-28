@@ -36,6 +36,7 @@ mod rush_hour;
 pub mod wait;
 mod world;
 
+use crate::title_code::Code;
 use anyhow::{Result, ensure};
 use native::{Cells, Native, Natives};
 use std::sync::{
@@ -372,7 +373,10 @@ fn title_block() -> Option<usize> {
     let table: usize;
     // SAFETY: the slot assigned when the executable was loaded, on a title thread.
     unsafe {
+        #[cfg(target_arch = "x86_64")]
         std::arch::asm!("mov {}, gs:[0x58]", out(reg) table, options(nostack, readonly, preserves_flags));
+        #[cfg(target_arch = "arm64ec")]
+        std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) table, options(nostack, readonly, preserves_flags));
         if table == 0 {
             return None;
         }
@@ -408,10 +412,8 @@ fn axes([pitch, roll, heading]: [f32; 3]) -> [[f32; 3]; 3] {
 }
 
 const SCRIPT_INTERPRET: usize = 0x3de_2550;
-const SCRIPT_INTERPRET_HEAD: [u8; 19] = [
-    0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xD8,
-    0x04, 0x00, 0x00,
-];
+/// Its first whole instructions, position independent.
+const SCRIPT_INTERPRET_HEAD: Code = Code { at: SCRIPT_INTERPRET, len: 19, hash: "955ba358cd74fe24" };
 const FRAME_NUMBER: usize = 0xa94_37ac;
 const PLAYER_PED: usize = 0xab5_6e38;
 const FOCUS_STATE: usize = 0xab5_6f20;
@@ -461,14 +463,17 @@ unsafe fn install(base: usize, info: &victory_pe::ImageInfo) -> Result<usize> {
             .map_err(|_| anyhow::anyhow!("no function at {rva:#x}"))?;
         Ok(&text[rva - start..functions[i].1 - start])
     };
+    let interpreter = body(SCRIPT_INTERPRET)?;
     ensure!(
-        body(SCRIPT_INTERPRET)?.starts_with(&SCRIPT_INTERPRET_HEAD),
+        SCRIPT_INTERPRET_HEAD.begins(interpreter),
         "unexpected interpreter"
     );
-    for (at, signature) in downtown::HELPERS {
+    let head = interpreter[..SCRIPT_INTERPRET_HEAD.len].to_vec();
+    for helper in downtown::HELPERS {
         ensure!(
-            body(at)?.starts_with(&signature),
-            "unexpected vehicle helper at {at:#x}"
+            helper.begins(body(helper.at)?),
+            "unexpected vehicle helper at {:#x}",
+            helper.at
         );
     }
     // Resolve only fixed, allow-listed ABI calls. Every expected ID must occur
@@ -507,9 +512,18 @@ unsafe fn install(base: usize, info: &victory_pe::ImageInfo) -> Result<usize> {
         "Rush Hour already installed"
     );
     // SAFETY: verified a position-independent prologue of whole instructions.
-    unsafe { crate::callhook::hook_entry(base + SCRIPT_INTERPRET, &SCRIPT_INTERPRET_HEAD, tick) }?;
+    unsafe { crate::callhook::hook_entry(base + SCRIPT_INTERPRET, &head, tick) }?;
     tracing::info!("Rush Hour verified {} script handlers", native::TABLE.len());
     Ok(native::TABLE.len())
+}
+
+/// The interpreter's and the two helpers' first instructions in an image's code (`VICTORY_TEST_TITLE_IMAGE`): those and no
+/// other. For the test of all guards ([`crate::title_guards`]).
+#[cfg(test)]
+pub(crate) fn known_in<'a>(code: impl Fn(usize, usize) -> &'a [u8]) {
+    for start in downtown::HELPERS.iter().chain([&SCRIPT_INTERPRET_HEAD]) {
+        start.is_only(code(start.at, start.len));
+    }
 }
 
 unsafe extern "C" fn tick(regs: *mut crate::callhook::Regs) {

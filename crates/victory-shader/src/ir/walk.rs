@@ -396,6 +396,32 @@ pub(crate) fn walked_with(
     Some((q, skips))
 }
 
+/// The [`Skip`] the branch at the end of block `at` is, still in its place
+/// in `p` (`emit::lockstep`; from WinMac, its `ir/walk.rs`); `restored` as
+/// [`walked_with`] takes it.
+pub(crate) fn kept_skip(p: &Program, at: usize, restored: Option<&Map<Value, Value>>) -> Option<Skip> {
+    let (_, inside, join, copies) = skip(p, at, restored)?;
+    let exec = p.blocks[at].insts.last()?.read(Reg::S(EXEC))?;
+    let order = reverse_postorder(&p.blocks);
+    let (live_in, _) = liveness(&p.blocks, &order);
+    let mut leaves = Vec::new();
+    if let Some(j) = join
+        && contains(&live_in[j], Reg::S(EXEC))
+    {
+        for &x in p.blocks[j].preds.iter().filter(|x| inside[**x]) {
+            leaves.push((x, exec_at_end(p, x)?));
+        }
+    }
+    Some(Skip {
+        at,
+        inside,
+        exec,
+        leaves,
+        join,
+        copies,
+    })
+}
+
 /// EXEC's low dword at the end of block `b`, where it is live: the block's
 /// last write of it, else its join there, else what the block before it
 /// left (without a join every way in brings the same value).

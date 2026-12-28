@@ -272,6 +272,8 @@ mod bvh_tests;
 mod container;
 #[cfg(test)]
 mod code_table_tests;
+#[cfg(test)]
+mod cube_array_tests;
 /// A translated pipeline's root signature as data, and its `RTS0` form.
 pub mod root;
 #[cfg(all(test, windows))]
@@ -295,6 +297,8 @@ mod quad_swap_tests;
 #[cfg(test)]
 mod halves_local_tests;
 #[cfg(test)]
+mod constants_tests;
+#[cfg(test)]
 mod halves_order_tests;
 #[cfg(test)]
 mod thread_counts_tests;
@@ -312,6 +316,14 @@ mod lds_rounds_tests;
 mod group_skip_tests;
 mod lockstep;
 mod lower;
+mod pairs;
+#[cfg(test)]
+mod pairs_tests;
+pub use pairs::lane_pairs_made;
+#[cfg(test)]
+mod both_forms_tests;
+#[cfg(test)]
+mod class_bits_tests;
 #[cfg(test)]
 mod clean_tests;
 #[cfg(test)]
@@ -325,10 +337,21 @@ mod mask_flag_tests;
 #[cfg(test)]
 mod mask_join_tests;
 mod deltas;
+#[cfg(test)]
+mod record_scan_tests;
 mod rect;
 pub use container::sign as sign_container;
 pub use deltas::{VERTEX_DELTA_TOP, VERTEX_DELTAS, needs_vertex_deltas, vertex_delta_gs};
 pub use rect::{rectangle_gs, right_angle};
+pub use bitcode::opt::takes_quad_slopes;
+
+/// How many slopes the last program translated with [`Options::quad_slopes`]
+/// in this process takes as derivatives (10 in the title's one such program).
+/// For the host's log.
+pub fn quad_slopes_made() -> usize {
+    shader::slopes_made()
+}
+pub use lower::reads_cube_array;
 #[cfg(any(test, feature = "test-programs"))]
 pub mod test_programs;
 #[cfg(all(test, windows))]
@@ -338,7 +361,7 @@ mod mesh_probe_tests;
 mod mesh_size;
 // macOS port: screen effects left out before translation (`VICTORY_POSTFX_*`).
 mod postfx;
-pub use postfx::Strips;
+pub use postfx::{Strips, strips_in};
 // macOS port: fixes in the water's and the fog's programs (`VICTORY_WATER_FIX`, `VICTORY_FOG_FIX`).
 mod water;
 pub use water::{code_fits, fog_fix_for, water_fix_for};
@@ -351,6 +374,8 @@ mod sampler;
 #[cfg(all(test, windows))]
 mod semantics_tests;
 mod shader;
+// macOS port: which switches changed a translation.
+pub mod switched;
 #[cfg(all(test, windows))]
 mod stride_tests;
 #[cfg(all(test, windows))]
@@ -784,6 +809,33 @@ pub struct UserData {
     pub dword: u32,
 }
 
+/// What the host may do with a program's own sums and products
+/// ([`Options::fast_floats`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FastFloats {
+    /// Nothing of this.
+    #[default]
+    Off,
+    /// `VICTORY_DXIL_FAST_MATH=1`: do them fused, by a near function, with a
+    /// zero of the other sign; in the program's own order. NaNs and
+    /// infinities stay.
+    Near,
+    /// `=full`: the WinMac port's flags (its `DXIL_FAST_MATH`, sahib453,
+    /// GPL-3.0). Apple's converter reads them as "in any order", "no NaNs" and
+    /// "no infinities" as well, and may leave out the program's own tests for
+    /// them and what it rounds by adding a large number and taking it away.
+    Every,
+}
+
+/// Whether a pixel program has a say in which pixels are there: it gives a
+/// depth, a stencil or a coverage (its alpha's too), or kills (`DB_SHADER_CONTROL`).
+fn settles_depth(native: &NativeProgram) -> bool {
+    // Z_EXPORT, STENCIL_TEST_VAL and _OP_VAL, KILL, COVERAGE_TO_MASK (of the
+    // first colour's alpha) and MASK_EXPORT.
+    const Z_STENCIL_KILL_MASK: u32 = 0b111 | 1 << 6 | 1 << 7 | 1 << 8;
+    matches!(native.io, crate::native::StageIo::Ps { db_shader_control, .. } if db_shader_control & Z_STENCIL_KILL_MASK != 0)
+}
+
 /// How a translation is made.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Options {
@@ -878,6 +930,19 @@ pub struct Options {
     /// Set per program by the caller (the depth pyramid's first level,
     /// `VICTORY_CONSERVATIVE_HIZ`); the shader cache keys on it.
     pub min_gather_samples: bool,
+    /// `VICTORY_CUBE_ARRAYS=1` (mac): a pixel program's `image_sample_lz` of
+    /// the console's 2D array dimension reads an array of cubes, whose third
+    /// coordinate is the face plus 8 times the cube, not a plain 2D array
+    /// (`lower::cube_array`, from the WinMac port's 57c102c6 by Petre
+    /// (kali113), GPL-3.0). Set per program by the caller
+    /// ([`reads_cube_array`]): the instruction does not say which it is. The
+    /// shader cache keys on it.
+    pub cube_arrays: bool,
+    /// `VICTORY_QUAD_SLOPES=1` (mac): in a pixel program, a value of the
+    /// quad's top right or bottom left lane less that of its top left one is
+    /// the coarse derivative (`bitcode::opt::quad_slopes`). Set per program by
+    /// the caller ([`takes_quad_slopes`]). The shader cache keys on it.
+    pub quad_slopes: bool,
     /// With [`Options::halves_exchange`]: a program whose hand-overs sit
     /// in code only some lanes run (behind an early-out, inside `if`
     /// bodies) is translated with those skips left out, every lane walking
@@ -1057,6 +1122,24 @@ pub struct Options {
     /// of trustno1-coder/VIctory-NVIDIA #2421 (steven-seagull27, 8be4a73f).
     /// The shader cache keys on it. Mac.
     pub halves_order: bool,
+    /// `VICTORY_FAR_TREES_FENCE=1` (mac), for the programs that pick the far
+    /// trees' groups (`victory-gpu` lists them): every thread adds what it kept
+    /// to counts in buffers, then thread 0 takes 1 off the batch's count, and the
+    /// group that took the last one reads the counts and writes the draws. As
+    /// two 32-lane host waves the halves of a group met only after that, and
+    /// fenced group memory alone: the last group could read counts without the
+    /// other half's. With this they meet before thread 0 goes on, too, and
+    /// every meeting fences buffers. The larp-macos port found the fault
+    /// (50e7f89c, GPL-3.0) and fences the meetings; the one before is ours. The
+    /// shader cache keys on it.
+    pub fenced_counts: bool,
+    /// `VICTORY_MEMORY_MARKS_ONCE=1` (mac), for the compute programs that read
+    /// title memory (`metal/title_memory_marks.txt`): the marks of a block's
+    /// reads of pages no copy holds are made at its end, behind one branch
+    /// for all of them instead of one each, and a page the same lane marked
+    /// just before is not marked again (`lower::Lower::place_read_marks`).
+    /// The host finds the same bits.
+    pub memory_marks_once: bool,
     /// The clean-up passes run over each translated module before it is
     /// written ([`clean`]: a set of its bits; 0, the default: none, the
     /// module as lowering made it). Every pass is exact: the program
@@ -1154,7 +1237,9 @@ pub struct Options {
     /// the group, or an area within what the rasteriser's snapping may turn
     /// is kept. With 2 the triangles looked at and those left out for either
     /// reason are counted in three cells of the ring, at the byte in dword
-    /// 14 of the record. The shader cache keys on it.
+    /// 14 of the record; and in three more the groups that have a triangle of
+    /// the title's and none left, those that have one, and those the title
+    /// gave none. The shader cache keys on it.
     pub mesh_pull_cull: u8,
     /// Mac (`VICTORY_METAL_PULL_ONCE=1`), with `mesh_pull` and not with
     /// `mesh_pull_cull` (which writes at the program's end alone): the
@@ -1165,6 +1250,14 @@ pub struct Options {
     /// of it any more (`lower::pull_once`). What the ring holds after the
     /// program is the same. The shader cache keys on it.
     pub mesh_pull_once: bool,
+    /// Mac (`VICTORY_METAL_PULL_OWN_CHECKS=1`), with `mesh_pull`: the compute
+    /// form checks its reads of the heap's buffers itself
+    /// (`bitcode::own_checks`, from BareMetalVI), so that the converter may
+    /// build it without bounds checks; [`own_checks`] says whether it does.
+    /// It gives what it gave with the converter's checks. Every view must
+    /// have memory at its start, an empty one too. The shader cache keys on
+    /// it.
+    pub mesh_pull_own_checks: bool,
     /// Mac (`VICTORY_METAL_PULL_MERGE=1`), with `mesh_pull`: the compute form
     /// runs once for a run of 2 to 128 draws whose root arguments differ in
     /// their user data alone; each draw's place in the ring, and so what is
@@ -1211,6 +1304,29 @@ pub struct Options {
     /// infinite or NaN (NaN instead of 0), and in the sign of a zero. The
     /// shader cache keys on it. Mac.
     pub plain_legacy_mul: bool,
+    /// `VICTORY_LEGACY_ZERO=1` (mac), with [`Options::plain_legacy_mul`]: zero
+    /// times infinity is 0 again, as on the console, where the program itself
+    /// made the infinity: of a reciprocal, a reciprocal root or a logarithm
+    /// (`lower::legacy_zero`, after WinMac's #653, GPL-3.0). The shader cache
+    /// keys on it.
+    pub legacy_zero: bool,
+    /// `VICTORY_NORM_PRODUCTS=1` (mac): a code of a normalized buffer format
+    /// (`tbuffer_load_format_*`) becomes its number by two products and a sum
+    /// and not by some twenty integer operations. The same bits. The shader
+    /// cache keys on it.
+    pub norm_products: bool,
+    /// `VICTORY_METAL_CONSTANTS` (mac), for the compute programs it names:
+    /// constant data the console reads from a table or the resource heap with
+    /// scalar loads at a fixed offset is read as a constant buffer, not as a
+    /// raw one (module notes, "Constant buffers in the heap": a rule of D3D12
+    /// made them raw, constant views at multiples of 256 bytes where the
+    /// title's are at multiples of 16; Metal has no such rule, the host's heap
+    /// entry is the buffer's address either way). The converter then has a
+    /// pointer to Metal's `constant` memory, which nothing writes while the
+    /// program runs. The same dwords; nothing checks their bounds. Not in a
+    /// program that empties its scalar cache (`s_dcache_inv`): it means to read
+    /// again what was written. The shader cache keys on it.
+    pub native_constants: bool,
     /// `VICTORY_LEGACY_MUL=min`: a legacy multiply's zero tests as one
     /// float compare of the smaller magnitude, `min(|a|, |b|) < 2^-126`,
     /// instead of two integer tests of the exponent bits. Exact: the same
@@ -1310,6 +1426,121 @@ pub struct Options {
     /// one surface by two programs, whose positions must be the same to the
     /// last bit. The shader cache keys on it.
     pub rcp_fast: bool,
+    /// `VICTORY_CLASS_BITS=1` (mac): `v_cmp_class` of the constant masks for
+    /// an infinity, a NaN, either, neither or a zero is an AND and one integer
+    /// compare of the operand's bits, not the class worked out and its bit
+    /// taken of the mask (`lower::class_bits`). The same answer for every
+    /// operand. The shader cache keys on it.
+    pub class_bits: bool,
+    /// `VICTORY_NUMBER_CHAINS=1` (mac): in compute and pixel programs, eight or more
+    /// comparisons of one number with constants, a branch after each and every
+    /// hit giving constants to one and the same place, are one test and a read
+    /// of a constant table (`bitcode::number_chains`). The same values for
+    /// every number. The shader cache keys on it.
+    pub number_chains: bool,
+    /// `VICTORY_OWN_LAMPS=1` (mac): in compute and pixel programs, a loop in
+    /// which the wave goes through the lamps of all its lanes together lets
+    /// each lane take the next of its own (`bitcode::opt::own_lamps`, after
+    /// HybridMac by bobaknabe, GPL-3.0). The same lamps in the same order in
+    /// every lane. The shader cache keys on it.
+    pub own_lamps: bool,
+    /// `VICTORY_GUARD_CHAINS=1` (mac): in compute and pixel programs, a value
+    /// chosen by several conditions one after another, behind a branch that
+    /// says one of them holds, is not chosen but taken
+    /// (`bitcode::opt::guard_chains`, after HybridMac by bobaknabe,
+    /// GPL-3.0). Exact. The shader cache keys on it.
+    pub guard_chains: bool,
+    /// `VICTORY_LOW_OR=1` (mac): in compute and pixel programs, the address of
+    /// a dword of a buffer next to one that is read already is that one's with
+    /// bits set, where they are known to be 0, not a sum
+    /// (`bitcode::opt::low_or`, from Florida, GPL-3.0). The same addresses. The
+    /// shader cache keys on it.
+    pub low_or: bool,
+    /// `VICTORY_TYPED_FUSE=1` (mac): in compute and pixel programs, what the
+    /// view-stride table says of typed buffers is read before the program's
+    /// first branch, where the index cannot leave the table; and reads that
+    /// ask the same of it one after another branch once
+    /// (`bitcode::opt::typed_fuse`, from Florida, GPL-3.0). The same values.
+    /// The shader cache keys on it.
+    pub typed_fuse: bool,
+    /// `VICTORY_LDS_BOUNDS=1` (mac): in compute programs, a check of group
+    /// memory's bounds that no thread can fail is not made
+    /// (`bitcode::opt::lds_bounds`, after Florida, GPL-3.0). The same stores
+    /// and reads. The shader cache keys on it.
+    pub lds_bounds: bool,
+    /// `VICTORY_SRV_GVN=1` (mac): in compute and pixel programs, a buffer or
+    /// texture read made before in the same block gives that one's value past
+    /// a store to group memory, too (`bitcode::opt::srv_gvn`, after Florida,
+    /// GPL-3.0). The shader cache keys on it.
+    pub srv_gvn: bool,
+    /// `VICTORY_FIRST_CASCADE=1` (mac): in compute and pixel programs, the
+    /// search for the first cascade of the sun's shadow that holds a point ends
+    /// when it is found (`bitcode::opt::first_cascade`, the idea from
+    /// larp-macos, GPL-3.0). The same values. The shader cache keys on it.
+    pub first_cascade: bool,
+    /// `VICTORY_LAST_STEP=1` (mac): in compute and pixel programs, a logarithm
+    /// or the like of where a loop's round starts is the last round's of where
+    /// it ended (`bitcode::opt::last_step`, the idea from larp-macos, GPL-3.0).
+    /// The same values. The shader cache keys on it.
+    pub last_step: bool,
+    /// `VICTORY_ROOT_POWERS=1` (mac): in compute and pixel programs, a power of
+    /// -1.5 is the cube of a reciprocal root (`bitcode::opt::root_powers`, the
+    /// idea from larp-macos, GPL-3.0). The last bits differ. The shader cache
+    /// keys on it.
+    pub root_powers: bool,
+    /// `VICTORY_BARRIER_PAIRS=1` (mac): in compute programs, two barriers of a
+    /// block with no memory touched between them are one with the modes of
+    /// both (`bitcode::opt::barrier_pairs`, after HybridMac by bobaknabe,
+    /// GPL-3.0). The shader cache keys on it.
+    pub barrier_pairs: bool,
+    /// `VICTORY_GUARDED_WORK` (mac), for the programs it names: reads and
+    /// arithmetic only one side of a select wants run behind a branch, in the
+    /// lanes that take that side, as under the console's EXEC mask
+    /// (`bitcode::opt::guarded_work`, from the WinMac port's 63e3a494 by
+    /// froziik, GPL-3.0). The same values. The shader cache keys on it.
+    pub guarded_work: bool,
+    /// `VICTORY_DECIDED_SELECTS=1` (mac): where the two ways of a branch meet, a
+    /// choice on the same condition is a join (`bitcode::opt::decided`, a rule
+    /// of HybridMac's by bobaknabe, GPL-3.0). The same values. Compute and
+    /// pixel programs. The shader cache keys on it.
+    pub decided_selects: bool,
+    /// `VICTORY_JOINT_GUARDS` (mac), for the programs it names: texture reads
+    /// that several selects take, each on a condition of its own, wait behind
+    /// a branch on whether any of those holds (`bitcode::opt::joint_arms`; the
+    /// idea is vodka-macos's, of its form of 34fb51b8a0312e82).
+    pub joint_arms: bool,
+    /// `VICTORY_F16_NEAREST=1` (mac), with [`Options::f16_host`]: a 16-bit
+    /// float result the program rounds to nearest even is DXIL's `fptrunc` to
+    /// a native half, not `legacyF32ToF16`, which Apple's converter rounds
+    /// toward zero (`lower::host16`). Results the program rounds toward zero
+    /// stay as they are. After HybridMac by bobaknabe (GPL-3.0). The shader
+    /// cache keys on it.
+    pub f16_nearest: bool,
+    /// With [`Options::f16_nearest`], in a program whose results are known
+    /// not to be kept from frame to frame, or never that large: a finite
+    /// number too large for a 16-bit float becomes an infinity, as on the
+    /// console, and not 65,504. `victory-gpu` lists those programs.
+    pub f16_unbounded: bool,
+    /// `VICTORY_FLOAT_CONTRACT` (mac): a compute program's own f32 products
+    /// (`v_mul`, `v_mad`, `v_mac`) and the sums that take them may be one
+    /// operation of the host, rounded once and not twice: the last bits
+    /// differ. The operations the translation adds (its 64-bit sums, turns,
+    /// conversions) stay as written. Not in vertex, mesh and pixel programs:
+    /// two passes' programs must give the same positions. The shader cache
+    /// keys on it.
+    pub contract: bool,
+    /// `VICTORY_FLOAT_LOOSE` (mac): [`Options::contract`], and the same sums
+    /// and products may give a zero of the other sign (LLVM's `nsz`; `arcp`,
+    /// set with it, is about divisions, which do not have it from this). NaNs and infinities stay what
+    /// they are, unlike with the DXIL fast maths of the WinMac port, whose
+    /// flag Apple's converter reads as every one. Compute programs alone. The
+    /// shader cache keys on it.
+    pub loose: bool,
+    /// `VICTORY_DXIL_FAST_MATH` (mac): what more the host may do with the same
+    /// sums and products. In compute programs, and in pixel programs that
+    /// neither give a depth nor throw pixels away (two passes must agree on
+    /// which are there). The shader cache keys on it.
+    pub fast_floats: FastFloats,
     /// `VICTORY_LOOP_CONSTANTS` (mac): a compute program that reads 20
     /// constants or more inside its loops, and has something that keeps the
     /// host's compiler from taking them out by itself, reads them once a
@@ -1360,6 +1591,14 @@ pub struct Options {
     /// each half alone: dark stripes on lit surfaces. Off by default, and then
     /// every translation is the one without it. The shader cache keys on it.
     pub halves_walk_copies: bool,
+    /// With [`Options::host_wave32`] (mac; from vodka-macos 1fb9306,
+    /// GPL-3.0): a console wave64 compute program runs with two console lanes
+    /// to a thread and half the threads, so that a host wave of 32 is a whole
+    /// console wave and nothing crosses between two halves ([`pairs`]). Where
+    /// that cannot be made the program keeps the form it had
+    /// ([`lane_pairs_made`] says why). Off by default, and then every
+    /// translation is the one without it. The shader cache keys on it.
+    pub lane_pairs: bool,
 }
 
 /// The clean-up passes [`Options::shader_clean`] can ask for, by bit (mac;
@@ -1378,8 +1617,31 @@ pub mod clean {
     /// Within a block, a read of a place read before gives that read's
     /// value while nothing is stored between.
     pub const LOADS: u32 = super::bitcode::opt::LOADS;
-    /// Every pass.
+    /// A register's old value goes where everything that reads the new one
+    /// runs under the write's guard; conditions are made once, without what
+    /// is known where they are read (WinMac #609, itar3).
+    pub const NEED: u32 = super::bitcode::opt::NEED;
+    /// The two halves of a console wave do not meet at a barrier for what
+    /// nothing reads, nor twice where once is enough (WinMac #610, itar3).
+    pub const MEET: u32 = super::bitcode::opt::MEET;
+    /// With [`MEET`], nor for a branch each thread can take by itself.
+    pub const SKIPS: u32 = super::bitcode::opt::SKIPS;
+    /// Two ways that join only to part again on the same condition stay
+    /// apart (WinMac #611, itar3).
+    pub const JOIN: u32 = super::bitcode::opt::JOIN;
+    /// A branch round a few instructions that may as well run goes (WinMac
+    /// #611, itar3; 256 there).
+    pub const FLAT: u32 = super::bitcode::opt::FLAT;
+    /// A place of the host's own tables is read once, not again in every
+    /// block (after WinMac 67a7236, sahib453).
+    pub const TABLES: u32 = super::bitcode::opt::TABLES;
+    /// A read of the wave's first lane of a value every lane holds alike is
+    /// the lane's own.
+    pub const FIRST: u32 = super::bitcode::opt::FIRST;
+    /// The passes of notmytempo's, without the three above.
     pub const ALL: u32 = super::bitcode::opt::ALL;
+    /// Every bit that names a pass.
+    pub const EVERY: u32 = super::bitcode::opt::MODULE;
 }
 
 /// Metal's limit on a mesh shader's outputs per thread group, in bytes
@@ -1618,6 +1880,16 @@ pub fn pull_parts(dxil: &[u8]) -> Option<(u32, Vec<u8>, Vec<u8>)> {
     Some((stride, data[4..].to_vec(), rest))
 }
 
+/// Mac ([`Options::mesh_pull_own_checks`]): whether the compute program in
+/// `dxil` (of [`pull_parts`]) checks its buffer reads itself, or why it needs
+/// the converter's bounds checks, and its container without the part that
+/// says so. `None` for a program not asked to.
+pub fn own_checks(dxil: &[u8]) -> Option<(Result<(), String>, Vec<u8>)> {
+    let (why, rest) = lower::mesh::take_part(dxil, &shader::OWN_CHECKS_PART)?;
+    let own = if why.is_empty() { Ok(()) } else { Err(String::from_utf8_lossy(&why).into_owned()) };
+    Some((own, rest))
+}
+
 /// Mac ([`Options::mesh_pull`]): whether translated mesh program `dxil` has
 /// outputs a compute form takes: a position, elements without a system
 /// value, nothing per primitive.
@@ -1683,6 +1955,12 @@ fn prepare_for(
         io,
         res,
     })
+}
+
+/// Whether the program of `container` that is translated is a compute one:
+/// what the title makes a compute pipeline of.
+pub fn is_compute(container: &[u8]) -> bool {
+    native_of(container).is_ok_and(|p| p.stage == HwStage::Cs)
 }
 
 /// The program of `container` that is translated ([`native_in`]).
@@ -1967,11 +2245,41 @@ fn emit_pruned(
     let _loops = shader::LoopConstantsScope::new(options.loop_constants && !options.mesh_pull);
     // And its first reads of the textures it writes made read-only.
     let _reads = shader::OwnReadsScope::new(options.own_reads && !options.mesh_pull);
+    // And a pixel program's slopes as derivatives.
+    let _slopes = shader::QuadSlopesScope::new(options.quad_slopes);
     let _rects = shader::RectVerticesScope::new(options.rect_vertices && !options.mesh_pull);
+    // And its chains of comparisons looked up in tables.
+    let _chains = shader::NumberChainsScope::new(options.number_chains && !options.mesh_pull);
+    // And loops over lamps, each lane through its own.
+    let _lamps = shader::OwnLampsScope::new(options.own_lamps && !options.mesh_pull);
+    // And guards a branch above them settled together.
+    let _guards = shader::GuardChainsScope::new(options.guard_chains && !options.mesh_pull);
+    // And what Florida's passes find, and those after larp's fog programs.
+    let late = [
+        (options.low_or, switched::LOW_OR),
+        (options.typed_fuse, switched::TYPED_FUSE),
+        (options.lds_bounds, switched::LDS_BOUNDS),
+        (options.srv_gvn, switched::SRV_GVN),
+        (options.first_cascade, switched::FIRST_CASCADE),
+        (options.last_step, switched::LAST_STEP),
+        (options.root_powers, switched::ROOT_POWERS),
+        (options.barrier_pairs, switched::BARRIER_PAIRS),
+        (options.guarded_work, switched::GUARDED_WORK),
+        (options.decided_selects, switched::DECIDED_SELECTS),
+        (options.joint_arms, switched::JOINT_GUARDS),
+    ];
+    let _late = shader::LateScope::new(if options.mesh_pull { 0 } else { late.iter().filter(|l| l.0).map(|l| l.1).sum() });
+    // And a mesh program's compute form checks its buffer reads itself.
+    let _checks = shader::OwnChecksScope::new(options.mesh_pull && options.mesh_pull_own_checks);
     // Mac (`Options::halves_walk`): the program with its hand-overs opened
     // to every lane, where that makes it exact.
     walk::COPIES_USED.set(false);
+    pairs::begin();
     if keep.is_none() {
+        // Mac (`Options::lane_pairs`): a host wave for a whole console wave.
+        if let Some(paired) = pairs::paired(input, options) {
+            return Ok(paired);
+        }
         let copies = std::cell::Cell::new(false);
         let exact = walk::exact(input, options, &copies).or_else(|| lockstep::exact(input, options, &copies));
         if let Some(exact) = exact {
@@ -1991,6 +2299,12 @@ fn emit_form(
     emit_form_with(input, options, keep, None)
 }
 
+/// Whether the program empties a cache its scalar loads read through: what it
+/// reads after may be other than what it read before.
+fn reads_again(p: &crate::ir::Program) -> bool {
+    p.blocks.iter().flat_map(|b| &b.insts).any(|i| matches!(i.name(), "s_dcache_inv" | "s_gl1_inv"))
+}
+
 fn emit_form_with(
     input: &EmitInput<'_>,
     options: Options,
@@ -2005,6 +2319,7 @@ fn emit_form_with(
         io,
         res,
     } = *input;
+    switched::begin();
     let sig = |fourcc| -> Result<Vec<container::SigElement>, ShaderError> {
         match c.part(fourcc) {
             Some(part) => signature(part.data),
@@ -2094,6 +2409,7 @@ fn emit_form_with(
             exchange: options.halves_exchange,
             uav_level0: options.uav_size_level0,
             min_gather: options.min_gather_samples,
+            cube_arrays: options.cube_arrays,
             typed_gap: options.typed_gap,
             walk: options.halves_walk,
             across: options.halves_across,
@@ -2114,6 +2430,8 @@ fn emit_form_with(
             whole_wave_no_lds: options.halves_whole_wave_no_lds,
             uniform_strict: options.halves_uniform_strict,
             halves_order: options.halves_order,
+            fenced_counts: options.fenced_counts,
+            memory_marks_once: options.memory_marks_once,
             fast_math: options.fast_math,
             fast_first: options.halves_fast_first,
             fast_flush: options.fast_flush,
@@ -2127,6 +2445,9 @@ fn emit_form_with(
             store_guard: options.store_guard,
             store_guard_all: options.store_guard && options.store_guard_all,
             plain_legacy_mul: options.plain_legacy_mul,
+            legacy_zero: options.plain_legacy_mul && options.legacy_zero,
+            native_constants: options.native_constants && native.stage == crate::native::HwStage::Cs && !reads_again(p),
+            norm_products: options.norm_products,
             min_legacy_mul: options.min_legacy_mul,
             plain_float: options.plain_float,
             no_read_marks: options.no_read_marks,
@@ -2140,6 +2461,16 @@ fn emit_form_with(
             // (Not where positions are made: two passes' programs must give the
             // same ones, which only the exact division promises.)
             rcp_fast: options.rcp_fast && matches!(native.stage, HwStage::Cs | HwStage::Ps),
+            class_bits: options.class_bits,
+            f16_nearest: options.f16_nearest,
+            f16_unbounded: options.f16_unbounded,
+            contract: options.contract && native.stage == HwStage::Cs,
+            loose: options.loose && native.stage == HwStage::Cs,
+            fast_floats: match native.stage {
+                HwStage::Cs => options.fast_floats,
+                HwStage::Ps if st.discards.is_empty() && !settles_depth(native) => options.fast_floats,
+                _ => FastFloats::Off,
+            },
             site_slots: options.halves_site_slots,
             water_resolve: options.code_fixes && water::is_resolve(native),
         },
@@ -2155,6 +2486,7 @@ fn emit_form_with(
         }
         l => l?,
     };
+    switched::made(&l.dxil);
     Ok(HostShader {
         stage: native.stage,
         dxil: l.dxil,
@@ -2941,7 +3273,14 @@ mod tests {
         threads: u32,
         options: Options,
     ) -> Result<HostShader, ShaderError> {
-        let words = [
+        triangle_mesh_of(prim, &[], 0xF2, threads, options)
+    }
+
+    /// [`triangle_mesh_with`] with the instructions `more` after v9 is
+    /// `prim` (v1 is the lane, v10 is free) and the inline constant `w`
+    /// (0xF2: 1.0) as the position's w.
+    fn triangle_mesh_of(prim: u32, more: &[u32], w: u32, threads: u32, options: Options) -> Result<HostShader, ShaderError> {
+        let mut words = vec![
             0xD765_0001u32, // v_mbcnt_lo_u32_b32 v1, -1, 0
             0x0001_00C1,
             0x3604_0281, // v_and_b32 v2, 1, v1
@@ -2953,19 +3292,22 @@ mod tests {
             0x100A_06F4, // v_mul_f32 v5, 2.0, v3
             0x060A_0AF3, // v_add_f32 v5, -1.0, v5
             0x7E0C_02F0, // v_mov_b32 v6, 0.5
-            0x7E0E_02F2, // v_mov_b32 v7, 1.0
+            0x7E0E_0200 | w, // v_mov_b32 v7, w
             0x7E12_02FF, // v_mov_b32 v9, prim
             prim,
+        ];
+        words.extend(more);
+        words.extend([
             0xF800_0941, // exp prim v9, off, off, off done
             0x0000_0009,
             0xF800_08CF, // exp pos0 v4, v5, v6, v7 done
             0x0706_0504,
             0xBF81_0000, // s_endpgm
-        ];
+        ]);
         let native = NativeProgram {
             stage: HwStage::Ms,
             wave64: false,
-            vgprs: 10,
+            vgprs: if more.is_empty() { 10 } else { 11 },
             layout: vec![],
             used: vec![],
             io: StageIo::Ms(crate::native::MeshIo {
@@ -3098,6 +3440,77 @@ mod tests {
             }
         }
         assert_ne!(forms[0], forms[2], "the counted form is another program");
+    }
+
+    /// `Options::mesh_pull_cull` 2: what the counted form counts, by a run of
+    /// its thread group (`bitcode::simt`), in either order of its waves. A
+    /// group whose triangles are all outside, whoever else of it the title
+    /// culled, is one with none left; one with a triangle kept is not; one
+    /// the title gave none is apart; and where the draw's word is 0 nothing is
+    /// counted. The form that is not counted has no atomic.
+    #[test]
+    fn a_counted_form_counts_the_groups_with_no_triangle_left() {
+        use bitcode::simt;
+        // Into v9, the primitive: odd lanes' is culled by the title; the last
+        // lane's has a vertex outside the group, which keeps it.
+        const ODD_CULLED: &[u32] = &[
+            0x3414_029F, // v_lshlrev_b32 v10, 31, v1
+            0x3812_130A, // v_or_b32 v9, v10, v9
+        ];
+        const LAST_KEPT: &[u32] = &[
+            0x4A14_0281, // v_add_nc_u32 v10, 1, v1
+            0x2C14_1485, // v_lshrrev_b32 v10, 5, v10
+            0x3414_1488, // v_lshlrev_b32 v10, 8, v10
+            0x3812_130A, // v_or_b32 v9, v10, v9
+        ];
+        // The position's x and y again, for the run: it has no FMad (a mix of
+        // its operands), which v_cvt_f32_u32 becomes and v_cvt_f32_i32 does not.
+        const PLACE: &[u32] = &[
+            0x3604_0281, // v_and_b32 v2, 1, v1
+            0x3606_0282, // v_and_b32 v3, 2, v1
+            0x7E04_0B02, // v_cvt_f32_i32 v2, v2
+            0x7E06_0B03, // v_cvt_f32_i32 v3, v3
+            0x1008_04F6, // v_mul_f32 v4, 4.0, v2
+            0x0608_08F3, // v_add_f32 v4, -1.0, v4
+            0x100A_06F4, // v_mul_f32 v5, 2.0, v3
+            0x060A_0AF3, // v_add_f32 v5, -1.0, v5
+        ];
+        // w: 1.0, the triangle covers the target; -4.0, x < -w for all three.
+        const INSIDE: u32 = 0xF2;
+        const OUTSIDE: u32 = 0xF7;
+        const CELLS: u64 = 0x1000;
+        let counted = |level: u8, mode: u64, prim: u32, more: &[u32], w: u32, threads: u32| -> [u64; 6] {
+            let options = Options { mesh_pull: true, mesh_pull_cull: level, ..Default::default() };
+            simt::arm(true);
+            simt::set_words(&[(12, mode), (56, CELLS)]);
+            let made = triangle_mesh_of(prim, &[PLACE, more].concat(), w, threads, options).map(|s| pull_parts(&s.dxil).expect("a compute form").2);
+            let ran = made.as_ref().ok().and_then(|dxil| simt::take(dxil));
+            simt::arm(false);
+            made.expect("translates");
+            let ran = ran.expect("ran");
+            let events = ran.forward.expect("the waves first to last");
+            assert_eq!(events, ran.backward.expect("last to first"), "the order of the waves changes what is written");
+            let mut cells = [0; 6];
+            for (_, words) in events.iter().filter(|(name, _)| name.starts_with("atomicBinOp")) {
+                assert_eq!((words[2], (words[3] - CELLS) % 4), (0, 0), "an add to a dword");
+                cells[((words[3] - CELLS) / 4) as usize] += words[6];
+            }
+            cells
+        };
+        for threads in [32, 128] {
+            let n = u64::from(threads);
+            let waves = n / 32;
+            assert_eq!(counted(2, 1, TRIANGLE, &[], INSIDE, threads), [n, 0, 0, 0, 1, 0], "{threads}: all kept");
+            assert_eq!(counted(2, 1, TRIANGLE, &[], OUTSIDE, threads), [n, n, 0, 1, 1, 0], "{threads}: all outside");
+            assert_eq!(counted(2, 1, TRIANGLE, ODD_CULLED, OUTSIDE, threads), [n / 2, n / 2, 0, 1, 1, 0], "{threads}: odd lanes the title's");
+            assert_eq!(counted(2, 1, CULL, &[], INSIDE, threads), [0, 0, 0, 0, 0, 1], "{threads}: none of the title's");
+            // (By wave or by group, as the lanes are numbered: the group has one kept either way.)
+            let [seen, outside, _, gone, with, none] = counted(2, 1, TRIANGLE, LAST_KEPT, OUTSIDE, threads);
+            assert!(seen == outside && (n - waves..n).contains(&seen), "{threads}: {seen} looked at, {outside} outside");
+            assert_eq!((gone, with, none), (0, 1, 0), "{threads}: one kept");
+            assert_eq!(counted(2, 0, TRIANGLE, &[], OUTSIDE, threads), [0; 6], "{threads}: off for the draw");
+            assert_eq!(counted(1, 1, TRIANGLE, &[], OUTSIDE, threads), [0; 6], "{threads}: not counted");
+        }
     }
 
     /// The scratch ring's vertex: the elements with a register one after
@@ -5226,3 +5639,20 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod fast_floats_tests {
+    use super::settles_depth;
+    use crate::native::{NativeProgram, StageIo};
+
+    /// Two passes over the same pixels must agree which are there: a pixel
+    /// program that has a say in it keeps its exact sums.
+    #[test]
+    fn a_program_that_gives_depth_or_kills_is_told() {
+        for (control, settles) in [(0, false), (1, true), (1 << 1, true), (1 << 2, true), (1 << 6, true), (1 << 7, true), (1 << 8, true), (1 << 4 | 1 << 9, false)] {
+            let io = StageIo::Ps { inputs: vec![], input_addr: 0, db_shader_control: control, patches: Default::default() };
+            let native = NativeProgram { stage: crate::native::HwStage::Ps, wave64: false, vgprs: 0, layout: vec![], used: vec![], io, code: vec![] };
+            assert_eq!(settles_depth(&native), settles, "{control:#x}");
+        }
+    }
+}

@@ -62,6 +62,19 @@ pub(crate) extern "system" fn create(
     object::hand_out(FENCE, fence, iid, &FENCE_IIDS, out)
 }
 
+/// A title fence for tests (leaked).
+#[cfg(test)]
+pub(crate) fn for_test(initial: u64) -> This {
+    Box::into_raw(Box::new(Fence {
+        object: Object::new(&FUNCTIONS),
+        value: AtomicU64::new(initial),
+        flags: 0,
+        waiters: Mutex::new(Vec::new()),
+    }))
+    .cast_const()
+    .cast()
+}
+
 fn set_event(event: usize) {
     #[cfg(windows)]
     // SAFETY: the title passed an event handle.

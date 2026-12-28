@@ -37,15 +37,30 @@ use crate::NativeProgram;
 
 /// A replaced stretch: in the program whose code is `len` bytes with FNV-1a
 /// `fnv`, the bytes `from..to` become `words`, then `s_nop` up to `to`.
+/// Only the words that are not the program's own are written down here.
 struct Code {
     len: usize,
     fnv: u64,
     from: usize,
     to: usize,
-    words: &'static [u32],
+    words: &'static [Word],
 }
 
+/// What a stretch has in one place, or in the next few.
+#[derive(Clone, Copy)]
+enum Word {
+    /// This word.
+    New(u32),
+    /// So many words of the program stay as they are.
+    Own(usize),
+    /// The word the program has at this byte offset, before any stretch.
+    At(usize),
+}
+
+use Word::{At, New, Own};
+
 const S_NOP: u32 = 0xBF80_0000;
+const NOP: Word = New(S_NOP);
 
 const CODE: &[Code] = &[
     // CS_TV_Tiled 5dc3b25986622949 (transmission volumetrics for water): thread 0 alone writes
@@ -56,7 +71,7 @@ const CODE: &[Code] = &[
         fnv: 0xdd96_a4a9_16a1_62b7,
         from: 0x224,
         to: 0x228,
-        words: &[S_NOP], // v_cmpx_eq_u32 exec, 0, v19
+        words: &[NOP],
     },
     // TV_Tiled_LocalLights 6f225b641c5b0708: the same tile and words (the `v_cmpx` at 0x238).
     Code {
@@ -64,7 +79,7 @@ const CODE: &[Code] = &[
         fnv: 0x8ea4_3934_218a_8a8f,
         from: 0x238,
         to: 0x23c,
-        words: &[S_NOP], // v_cmpx_eq_u32 exec, 0, v19
+        words: &[NOP],
     },
     // TV_Tiled_LocalLights again: the light-bit loop carries the bits still to visit through
     // v105 and reads them back with `v_readfirstlane`; a host wave with none of the region's
@@ -75,10 +90,10 @@ const CODE: &[Code] = &[
         from: 0x3030,
         to: 0x3044,
         words: &[
-            0xBED8_0300, // 3030 s_mov_b32 s88, s0 (v_mov_b32 v105, s0)
-            0xBF82_0002, // 3034 s_branch 2 (to 0x3040, as in the title's code)
-            0xBED8_0306, // 3038 s_mov_b32 s88, s6 (v_mov_b32 v105, s6)
-                         // 303c, 3040 s_nop (v_readfirstlane_b32 s88, v105)
+            New(0xBED8_0300), // 3030 s_mov_b32 s88, s0
+            Own(1),           // the branch to 0x3040
+            New(0xBED8_0306), // 3038 s_mov_b32 s88, s6
+                              // 303c, 3040 s_nop
         ],
     },
     // CS_TransmissionVolumetrics 6871d6e4b3ac9a10: both copies of the body begin as
@@ -88,14 +103,14 @@ const CODE: &[Code] = &[
         fnv: 0x19f9_5310_bb6c_3a94,
         from: 0x1c0,
         to: 0x1c4,
-        words: &[S_NOP], // v_cmpx_eq_u32 exec, 0, v20
+        words: &[NOP],
     },
     Code {
         len: 44800,
         fnv: 0x19f9_5310_bb6c_3a94,
         from: 0x58b8,
         to: 0x58bc,
-        words: &[S_NOP], // v_cmpx_eq_u32 exec, 0, v20
+        words: &[NOP],
     },
     // CS_TransmissionVolumetrics_VolumePortalsOnly a10179ab7eda0dc3: the same two copies.
     Code {
@@ -103,14 +118,14 @@ const CODE: &[Code] = &[
         fnv: 0x3167_8bb5_96b1_579e,
         from: 0x1c0,
         to: 0x1c4,
-        words: &[S_NOP], // v_cmpx_eq_u32 exec, 0, v19
+        words: &[NOP],
     },
     Code {
         len: 44032,
         fnv: 0x3167_8bb5_96b1_579e,
         from: 0x5728,
         to: 0x572c,
-        words: &[S_NOP], // v_cmpx_eq_u32 exec, 0, v19
+        words: &[NOP],
     },
     // VS_WaterResolveTiled_Variant 24abbd85477b8da6: the corner of each vertex of a 128x128
     // block without vcc (v3 = ((place + 1) >> 1) & 2 added to v0), so the block's second
@@ -121,20 +136,19 @@ const CODE: &[Code] = &[
         from: 0x1a4,
         to: 0x1dc,
         words: &[
-            0x7E0A_540F, // 1a4 v_rcp_f32 v5, s15
-            0x7E02_0D01, // 1a8 v_cvt_f32_u32 v1, v1
-            0x7E04_0D02, // 1ac v_cvt_f32_u32 v2, v2
-            0x2C06_0682, // 1b0 v_lshrrev_b32 v3, 2, v3: the block
-            0x1608_0686, // 1b4 v_mul_u32_u24 v4, 6, v3: 6 * block
-            0x4C06_0900, // 1b8 v_sub_nc_u32 v3, v0, v4: the place in the block
-            0x7E08_540E, // 1bc v_rcp_f32 v4, s14
-            0x4A06_0681, // 1c0 v_add_nc_u32 v3, 1, v3
-            0x2C06_0681, // 1c4 v_lshrrev_b32 v3, 1, v3
-            0x3606_0682, // 1c8 v_and_b32 v3, 2, v3
-            0x4A00_0700, // 1cc v_add_nc_u32 v0, v0, v3
-            0x0E08_08FF, // 1d0 v_mul_legacy_f32 v4, lit(0x43800000), v4
-            0x4380_0000, // 1d4
-                         // 1d8 s_nop
+            At(0x1a8), // 1a4, 1a8, 1ac: the program's own, a word earlier
+            At(0x1ac),
+            At(0x1b0),
+            At(0x1b4),        // 1b0 v3 = the block
+            New(0x1608_0686), // 1b4 v_mul_u32_u24 v4, 6, v3: 6 * block
+            New(0x4C06_0900), // 1b8 v_sub_nc_u32 v3, v0, v4: the place in the block
+            At(0x1c4),        // 1bc: the program's own, earlier
+            New(0x4A06_0681), // 1c0 v_add_nc_u32 v3, 1, v3
+            New(0x2C06_0681), // 1c4 v_lshrrev_b32 v3, 1, v3
+            At(0x1e4),        // 1c8 v3 &= 2
+            New(0x4A00_0700), // 1cc v_add_nc_u32 v0, v0, v3
+            Own(2),
+            // 1d8 s_nop
         ],
     },
     // TV_GenerateTiles 1aa247ed3653b616, the water's tile lists (dark blocks on the water):
@@ -147,20 +161,16 @@ const CODE: &[Code] = &[
         from: 0x6c8,
         to: 0x700,
         words: &[
-            S_NOP,       // 6c8 (v_cmpx_eq_i32 exec, s14, v6: the election)
-            0xBF88_0005, // 6cc s_cbranch_execz
-            0xBE82_0381, // 6d0 s_mov_b32 s2, 1 (s_bcnt1_i32_b64 s2, s[2:3])
-            0x7E0A_0202, // 6d4 v_mov_b32 v5, s2
-            S_NOP,       // 6d8
-            0xE0C8_4000, // 6dc buffer_atomic_add v5, off, s[36:39], 0 glc (dword 0)
-            0x8009_0500, // 6e0
-            0xBEFE_040C, // 6e4 s_mov_b64 exec, s[12:13]
-            0x7E0C_0280, // 6e8 v_mov_b32 v6, 0 (v_mbcnt_lo_u32_b32 v6, exec_lo, 0)
-            S_NOP,       // 6ec
-            0xBF8C_3F70, // 6f0 s_waitcnt vmcnt(0)
-            0xBE82_0380, // 6f4 s_mov_b32 s2, 0 (v_readfirstlane_b32 s2, v5)
-            0x7E0A_0305, // 6f8 v_mov_b32 v5, v5 (v_mbcnt_hi_u32_b32 v5, exec_hi, v6)
-                         // 6fc s_nop
+            NOP,              // 6c8, the election: every lane goes on
+            Own(1),           // 6cc
+            New(0xBE82_0381), // 6d0 s_mov_b32 s2, 1, for the count of lanes
+            Own(5),           // 6d4..6e4: the atomic add
+            New(0x7E0C_0280), // 6e8 v_mov_b32 v6, 0, for the lane's number (6e8, 6ec)
+            NOP,
+            Own(1),           // 6f0
+            New(0xBE82_0380), // 6f4 s_mov_b32 s2, 0, for the first lane's result
+            New(0x7E0A_0305), // 6f8 v_mov_b32 v5, v5: its own result
+                              // 6fc s_nop
         ],
     },
     Code {
@@ -169,22 +179,16 @@ const CODE: &[Code] = &[
         from: 0x72c,
         to: 0x76c,
         words: &[
-            S_NOP,       // 72c (v_cmpx_eq_i32 exec, s14, v6: the election)
-            0xBF88_0005, // 730 s_cbranch_execz
-            0xBE82_0381, // 734 s_mov_b32 s2, 1 (s_bcnt1_i32_b64 s2, s[2:3])
-            0x7E0A_0202, // 738 v_mov_b32 v5, s2
-            S_NOP,       // 73c
-            0xE0C8_4020, // 740 buffer_atomic_add v5, off, s[36:39], 0 offset:32 glc (dword 8)
-            0x8009_0500, // 744
-            0xBEFE_040C, // 748 s_mov_b64 exec, s[12:13]
-            0xF420_008E, // 74c s_buffer_load_dword s2, s[28:31], 0xbc
-            0xFA00_00BC, // 750
-            0x7E0C_0280, // 754 v_mov_b32 v6, 0 (v_mbcnt_lo_u32_b32 v6, exec_lo, 0)
-            S_NOP,       // 758
-            0xBF8C_3F70, // 75c s_waitcnt vmcnt(0)
-            0xBE83_0380, // 760 s_mov_b32 s3, 0 (v_readfirstlane_b32 s3, v5)
-            0x7E0A_0305, // 764 v_mov_b32 v5, v5 (v_mbcnt_hi_u32_b32 v5, exec_hi, v6)
-                         // 768 s_nop
+            NOP,              // 72c, the election, as above
+            Own(1),           // 730
+            New(0xBE82_0381), // 734 s_mov_b32 s2, 1
+            Own(7),           // 738..750: the atomic add, then a constant's load
+            New(0x7E0C_0280), // 754 v_mov_b32 v6, 0 (754, 758)
+            NOP,
+            Own(1),           // 75c
+            New(0xBE83_0380), // 760 s_mov_b32 s3, 0
+            New(0x7E0A_0305), // 764 v_mov_b32 v5, v5
+                              // 768 s_nop
         ],
     },
     // CS_GenerateRayCoords 022eb4531da1421b, the atmospheric fog's classifier: rectangular
@@ -202,10 +206,10 @@ const CODE: &[Code] = &[
         from: 0x708,
         to: 0x718,
         words: &[
-            0xBF88_002A, // 708 s_cbranch_execz 0x7b4 (the same exit, after the last barrier)
-            0xF424_0318, // 70c s_buffer_load_dwordx2 s[12:13], s[48:51], 0xb90 (width, height)
-            0xFA00_0B90, // 710
-            0xBF8C_C07F, // 714 s_waitcnt lgkmcnt(0)
+            New(0xBF88_002A), // 708 s_cbranch_execz 0x7b4 (the same exit, after the last barrier)
+            New(0xF424_0318), // 70c s_buffer_load_dwordx2 s[12:13], s[48:51]: width, height
+            At(0x778),        // 710, at the offset the program loads them from
+            New(0xBF8C_C07F), // 714 s_waitcnt lgkmcnt(0)
         ],
     },
     Code {
@@ -214,9 +218,9 @@ const CODE: &[Code] = &[
         from: 0x750,
         to: 0x75c,
         words: &[
-            0x7DA8_000C, // 750 v_cmpx_gt_u32 s12, v0 (x < width)
-            0x7DA8_0A0D, // 754 v_cmpx_gt_u32 s13, v5 (y < height)
-            0xBF88_0016, // 758 s_cbranch_execz 0x7b4 (exit before the atomic and store)
+            New(0x7DA8_000C), // 750 v_cmpx_gt_u32 s12, v0 (x < width)
+            New(0x7DA8_0A0D), // 754 v_cmpx_gt_u32 s13, v5 (y < height)
+            New(0xBF88_0016), // 758 s_cbranch_execz 0x7b4 (exit before the atomic and store)
         ],
     },
     Code {
@@ -225,11 +229,11 @@ const CODE: &[Code] = &[
         from: 0x76c,
         to: 0x780,
         words: &[
-            0xD501_0002, // 76c v_cndmask_b32 v2, 1, 0, s4 (folds the list-select XOR)
-            0x0011_0081, // 770
-            0xD76F_0000, // 774 v_lshl_or_b32 v0, v0, 16, v5 (packs x:y)
-            0x0415_2100, // 778
-            0x7E02_0280, // 77c v_mov_b32 v1, 0 (an unused output channel)
+            Own(1),
+            New(0x0011_0081), // 770 v2 = s4 ? 0 : 1 (folds the list-select XOR)
+            At(0x754),        // 774 the packing of x:y the stretch above took the place of
+            At(0x758),
+            At(0x750), // 77c and an unused output channel's zero, from there too
         ],
     },
     Code {
@@ -238,7 +242,7 @@ const CODE: &[Code] = &[
         from: 0x798,
         to: 0x79c,
         words: &[
-            0x9304_0D0C, // 798 s_mul_i32 s4, s12, s13 (the list stride)
+            New(0x9304_0D0C), // 798 s_mul_i32 s4, s12, s13 (the list stride)
         ],
     },
 ];
@@ -315,10 +319,34 @@ pub(super) fn apply(native: &mut NativeProgram, on: bool) {
         return;
     }
     let key = key(&native.code);
+    let own = native.code.clone();
     for c in CODE.iter().filter(|c| (c.len, c.fnv) == key) {
-        let words = c.words.iter().copied().chain(std::iter::repeat(S_NOP));
-        for (at, word) in (c.from..c.to).step_by(4).zip(words) {
-            native.code[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        replace(&mut native.code, &own, c);
+    }
+}
+
+/// Writes one stretch into `code`; `own` is the code before any of them.
+fn replace(code: &mut [u8], own: &[u8], c: &Code) {
+    let mut at = c.from;
+    for &word in c.words {
+        match word {
+            New(word) => code[at..at + 4].copy_from_slice(&word.to_le_bytes()),
+            At(from) => code[at..at + 4].copy_from_slice(&own[from..from + 4]),
+            Own(_) => {}
+        }
+        at += 4 * word.places();
+    }
+    for word in code[at..c.to].chunks_exact_mut(4) {
+        word.copy_from_slice(&S_NOP.to_le_bytes());
+    }
+}
+
+impl Word {
+    /// How many words of the stretch it stands for.
+    fn places(self) -> usize {
+        match self {
+            Own(words) => words,
+            New(_) | At(_) => 1,
         }
     }
 }
@@ -344,8 +372,14 @@ mod tests {
         for c in CODE {
             assert!(c.from < c.to && c.to <= c.len, "{:#x}..{:#x}", c.from, c.to);
             assert_eq!((c.from % 4, c.to % 4), (0, 0));
-            assert!(c.words.len() * 4 <= c.to - c.from, "{:#x}", c.from);
+            let places: usize = c.words.iter().map(|w| w.places()).sum();
+            assert!(places * 4 <= c.to - c.from, "{:#x}", c.from);
             assert_ne!((c.len, c.fnv), WATER_RESOLVE);
+            for w in c.words {
+                if let At(from) = *w {
+                    assert!(from % 4 == 0 && from + 4 <= c.len, "{from:#x}");
+                }
+            }
         }
         assert!(FALLBACK_LOADS.iter().all(|&o| o % 4 == 0 && o < WATER_RESOLVE.0));
         assert!(FOG.iter().all(|h| !water_fix_for(h)) && WATER.iter().all(|h| !fog_fix_for(h)));
@@ -364,6 +398,26 @@ mod tests {
         assert_eq!(0x758 + 4 + 4 * 0x16, 0x7b4);
     }
 
+    /// A word taken from elsewhere is the program's, not what another stretch
+    /// left there; what stays, stays; the rest of the stretch is `s_nop`.
+    #[test]
+    fn a_stretch_takes_the_programs_own_words() {
+        let own: Vec<u8> = (0..8u32).flat_map(u32::to_le_bytes).collect();
+        let stretch = |from, to, words| Code { len: own.len(), fnv: 0, from, to, words };
+        let mut code = own.clone();
+        for c in [
+            stretch(0, 8, &[New(70), New(71)]),
+            stretch(12, 32, &[At(4), Own(1), At(24), NOP]),
+        ] {
+            replace(&mut code, &own, &c);
+        }
+        let words: Vec<u32> = code
+            .chunks_exact(4)
+            .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+            .collect();
+        assert_eq!(words, [70, 71, 2, 1, 4, 6, S_NOP, S_NOP]);
+    }
+
     /// Code of the same length with another FNV-1a, and code of another
     /// length, is not what a fix is written for.
     #[test]
@@ -374,9 +428,22 @@ mod tests {
         assert!(!code_fits(b"not a container"));
     }
 
+    /// The FNV-1a of each program's code with its fix, from the table as it
+    /// was when it had every word of a stretch (27 December 2026).
+    const FIXED: [(&str, u64); 7] = [
+        ("5dc3b25986622949", 0x46a3_2d9b_d365_f997),
+        ("6f225b641c5b0708", 0x8cd9_c751_98a8_371a),
+        ("6871d6e4b3ac9a10", 0x11e9_d932_2172_cc80),
+        ("a10179ab7eda0dc3", 0x28b6_29b5_4a0c_5006),
+        ("24abbd85477b8da6", 0x2f76_c249_e633_d726),
+        ("1aa247ed3653b616", 0xa13e_0a6a_2dc7_6454),
+        ("022eb4531da1421b", 0x345e_6041_b8f9_5176),
+    ];
+
     /// The title's programs in `VICTORY_TEST_DUMP_DIR`
     /// (`<hash>.<stage>.cdxil`): each has the code its fix is written for,
-    /// is translated both ways, and only with the fix differently.
+    /// becomes the code it is to become, is translated both ways, and only
+    /// with the fix differently.
     #[test]
     #[ignore = "a tool: needs VICTORY_TEST_DUMP_DIR"]
     fn the_titles_programs_take_their_fixes() {
@@ -387,6 +454,12 @@ mod tests {
                 .find_map(|stage| std::fs::read(format!("{from}/{hash}.{stage}.cdxil")).ok())
                 .expect(hash);
             assert!(code_fits(&c), "{hash}: other code");
+            let mut native = super::super::native_of(&c).expect(hash);
+            apply(&mut native, true);
+            match FIXED.iter().find(|(h, _)| h == hash) {
+                Some((_, fixed)) => assert_eq!(key(&native.code).1, *fixed, "{hash}"),
+                None => assert!(is_resolve(&native), "{hash}"),
+            }
             let made = |code_fixes| {
                 let options = super::super::Options { code_fixes, ..Default::default() };
                 super::super::translate_with(&c, options).expect(hash).dxil

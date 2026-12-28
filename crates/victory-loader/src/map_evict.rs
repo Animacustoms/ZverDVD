@@ -50,41 +50,36 @@
 //! pieces far away at the stop); the two cannot be told apart here, so that
 //! leftover stays. A stopgap, not tried in the game yet.
 //!
-//! Only offsets and short byte patterns of the build are stored here
+//! Only offsets, hashes and one short byte pattern of the build are stored here
 //! (docs/asset-policy.md).
 
+use crate::title_code::Code;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// The switch.
 pub const SWITCH: &str = "VICTORY_MAPDATA_EVICT";
 
-/// The box streamer's per-frame thunk: `sub rsp, 0x28; lea rcx, <store>;
-/// call <box streamer of>; mov rcx, rax; call <update>; mov al, 1;
-/// add rsp, 0x28; ret`.
+/// The box streamer's per-frame thunk, whole: it finds the store's box
+/// streamer, calls its update and answers "true".
 const THUNK: u32 = 0x022a_2a30;
-const THUNK_BYTES: [u8; 31] = [
-    0x48, 0x83, 0xec, 0x28, 0x48, 0x8d, 0x0d, 0xf5, 0x17, 0xd8, 0x07, 0xe8, 0xa0, 0xa7, 0xb4, 0x02, 0x48, 0x89,
-    0xc1, 0xe8, 0x28, 0x29, 0x13, 0x00, 0xb0, 0x01, 0x48, 0x83, 0xc4, 0x28, 0xc3,
-];
+const THUNK_CODE: Code = Code { at: THUNK as usize, len: 31, hash: "bb80f220cd749687" };
 /// The thunk's `call <update>`, and the update.
 const CALL_SITE: u32 = THUNK + 19;
 const UPDATE: u32 = 0x023d_5370;
-/// The store's "remove if nobody needs it" (store, slot):
-/// `push rsi; push rdi; push rbx; sub rsp, 0x30; mov rsi, rcx; mov ecx, [rcx+8]`.
+/// The store's "remove if nobody needs it" (store, slot), and its first
+/// instructions.
 const REMOVE: u32 = 0x023c_ac30;
-const REMOVE_BYTES: [u8; 13] = [0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x30, 0x48, 0x89, 0xce, 0x8b, 0x49, 0x08];
+const REMOVE_CODE: Code = Code { at: REMOVE as usize, len: 13, hash: "5d795cc9012c5471" };
 /// "Clear these flags of this object's streaming record" (object, flags):
 /// `sub rsp, 0x28; and edx, 0xf1`.
 const UNREQUIRE: u32 = 0x04f6_6640;
 const UNREQUIRE_BYTES: [u8; 10] = [0x48, 0x83, 0xec, 0x28, 0x81, 0xe2, 0xf1, 0x00, 0x00, 0x00];
 /// The title's check before it removes a piece and its parents (store,
-/// slot): not zero means "not now" (a load of one of them is under way).
-/// `push r15; push r14; push r13; push r12; push rsi; push rdi; push rbp;
-/// push rbx; sub rsp, 0x28`.
+/// slot): not zero means "not now" (a load of one of them is under way). And
+/// its first instructions.
 const BUSY: u32 = 0x051c_6150;
-const BUSY_BYTES: [u8; 16] =
-    [0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28];
+const BUSY_CODE: Code = Code { at: BUSY as usize, len: 16, hash: "87327bf94367ad2c" };
 
 /// The low 9 bits of a box word that mean "forced on once, let go of since,
 /// no search asking, not switched by script".
@@ -205,7 +200,7 @@ mod live {
     static STATE: Mutex<Option<Evict>> = Mutex::new(None);
 
     /// Called by the trampoline on the title's thread, once a frame.
-    extern "win64" fn tick() {
+    extern "system" fn tick() {
         // Nothing here may unwind into the title's code.
         let _ = std::panic::catch_unwind(|| {
             if let Ok(mut state) = STATE.try_lock()
@@ -283,9 +278,9 @@ mod live {
             // at the point of the frame where its box streamer is updated.
             let (unrequire, remove, busy) = unsafe {
                 (
-                    std::mem::transmute::<usize, unsafe extern "win64" fn(u32, u32)>(base + UNREQUIRE as usize),
-                    std::mem::transmute::<usize, unsafe extern "win64" fn(usize, u32) -> u32>(base + REMOVE as usize),
-                    std::mem::transmute::<usize, unsafe extern "win64" fn(usize, u32) -> u32>(base + BUSY as usize),
+                    std::mem::transmute::<usize, unsafe extern "system" fn(u32, u32)>(base + UNREQUIRE as usize),
+                    std::mem::transmute::<usize, unsafe extern "system" fn(usize, u32) -> u32>(base + REMOVE as usize),
+                    std::mem::transmute::<usize, unsafe extern "system" fn(usize, u32) -> u32>(base + BUSY as usize),
                 )
             };
             let due = self.waits.pass(&pieces, now, AGE, MOST);
@@ -362,10 +357,10 @@ mod live {
         let at = |rva: u32| (base + u64::from(rva)) as *const u8;
         // SAFETY: the image is mapped and these RVAs are inside its code.
         let known = unsafe {
-            std::slice::from_raw_parts(at(THUNK), THUNK_BYTES.len()) == THUNK_BYTES
-                && std::slice::from_raw_parts(at(REMOVE), REMOVE_BYTES.len()) == REMOVE_BYTES
+            THUNK_CODE.is_in(base as usize)
+                && REMOVE_CODE.is_in(base as usize)
                 && std::slice::from_raw_parts(at(UNREQUIRE), UNREQUIRE_BYTES.len()) == UNREQUIRE_BYTES
-                && std::slice::from_raw_parts(at(BUSY), BUSY_BYTES.len()) == BUSY_BYTES
+                && BUSY_CODE.is_in(base as usize)
         };
         if !known {
             return Err("not the build it was written for (bytes differ)");
@@ -423,6 +418,23 @@ mod live {
 #[cfg(windows)]
 pub use live::patch;
 
+/// The thunk in an image's code (`VICTORY_TEST_TITLE_IMAGE`): that one and no other, and the call replaced is its call of
+/// the update, the last thing before its answer; and the starts of the two functions called. For the test of all guards
+/// ([`crate::title_guards`]).
+#[cfg(all(test, windows))]
+pub(crate) fn known_in<'a>(code: impl Fn(usize, usize) -> &'a [u8]) {
+    let thunk = code(THUNK_CODE.at, THUNK_CODE.len);
+    THUNK_CODE.is_only(thunk);
+    for start in [REMOVE_CODE, BUSY_CODE] {
+        start.is_only(code(start.at, start.len));
+    }
+    let at = (CALL_SITE - THUNK) as usize;
+    assert_eq!(thunk[at], 0xe8);
+    let delta = i32::from_le_bytes(thunk[at + 1..at + 5].try_into().unwrap());
+    assert_eq!((i64::from(CALL_SITE) + 5 + i64::from(delta)) as u32, UPDATE);
+    assert_eq!((&thunk[at + 5..at + 7], thunk[THUNK_CODE.len - 1]), (&[0xb0, 0x01][..], 0xc3));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,17 +444,6 @@ mod tests {
         assert!(wanted(Some("1")));
         assert!(!wanted(Some("0")));
         assert!(!wanted(None));
-    }
-
-    /// The thunk's second call is the one replaced, and it goes to the update.
-    #[test]
-    fn the_site_is_the_thunks_call_of_the_update() {
-        let at = (CALL_SITE - THUNK) as usize;
-        assert_eq!(THUNK_BYTES[at], 0xe8);
-        let delta = i32::from_le_bytes(THUNK_BYTES[at + 1..at + 5].try_into().unwrap());
-        assert_eq!((i64::from(CALL_SITE) + 5 + i64::from(delta)) as u32, UPDATE);
-        // What follows the call is the thunk's own return of "true".
-        assert_eq!(&THUNK_BYTES[at + 5..], &[0xb0, 0x01, 0x48, 0x83, 0xc4, 0x28, 0xc3]);
     }
 
     #[test]

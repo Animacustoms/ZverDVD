@@ -48,6 +48,7 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+use crate::crossings::{self, Kind};
 use crate::detour::{DetourError, detour};
 
 /// The most slots that can be added.
@@ -58,6 +59,9 @@ pub const MAX_ADDED: usize = 16;
 static TLS_SLOT: AtomicUsize = AtomicUsize::new(0);
 static FLAG_AT: AtomicUsize = AtomicUsize::new(0);
 static INDEX_AT: AtomicUsize = AtomicUsize::new(0);
+/// [`replay_bytes`] has been called: the thunk's bytes of the native ARM64 build copy two of those words when they are
+/// placed, and are not placed before.
+static BYTES_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The index byte of each added slot's thread, and how many there are.
 static ADDED: [AtomicU8; MAX_ADDED] = [const { AtomicU8::new(0) }; MAX_ADDED];
 static ADDED_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -92,7 +96,10 @@ struct Entry {
 fn block() -> usize {
     let array: usize;
     // SAFETY: reads the TEB's pointer to the calling thread's TLS array.
+    #[cfg(target_arch = "x86_64")]
     unsafe { std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
+    #[cfg(target_arch = "arm64ec")]
+    unsafe { std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array, options(nostack, readonly, preserves_flags)) };
     // SAFETY: the array has a slot for every TLS index of the process.
     unsafe { ((array + TLS_SLOT.load(Ordering::Relaxed)) as *const usize).read() }
 }
@@ -104,14 +111,18 @@ extern "C" fn begin(entry: *const Entry) -> u32 {
     if unsafe { (*entry).dirty } != 0 {
         // Not a call under way in the sense of the others: what it calls
         // is run again as if called by itself.
+        crossings::count(Kind::Once);
         return 0;
     }
     let depth = DEPTH.get();
     DEPTH.set(depth + 1);
     if depth > 0 {
+        crossings::count(Kind::Once);
         return 0;
     }
-    snapshot_added_count() as u32
+    let added = snapshot_added_count() as u32;
+    crossings::count(if added == 0 { Kind::Once } else { Kind::Again });
+    added
 }
 
 fn snapshot_added_count() -> usize {
@@ -207,6 +218,7 @@ macro_rules! run {
 // In: r11 = the function's `Entry`; everything else as the function's
 // caller left it. rax and r11 carry nothing between functions in the
 // title's calling convention.
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     concat!(
         "
@@ -297,8 +309,66 @@ std::arch::global_asm!(
     end = sym end,
 );
 
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
     fn victory_replay_thunk();
+}
+
+/// The thunk's address. In the native ARM64 build (ARM64EC) it is the same assembly as bytes in executable memory
+/// (`crate::x86_blob`), placed at the first call with the two words [`replay_bytes`] has set by then; `None` if that
+/// could not be done, and said.
+fn thunk() -> Option<usize> {
+    #[cfg(target_arch = "x86_64")]
+    if !as_bytes() {
+        return Some(victory_replay_thunk as *const () as usize);
+    }
+    let place = || {
+        if !BYTES_SAID.load(Ordering::Relaxed) {
+            tracing::error!("the thunk that runs a setter again for the added threads: asked for before the thread's bytes were said (replay_bytes)");
+            return None;
+        }
+        let words = [
+            ("tls_slot", TLS_SLOT.load(Ordering::Relaxed) as u64),
+            ("flag_at", FLAG_AT.load(Ordering::Relaxed) as u64),
+            ("begin", begin as *const () as u64),
+            ("pass", pass as *const () as u64),
+            ("restore", restore as *const () as u64),
+            ("end", end as *const () as u64),
+        ];
+        crate::x86_blob::place(&crate::x86_blob::replay::REPLAY, &words)
+            .inspect_err(|why| tracing::error!("the thunk that runs a setter again for the added threads: {why}"))
+            .ok()
+            .and_then(|placed| placed.at("victory_replay_thunk"))
+    };
+    // (A test sets its own two words, so each of its installations has bytes of its own.)
+    #[cfg(test)]
+    return place();
+    #[cfg(not(test))]
+    {
+        static PLACED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        *PLACED.get_or_init(place)
+    }
+}
+
+/// [`replay_bytes`], and whether the thunk is there. In the native ARM64 build its bytes have to be placed, with those
+/// two words in them, and the log says why they could not be: for an installation to ask before it changes anything.
+pub fn ready(tls_index: u32, flag_at: usize, index_at: usize) -> bool {
+    replay_bytes(tls_index, flag_at, index_at);
+    thunk().is_some()
+}
+
+// Tests of the x86-64 build: the thread takes the thunk as the native ARM64 build has it.
+#[cfg(all(test, target_arch = "x86_64"))]
+thread_local! {
+    pub(crate) static AS_BYTES: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(target_arch = "x86_64")]
+fn as_bytes() -> bool {
+    #[cfg(test)]
+    return AS_BYTES.get();
+    #[cfg(not(test))]
+    false
 }
 
 /// The first whole instructions of the function at `target`, five bytes or
@@ -385,6 +455,7 @@ pub unsafe fn detour_found(target: usize, end: usize, hook: usize, original: &At
 /// Says which TLS bytes the thunk and its helpers read: the title's TLS
 /// index, and the offsets of the flag and the index bytes in its block.
 pub fn replay_bytes(tls_index: u32, flag_at: usize, index_at: usize) {
+    BYTES_SAID.store(true, Ordering::Relaxed);
     TLS_SLOT.store(tls_index as usize * 8, Ordering::Relaxed);
     FLAG_AT.store(flag_at, Ordering::Relaxed);
     INDEX_AT.store(index_at, Ordering::Relaxed);
@@ -423,6 +494,9 @@ pub fn replayed() -> usize {
 pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, DetourError)> {
     // One stub per function: `mov r11, entry; mov rax, thunk; jmp rax`.
     const STUB: usize = 24;
+    let Some(thunk) = thunk() else {
+        return functions.iter().map(|&(target, ..)| (target, DetourError::NoRoom(target))).collect();
+    };
     let entries: &'static [Entry] = Vec::leak(functions.iter().map(|&(.., dirty)| Entry { original: AtomicUsize::new(0), dirty }).collect());
     let bytes = (functions.len() * STUB).max(1);
     // SAFETY: a fresh allocation of ours.
@@ -436,7 +510,7 @@ pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, D
         code[..2].copy_from_slice(&[0x49, 0xBB]);
         code[2..10].copy_from_slice(&(entry as *const Entry as u64).to_le_bytes());
         code[10..12].copy_from_slice(&[0x48, 0xB8]);
-        code[12..20].copy_from_slice(&(victory_replay_thunk as *const () as u64).to_le_bytes());
+        code[12..20].copy_from_slice(&(thunk as u64).to_le_bytes());
         code[20..22].copy_from_slice(&[0xFF, 0xE0]);
         // SAFETY: inside the allocation above, still writable.
         unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), (stubs + i * STUB) as *mut u8, STUB) };
@@ -475,8 +549,128 @@ pub unsafe fn replay_install(functions: &[(usize, usize, u32)]) -> Vec<(usize, D
 mod tests {
     use super::*;
 
+    /// The tests that set what every thread's thunk and its helpers read take turns.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    unsafe extern "C" {
+        /// This program's own index in a thread's array of TLS blocks.
+        static _tls_index: u32;
+    }
+
+    thread_local! {
+        /// A thread's two bytes, as the title has them in its TLS block: the flag, then the index.
+        static TWO: Cell<[u8; 2]> = const { Cell::new([0, 7]) };
+    }
+
+    /// A function detoured to the thunk, called off a recording thread, runs once for each added slot with that slot's
+    /// index byte in the thread's and the flag set, then once as it was called; the caller gets that last run's answer
+    /// and finds its two bytes as they were. On a recording thread (the flag set) it runs once.
+    fn runs_again() {
+        let two = TWO.with(|two| two.as_ptr() as usize);
+        // SAFETY: a number the C runtime keeps for this program.
+        let tls = unsafe { _tls_index };
+        replay_bytes(tls, 0, 0);
+        let block = block();
+        assert!((block..block + (1 << 20)).contains(&two), "the thread's two bytes are not in its TLS block");
+        replay_bytes(tls, two - block, two - block + 1);
+        replay_for(&[21, 22]);
+        // `mov rax, [rcx]; shl rax, 8; or al, [r8]; mov [rcx], rax; ret`: each run notes the byte at r8 in the word at
+        // rcx, after those of the runs before.
+        let code = [0x48u8, 0x8B, 0x01, 0x48, 0xC1, 0xE0, 0x08, 0x41, 0x0A, 0x00, 0x48, 0x89, 0x01, 0xC3];
+        // SAFETY: a page of ours with that function, made executable and detoured as `replay_install` asks, then
+        // called as the function it is; what it reads and writes is this test's.
+        unsafe {
+            let page = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) as usize;
+            assert_ne!(page, 0);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len());
+            let mut was = 0u32;
+            assert_ne!(VirtualProtect(page as *const _, 0x1000, PAGE_EXECUTE_READ, &mut was), 0);
+            let failed = replay_install(&[(page, page + code.len(), 0)]);
+            assert!(failed.is_empty(), "{failed:?}");
+            let setter = std::mem::transmute::<usize, extern "C" fn(*mut u64, u64, *const u8) -> u64>(page);
+            let index = (two + 1) as *const u8;
+            let mut seen = 0u64;
+            TWO.set([0, 7]);
+            assert_eq!(setter(&mut seen, 0, index), 0x15_16_07, "the last run's answer");
+            assert_eq!(seen, 0x15_16_07, "a run for each added slot, then the thread's own");
+            assert_eq!(TWO.get(), [0, 7], "the thread's bytes after it");
+            TWO.set([1, 9]);
+            seen = 0;
+            assert_eq!(setter(&mut seen, 0, index), 9, "a recording thread's own run");
+            assert_eq!((seen, TWO.get()), (9, [1, 9]));
+            TWO.set([0, 7]);
+        }
+        replay_for(&[]);
+    }
+
+    /// The system unwinds through the thunk: from the first instruction after its prologue, with the stack as the
+    /// prologue leaves it, it gives back the caller's registers, its stack and the address the thunk returns to.
+    fn unwinds(thunk: usize) {
+        use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, RtlLookupFunctionEntry, RtlVirtualUnwind};
+        // (The prologue: the way round for a recording thread, `push rbp; mov rbp, rsp`, four more pushes and
+        // `sub rsp, 100h`; 3Eh bytes in the bytes and in the assembler's alike.)
+        let pc = (thunk + 0x3E) as u64;
+        // 100h bytes of the thunk's own, then r12, rdi, rsi, rbx, rbp and the return address.
+        let mut stack = [0u64; 0x28];
+        stack[0x20..0x26].copy_from_slice(&[0x12, 0xD1, 0x51, 0xB0, 0xB9, 0xAAAA_0000]);
+        let base = stack.as_mut_ptr() as u64;
+        // SAFETY: the system's own unwinder, on a context and a stack of this test's; nothing is run.
+        unsafe {
+            let mut image = 0u64;
+            let entry = RtlLookupFunctionEntry(pc, &mut image, std::ptr::null_mut());
+            assert!(!entry.is_null(), "the system knows no unwinding data for the thunk");
+            let mut context: CONTEXT = std::mem::zeroed();
+            (context.Rip, context.Rsp, context.Rbp) = (pc, base, base + 0x120);
+            let (mut data, mut frame) = (std::ptr::null_mut(), 0u64);
+            RtlVirtualUnwind(0, image, pc, entry, &mut context, &mut data, &mut frame, std::ptr::null_mut());
+            assert_eq!((context.Rip, context.Rsp), (0xAAAA_0000, base + 0x130));
+            assert_eq!((context.R12, context.Rdi, context.Rsi, context.Rbx, context.Rbp), (0x12, 0xD1, 0x51, 0xB0, 0xB9));
+        }
+    }
+
+    /// The thunk as it is in this build (in the native ARM64 one, the bytes: x86-64 code that calls our native
+    /// functions); in the x86-64 build also those bytes, beside the assembler's thunk.
+    #[test]
+    fn a_setter_runs_again_for_each_added_thread_and_the_thunk_unwinds() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        runs_again();
+        unwinds(thunk().expect("the thunk"));
+        #[cfg(target_arch = "x86_64")]
+        {
+            AS_BYTES.set(true);
+            runs_again();
+            unwinds(thunk().expect("the bytes"));
+            AS_BYTES.set(false);
+        }
+    }
+
+    /// The bytes the native ARM64 build has for the thunk are the thunk the assembler made here.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_bytes_are_the_assemblers_thunk() {
+        let names = [
+            ("tls_slot", (&raw const TLS_SLOT) as u64),
+            ("flag_at", (&raw const FLAG_AT) as u64),
+            ("begin", begin as *const () as u64),
+            ("pass", pass as *const () as u64),
+            ("restore", restore as *const () as u64),
+            ("end", end as *const () as u64),
+        ];
+        let blob = &crate::x86_blob::replay::REPLAY;
+        // SAFETY: the thunk's start.
+        assert_eq!(unsafe { crate::x86_blob::same_as_compiled(blob, victory_replay_thunk as *const u8, &names) }, Ok(82));
+        // A word taken for another's is seen: the two offsets, and two of the helpers.
+        for (one, other) in [(0, 1), (2, 4)] {
+            let mut swapped = names;
+            (swapped[one].1, swapped[other].1) = (names[other].1, names[one].1);
+            // SAFETY: as above.
+            assert!(unsafe { crate::x86_blob::same_as_compiled(blob, victory_replay_thunk as *const u8, &swapped) }.is_err());
+        }
+    }
+
     #[test]
     fn replay_passes_use_the_count_captured_by_begin() {
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         let previous_count = ADDED_COUNT.swap(2, Ordering::Relaxed);
         let previous_snapshot = ADDED_SNAPSHOT.with(|snapshot| snapshot.replace(0));
 

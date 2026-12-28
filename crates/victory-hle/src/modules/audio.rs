@@ -911,6 +911,9 @@ fn wake_decoder() {
                 .spawn(|| {
                     // mac (`VICTORY_THREAD_PRIORITY=record_feed`): level with the title's recording threads.
                     super::priority::feed_thread("XMA decoder");
+                    // mac (`VICTORY_THREAD_CLASS`).
+                    #[cfg(windows)]
+                    victory_gpu::thread_class::enter(victory_gpu::thread_class::OwnThread::Xma);
                     loop {
                         // mac (`VICTORY_THREAD_PRIORITY=record_feed`, one load without it): for the line.
                         super::priority::feed_tick();

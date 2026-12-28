@@ -19,6 +19,11 @@ pub(crate) mod metal;
 // mac: told slots made between the submissions (`VICTORY_HEAP_SYNC_AHEAD=1`).
 #[cfg(windows)]
 mod metal_ahead;
+#[cfg(windows)]
+pub(crate) mod slot_late;
+// mac: small syncs by written pages, on their thread (`VICTORY_HEAP_SYNC_SMALL`).
+#[cfg(windows)]
+pub(crate) mod sync_small;
 // Also built for tests, which run where `host` cannot.
 #[cfg(any(windows, test))]
 mod paged;
@@ -541,6 +546,36 @@ pub(crate) fn sync_put_off_at_close() {
     }
 }
 
+/// mac (`VICTORY_SLOT_LATE=close`, [`slot_late`]): makes the slots of plain
+/// buffer views told of so far, on the thread of a list that closes. Never
+/// waits: where a lock is taken the marks stay, and the heap sync before the
+/// submission makes the slots.
+#[cfg(windows)]
+pub(crate) fn sync_told_at_close() {
+    let Ok(heaps) = SHADER_HEAPS.try_read() else { return };
+    for &(start, _, at) in heaps.iter() {
+        // SAFETY: registered heaps are live (removed when dropped).
+        let heap = unsafe { &*(at as *const Heap) };
+        if !reports::uses(start) {
+            continue;
+        }
+        let (Some(twin), Some(step)) = (heap.metal_made(), increment(heap.desc.kind)) else { continue };
+        let (from, step) = (std::time::Instant::now(), u64::from(step));
+        // (Slots in memory that is not mapped keep their marks: the submission passes them by.)
+        let Some(mut closing) = reports::early(start) else { continue };
+        let (ranges, _) = mapped_ranges(std::mem::take(&mut closing.runs), start, step, heap.desc.count);
+        if ranges.is_empty() {
+            continue;
+        }
+        let (made, busy, locks) = slot_late::hold(|| twin.make_told(&ranges, start, step));
+        let record = |index: u32| start + u64::from(index) * step;
+        // (Where BUILDING was busy the next closing list tries again what this one would have made: no texture's slot.)
+        let again = |index| busy != 0 && metal::plain_buffer(record(index));
+        reports::made_early(start, &closing, &ranges, again, |index| !twin.unmade(index, record(index)));
+        slot_late::closed(made, busy, locks, from);
+    }
+}
+
 /// mac (`VICTORY_SAMPLER_SECOND_BIAS=1` with `VICTORY_METAL_AB=bias2`): a
 /// frame was presented; where the half has turned, the sampler slots that
 /// hold a sampler with a second bias are made again for the new half
@@ -620,8 +655,8 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
     let cover_begun = crate::mirror_cover::sync_begins();
     // Held throughout: a heap is not dropped while its slots are made.
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
-    // mac (`VICTORY_HEAP_SYNC_AHEAD=1`; `None` without it): held to the end, so that no slot whose mark the thread
-    // ahead took is still to be written when this sync is done.
+    // mac (`VICTORY_HEAP_SYNC_AHEAD=1` or `VICTORY_SLOT_LATE=close`; `None` without them): held to the end, so that no
+    // slot whose mark the thread ahead or another submission took is still to be written when this sync is done.
     let _ahead = if crate::metal::on() { metal_ahead::call() } else { None };
     for &(start, _, at) in heaps.iter() {
         // SAFETY: registered heaps are live (removed when dropped).
@@ -733,7 +768,7 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
                     if crate::sync_caller::on() && workers > 1 && slots_n >= 2 * crate::sync_caller::SHARE_SLOTS {
                         let parts = caller_shares(&ranges, slots_n);
                         crate::sync_caller::run(parts.len(), workers - 1, |share| twin.sync_ranges(&parts[share], start, step));
-                    } else if ranges.len() >= 4 && workers > 1 {
+                    } else if ranges.len() >= 4 && workers > 1 && !sync_small::alone(slots_n) {
                         use rayon::prelude::*;
                         let chunk = ranges.len().div_ceil(workers);
                         ranges.par_chunks(chunk).for_each(|slice| {
@@ -746,6 +781,10 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
                 twin.sync_forgotten(start, step);
                 // mac: the slots recording put off while BUILDING was busy (`VICTORY_MIRROR_PUT_OFF=1`).
                 twin.sync_put_off();
+                // mac (`VICTORY_SLOT_LATE=close`): some of the slots draws left to this are looked at.
+                if told == reports::Told::Use {
+                    slot_late::look(twin, start, step);
+                }
                 if told != reports::Told::Use && heap.written.is_none() && twin.scan_due(crate::frame::current()) {
                     // mac: a whole scan visits every slot (`VICTORY_MIRROR_COVER=1`).
                     crate::mirror_cover::visited(twin as *const _ as usize, &[(0, heap.desc.count)]);
@@ -1270,10 +1309,21 @@ impl RtvRecord {
         RtvRecord { tag: RTV_TAG, described: 0, resource, desc: [0; 6] }
     }
 
+    /// Tests: a render target view of one level of a 2D texture.
+    pub(crate) fn level(resource: This, format: u32, level: u32) -> Self {
+        RtvRecord { tag: RTV_TAG, described: 1, resource, desc: [format, 4, level, 0, 0, 0] }
+    }
+
     /// Tests: a render target view of `count` slices from `first` of one
     /// level of a 2D array.
     pub(crate) fn slices(resource: This, format: u32, level: u32, first: u32, count: u32) -> Self {
         RtvRecord { tag: RTV_TAG, described: 1, resource, desc: [format, 5, level, first, count, 0] }
+    }
+
+    /// Tests: a depth view of a 2D texture's first level with these
+    /// `D3D12_DSV_FLAGS` (1: read-only depth, 2: read-only stencil).
+    pub(crate) fn depth_view(resource: This, format: u32, flags: u32) -> Self {
+        RtvRecord { tag: RTV_TAG, described: 1, resource, desc: [format, 3, flags, 0, 0, 0] }
     }
 }
 
@@ -1555,7 +1605,47 @@ fn record(handle: u64, view: View) {
     if handle == 0 {
         return;
     }
+    #[cfg(windows)]
+    if crate::record_count::on() {
+        return record_counted(handle, view);
+    }
     record_as(handle, view, crate::mac_switches::view_inline());
+}
+
+/// mac (`VICTORY_RECORD_COUNT=1`, log only): [`record`], the view counted by
+/// its kind, by whether a wrap holds its memory now, and by whether the slot
+/// had the same record.
+#[cfg(windows)]
+fn record_counted(handle: u64, view: View) {
+    use crate::record_count::{Made, held};
+    // (`peek`: nothing is pinned, kept or made resident by the asking.)
+    let held = |address: u64, len: u64| held(crate::metal::memory::peek(address).map(|(_, left)| left), len);
+    let made = match &view {
+        View::Constant(0, _) => Made::Empty,
+        View::Constant(address, size) => Made::Constants(held(*address, u64::from(*size))),
+        View::Shader(0, _) | View::Unordered(0, ..) => Made::Empty,
+        View::Shader(resource, desc) | View::Unordered(resource, _, desc) => match crate::resource::buffer_bytes(*resource as This) {
+            Some((at, len)) => {
+                let (offset, size) = desc.as_ref().map_or((0, len), |d| metal::buffer_range(d, matches!(view, View::Unordered(..)), len));
+                Made::Buffer(held(at as u64 + offset, size))
+            }
+            None => Made::Texture,
+        },
+        View::Placed(unordered, resource, desc) => match (u64::from(desc[10]) | u64::from(desc[11]) << 32, <&[u32; 10]>::try_from(&desc[..10])) {
+            (0, _) => Made::Empty,
+            (address, Ok(d)) if resource[0] == 1 => {
+                let (offset, size) = metal::buffer_range(d, *unordered, u64::from(resource[4]) | u64::from(resource[5]) << 32);
+                Made::Buffer(held(address + offset, size))
+            }
+            _ => Made::Texture,
+        },
+        View::Sampler(_) | View::ConsoleSampler(_) => Made::Sampler,
+    };
+    // SAFETY: the handle is a descriptor slot, at least 16 bytes.
+    let now = || unsafe { (handle as *const [u32; 3]).read_unaligned() };
+    let was = now();
+    record_as(handle, view, crate::mac_switches::view_inline());
+    crate::record_count::view(made, was[0] == VIEW_TAG && was == now(), in_shader_heap(handle));
 }
 
 /// Tests record a view at a slot as the title's calls do.
@@ -1575,6 +1665,9 @@ fn record_as(handle: u64, view: View, inline: crate::mac_switches::ViewInline) {
     {
         // SAFETY: the handle is a descriptor slot, at least 16 bytes.
         unsafe { (handle as *mut [u32; 3]).write_unaligned([VIEW_TAG, i, generation]) };
+        // mac (`VICTORY_SLOT_CACHE`; one load without it): and in the slot's other bytes, its wrap.
+        #[cfg(windows)]
+        metal::slot_cache::recorded(handle, i, generation, &view);
         meter(NAMED_WHOLE, 1);
         #[cfg(windows)]
         mirror(handle);
@@ -1846,6 +1939,12 @@ pub(crate) fn view(handle: u64) -> Option<ViewPin> {
     // SAFETY: the handle is a descriptor slot the title passes back.
     let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
     (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten()
+}
+
+/// mac (`VICTORY_METAL_BARRIER_REACH`): whether a record's words are those of a view, one that is gone too.
+#[cfg(any(windows, test))]
+pub(crate) fn is_views(record: &[u32; 3]) -> bool {
+    record[0] == VIEW_TAG && (record[1] | record[2]) != 0
 }
 
 /// The view recorded at `handle` and the `(generation << 32) | index` key that

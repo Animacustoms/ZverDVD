@@ -4,7 +4,13 @@
 # place for that, the main profile keeps its own.
 # The choice of switches follows WinMac's settings for 16 GB (github.com/sahib453/WinMac 54821e1, GPL-3.0:
 # tools/macos/sets/16gb.txt and tools/macos/play-main-mac.sh); the code behind them is this repository's.
-# Nothing here has been run on a Mac with 16 GB.
+# Nothing here has been run on a Mac with 16 GB. Six switches of the main list were off here until 27 December 2026 for one
+# reason, that they had not run on this profile (VICTORY_METAL_PULL_ONCE, _METAL_STEP_PLACE, _SLOT_NULLS, _ARGS_PLAN,
+# _METAL_PULL_IN_TITLE, _FAULT_PRIORITY); they come from the main list now.
+# (Four lines, VICTORY_PAGER_ARENA_IDLE, VICTORY_TEX_EVICT_UNUSED_MB, VICTORY_METAL_BUF_HEAP_MB and VICTORY_SPILL_SHADERS,
+# are in the main list too since 27 December 2026, with the same values. They stay here, so that this list keeps them
+# whatever becomes of them there. The other three of that group come from the main list: VICTORY_IMAGE_PAGES,
+# VICTORY_METAL_LAZY_STEP_MB, VICTORY_HEAP_TABLES_LAZY.)
 
 # Detailed models of the world reach 0.7 of the title's distance (its own scale is 1).
 VICTORY_LOD_SCALE=0.7
@@ -12,10 +18,21 @@ VICTORY_LOD_SCALE=0.7
 # what missions make of it is not known; 1 is the title's own.
 VICTORY_CROWD_DENSITY=0.5
 VICTORY_TRAFFIC_DENSITY=0.5
-# A share of the output: 1024x576 for 1920x1080, not 1280x720. Not 0.58, WinMac's share: here it makes 1113x626, and
-# one chain of compute passes took 5 ms more at that size (14 December). For the 1280x720 output the launch script
-# sets 0.5 (640x360): this share would make 682x384, a width that is no multiple of 8 either.
-VICTORY_FFX_SCALE=0.533334
+# The picture: drawn at 1024x576, shown at 1664x936 as "play now" shows it (the owner's decision of 27 December 2026; not
+# driven with yet). Until then it was shown at 1920x1080: to have that back, VICTORY_OUTPUT and VICTORY_UI_SIZE 1920x1080 and
+# no VICTORY_PRESENT_ line; the size drawn is the same for both.
+VICTORY_OUTPUT=1664x936
+VICTORY_UI_SIZE=1664x936
+VICTORY_PRESENT_SCALE=screen
+VICTORY_PRESENT_FIT=1
+# A size, not a share of the output: the share of before (0.533334) would make 887x499 of 1664x936. Not 0.58 of 1920x1080,
+# WinMac's share: here it makes 1113x626, and one chain of compute passes took 5 ms more at that size (14 December). The
+# fastest mode is this list with one line over it, tools/macos/zverdvd/speed.txt. For an output of 1280x720 set from outside
+# the launch script sets 0.5 (640x360).
+VICTORY_FFX_SCALE=1024x576
+# Against coloured squares on shop windows, as "play now" has it: render targets share memory only where one holds nearly
+# all of the other. It costs memory, and was seen to matter at 1664x936 only (the owner's decision of 27 December 2026).
+VICTORY_METAL_ALIAS_MOST=1
 # Every texture level is kept, as in the main list: this line is here to win over the script's rule for 24 GB or less.
 VICTORY_METAL_TEX_MIP_DROP=0
 # Texture levels kept for the next time: 320 MiB, not 1024.
@@ -33,13 +50,6 @@ VICTORY_METAL_BUF_HEAP_MB=64
 VICTORY_SPILL_SHADERS=1
 # The title's hang watchdog is off: on a slow Mac the world may load for longer than it allows.
 VICTORY_NO_HANG_WATCHDOG=1
-# Switches of the main list that ran on the Max profile only: off here until they have run on this one. (Its two for
-# the unpacking helper's threads do nothing without the helper, which is off above.)
-VICTORY_METAL_PULL_ONCE=0
-VICTORY_METAL_STEP_PLACE=0
-VICTORY_SLOT_NULLS=0
-VICTORY_ARGS_PLAN=0
-VICTORY_FAULT_PRIORITY=0
-VICTORY_METAL_PULL_IN_TITLE=0
-# Not the main list's record_fixed, which ran on the Max profile only: what this profile ran with.
-VICTORY_THREAD_PRIORITY=record_high
+# (The recording threads' priority is the main list's, VICTORY_THREAD_PRIORITY=record_fixed, since 27 December 2026, the
+# owner's decision. Not measured on a chip with four fast cores. This profile ran with record_high until then: to have that
+# back, a line here, VICTORY_THREAD_PRIORITY=record_high.)

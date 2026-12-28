@@ -18,6 +18,7 @@ fn exchange() -> Mac {
         exchange: true,
         uav_level0: false,
         min_gather: false,
+        cube_arrays: false,
         ..Mac::default()
     }
 }

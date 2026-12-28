@@ -1,7 +1,8 @@
 //! Log only: the title's visibility queries (occlusion and binary
 //! occlusion), a line every 5 s in which it used one. They are all answered
 //! "visible" when resolved (`list.rs`, `query_value`); whether that matters
-//! hangs on whether the title asks at all (WinMac #313). Whether it then
+//! hangs on whether the title asks at all (WinMac #313; answered by the GPU
+//! with `VICTORY_METAL_OCCLUSION_QUERIES=1`, `crate::occlusion`). Whether it then
 //! looks at an answer is not seen here: "resolved" is what it asked to have
 //! written to memory.
 //!
@@ -52,8 +53,13 @@ pub(crate) fn presented() {
     static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
     let over = window(&COUNTS, &mut SINCE.lock().unwrap_or_else(|e| e.into_inner()), Instant::now());
     if let Some([begun, ended, resolved]) = over {
-        tracing::info!(begun, ended, resolved, "visibility queries (all answered visible), 5 s");
+        if crate::occlusion::mode() == crate::occlusion::Mode::On {
+            tracing::info!(begun, ended, resolved, "visibility queries (answered by the GPU's counts), 5 s");
+        } else {
+            tracing::info!(begun, ended, resolved, "visibility queries (all answered visible), 5 s");
+        }
     }
+    crate::occlusion::presented();
 }
 
 #[cfg(test)]

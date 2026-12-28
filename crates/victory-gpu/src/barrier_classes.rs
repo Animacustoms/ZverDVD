@@ -127,7 +127,7 @@ pub(crate) fn class_of(access_before: u32, access_after: u32) -> u8 {
 /// `D3D12_BARRIER_SYNC`: a side's work is a render pass's alone if its sync
 /// is some of draw, index input, vertex shading, pixel shading, depth
 /// stencil, render target, resolve (no sync proves nothing).
-fn render_only(sync: u32) -> bool {
+pub(crate) fn render_only(sync: u32) -> bool {
     const RENDER_ONLY: u32 = 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40 | 0x400;
     sync != 0 && sync & !RENDER_ONLY == 0
 }

@@ -1,0 +1,19 @@
+[package]
+name = "victory-neon"
+description = "BLAKE3's NEON code for the native ARM64 build of the program (ARM64EC), where the blake3 crate builds none."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+publish = false
+build = "build.rs"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+blake3 = "=1.8.7"
+
+# (Outside the workspace: see the root Cargo.toml. A crate that wants BLAKE3's NEON code in the native ARM64 build names
+# this one by its path, and the target is given `--cfg blake3_neon`.)
+[workspace]

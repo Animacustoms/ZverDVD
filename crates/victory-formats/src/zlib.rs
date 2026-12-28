@@ -297,6 +297,21 @@ mod tests {
             tex.truncate(len);
             out.push((format!("blocks {len}"), tex));
         }
+        // A repeat at every distance from 1 to 40, of every length from 3 to 70, between a few bytes of noise: the copy
+        // of a match is where an inflater has code of its own for each processor (NEON in the native ARM64 build).
+        let mut near = Vec::new();
+        for back in 1usize..=40 {
+            for run in 3usize..=70 {
+                for _ in 0..(back + 2) {
+                    near.push(lcg.next() as u8);
+                }
+                for _ in 0..run {
+                    let b = near[near.len() - back];
+                    near.push(b);
+                }
+            }
+        }
+        out.push(("short distances".into(), near));
         out
     }
 

@@ -27,9 +27,18 @@
 //! ([`kept`]), and [`large_line`] which places in the program made the
 //! blocks of 4 MiB or more. Without it an allocation has one test more, of
 //! the byte the choice is read from.
+//!
+//! `VICTORY_OWN_COPY=1` (off by default): the program's `memcpy`, `memmove`,
+//! `memset` and `memcmp` are functions of its own, not the C library's
+//! (`own`; [`own_copy`] says which).
 
 #[cfg(windows)]
 mod large;
+// (x86-64 assembly; the native ARM64 build of the program has the same four in ARM64 code, `own_arm`.)
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod own;
+#[cfg(all(windows, target_arch = "arm64ec"))]
+mod own_arm;
 
 #[cfg(windows)]
 mod imp {
@@ -74,7 +83,7 @@ mod imp {
         c
     }
 
-    const fn wide<const N: usize>(s: &[u8; N]) -> [u16; N] {
+    pub(super) const fn wide<const N: usize>(s: &[u8; N]) -> [u16; N] {
         let mut w = [0u16; N];
         let mut i = 0;
         while i < N {
@@ -86,7 +95,7 @@ mod imp {
 
     /// Whether the variable `name` (NUL-terminated) is `want`, any case, read
     /// without allocating.
-    fn asked(name: &[u16], want: &[u8]) -> bool {
+    pub(super) fn asked(name: &[u16], want: &[u8]) -> bool {
         let mut value = [0u16; 16];
         // SAFETY: a NUL-terminated name and a buffer of `value.len()` units.
         let n = unsafe {
@@ -373,6 +382,18 @@ mod imp {
 
 #[cfg(windows)]
 pub use imp::{Alloc, Held, Kept, held, kept, large_line, line, name};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use own::on as own_copy;
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[doc(hidden)]
+pub use own::assemblers as own_assemblers;
+#[cfg(all(windows, target_arch = "arm64ec"))]
+pub use own_arm::on as own_copy;
+/// `VICTORY_OWN_COPY` in a build that is neither: there are no such functions, so the switch does nothing there.
+#[cfg(all(windows, not(any(target_arch = "x86_64", target_arch = "arm64ec"))))]
+pub fn own_copy() -> bool {
+    false
+}
 
 #[cfg(all(test, windows))]
 mod tests {
@@ -460,7 +481,9 @@ mod tests {
             let running: Vec<_> = (0..3).map(|_| s.spawn(|| vec![1u8; 6 << 20])).collect();
             running.into_iter().map(|t| t.join().unwrap()).collect()
         });
-        assert!(said().contains("; 18.0 MiB in 3 (largest 6.0, by 3 threads) at "), "{}", said());
+        // (The native ARM64 build of the program names no place, `large.rs` says why: its line ends at the "at".)
+        let at = if cfg!(target_arch = "x86_64") { " at " } else { " at" };
+        assert!(said().contains(&format!("; 18.0 MiB in 3 (largest 6.0, by 3 threads){at}")), "{}", said());
         println!("{}", said());
         drop(blocks);
         // More than the table holds: said, and those it held go.
@@ -515,14 +538,23 @@ mod tests {
         assert!(near(end.bytes, before.bytes) && (end.blocks - before.blocks).abs() < 64, "{before:?} {end:?}");
     }
 
-    /// mimalloc takes the structure as described here, and its committed
-    /// bytes go up with what is held (the experiment below has the figures).
+    /// In a process of its own: a test beside it that held much and freed it
+    /// leaves mimalloc committed memory to give out, and its bytes stand
+    /// still (seen: 283 MiB before and after).
     #[test]
     fn mimalloc_says_what_it_keeps() {
         if name() == "system" {
             assert_eq!(kept(), None);
             return;
         }
+        alone("mimallocs_bytes_go_up_with_what_is_held", "");
+    }
+
+    /// mimalloc takes the structure as described here, and its committed
+    /// bytes go up with what is held (the experiment below has the figures).
+    #[test]
+    #[ignore = "run by mimalloc_says_what_it_keeps, in a process of its own"]
+    fn mimallocs_bytes_go_up_with_what_is_held() {
         let before = kept().expect("mimalloc's counts are of the version and size known here");
         assert!(before.committed > 0 && before.reserved >= before.committed, "{before:?}");
         let blocks: Vec<Vec<u8>> = (0..64).map(|_| vec![1u8; MIB as usize]).collect();

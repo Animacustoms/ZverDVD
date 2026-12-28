@@ -246,17 +246,17 @@ mod imp {
 
         /// macOS's count now; `None` off macOS or where it cannot be read.
         pub(crate) fn memory() -> Option<Memory> {
-            #[cfg(target_arch = "x86_64")]
+            #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
             {
                 read()
             }
-            #[cfg(not(target_arch = "x86_64"))]
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "arm64ec")))]
             {
                 None
             }
         }
 
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
         fn read() -> Option<Memory> {
             use std::sync::OnceLock;
             struct Mibs {
@@ -292,7 +292,7 @@ mod imp {
         const HW_MEMSIZE: i32 = 24;
 
         /// The MIB of a sysctl name (`sysctlnametomib`: `{0, 3}`).
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
         fn mib(name: &std::ffi::CStr) -> Option<Vec<i32>> {
             let mut mib = [0i32; 12];
             let name = name.to_bytes();
@@ -311,7 +311,7 @@ mod imp {
         }
 
         /// A sysctl value of exactly `T`'s size.
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
         fn value<T: Copy + Default>(mib: &[i32]) -> Option<T> {
             let mut v = T::default();
             // SAFETY: `v` is valid for its size, and plain data.
@@ -327,6 +327,28 @@ mod imp {
             (len == size_of::<T>()).then_some(v)
         }
 
+        /// `sysctl` in the native ARM64 build of the program (ARM64EC): by the bridge's `arm_side`, as the x86-64 build asks
+        /// in an ARM64 Wine (below); there is no system call of this code's own to make.
+        ///
+        /// # Safety
+        /// `old` is valid for `old_len` bytes and `new` for `new_len`.
+        #[cfg(target_arch = "arm64ec")]
+        unsafe fn sysctl(mib: &[i32], old: *mut u8, old_len: usize, new: *const u8, new_len: usize) -> Option<usize> {
+            use crate::metal::bridge::{ArmSide, arm_side};
+            let asked = ArmSide {
+                op: ArmSide::SYSCTL,
+                target: old as u64,
+                size: old_len as u64,
+                src: new as u64,
+                from_size: new_len as u64,
+                mib: mib.as_ptr() as u64,
+                count: mib.len() as u64,
+                ..ArmSide::default()
+            };
+            // SAFETY: the caller's ranges.
+            unsafe { arm_side(asked) }.filter(|done| done.kr == 0).map(|done| done.size as usize)
+        }
+
         /// `sysctl(2)` (BSD system call 202), the bytes written to `old`.
         ///
         /// # Safety
@@ -334,6 +356,21 @@ mod imp {
         /// this is x86-64 code on macOS (Rosetta).
         #[cfg(target_arch = "x86_64")]
         unsafe fn sysctl(mib: &[i32], old: *mut u8, old_len: usize, new: *const u8, new_len: usize) -> Option<usize> {
+            if crate::watch::crossarch() {
+                use crate::metal::bridge::{ArmSide, arm_side};
+                let asked = ArmSide {
+                    op: ArmSide::SYSCTL,
+                    target: old as u64,
+                    size: old_len as u64,
+                    src: new as u64,
+                    from_size: new_len as u64,
+                    mib: mib.as_ptr() as u64,
+                    count: mib.len() as u64,
+                    ..ArmSide::default()
+                };
+                // SAFETY: the caller's ranges.
+                return unsafe { arm_side(asked) }.filter(|done| done.kr == 0).map(|done| done.size as usize);
+            }
             const SYS_SYSCTL: u64 = 0x0200_0000 | 202;
             let mut len = old_len;
             let failed: u8;

@@ -8,20 +8,44 @@ struct FoldersView: View {
 
     var body: some View {
         let t = model.t
+        Within(most: model.room) { content(t) }
+            .dressed()
+            .environment(\.locale, model.lang.locale)
+            .task {
+                // (A game still closing is named among what a run lacks.)
+                while Snapshot.folder == nil, !Task.isCancelled {
+                    await model.lookForOthers()
+                    try? await Task.sleep(for: .seconds(3))
+                }
+            }
+    }
+
+    private func content(_ t: Loc) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            GroupBox(t("main.folders")) { paths(t) }
-            GroupBox(t("run.title")) { run(t) }
+            // (On a low screen this scrolls, and the buttons under it stay in sight.)
+            ViewThatFits(in: .vertical) {
+                boxes(t)
+                ScrollView { boxes(t) }
+            }
             HStack {
                 Button(t("run.open_logs")) { model.openLogs() }
                 Button(t("run.copy_command")) { model.copyCommand() }
+                if SetupModel.source != nil, model.engine == nil, !model.running {
+                    Button(t("setup.open")) { dismiss(); model.setup.openByHand() }
+                }
                 Spacer()
                 Button(t("bench.close")) { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }
         .padding(16)
         .frame(width: 730)
-        .keygen()
-        .environment(\.locale, model.lang.locale)
+    }
+
+    private func boxes(_ t: Loc) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            GroupBox(t("main.folders")) { paths(t) }
+            GroupBox(t("run.title")) { run(t) }
+        }
     }
 
     private func paths(_ t: Loc) -> some View {
@@ -29,6 +53,9 @@ struct FoldersView: View {
             PathRow(t: t, title: t("main.repo"), path: Binding(get: { model.settings.repoRoot }, set: { model.settings.repoRoot = $0; model.reloadCatalog() }),
                     wine: "", placeholder: t("main.repo.placeholder")) {
                 model.choose(file: false, start: model.settings.repoRoot)
+            }
+            if SetupModel.source == nil, model.engine == nil {
+                Text(t("setup.none_here")).font(.caption).foregroundStyle(Look.dim).fixedSize(horizontal: false, vertical: true)
             }
             PathRow(t: t, title: t("main.game"), path: $model.settings.exePath, wine: model.exeWine, placeholder: t("paths.exe.placeholder")) {
                 model.choose(file: true, start: model.settings.exePath, types: ["exe"])
@@ -45,6 +72,15 @@ struct FoldersView: View {
             } else {
                 Text(t("main.data.none", model.dataFolder)).font(.caption).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
             }
+            // Either button chooses a folder, and with that this is no longer said.
+            if let other = model.otherSaves {
+                Text(t("main.data.other", other.folder, other.count)).font(.caption).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button(t("main.data.other.use")) { model.settings.dataDir = other.folder }
+                    Button(t("main.data.other.stay")) { model.settings.dataDir = model.dataFolder }
+                }
+                .disabled(model.running)
+            }
         }
     }
 
@@ -59,10 +95,12 @@ struct FoldersView: View {
                 }
             }
             if let e = model.lastExit { Text(e).foregroundStyle(model.failed ? Look.claw : Look.dim) }
-            Text(t("main.profile.note", ScriptProfile.title(model.profile), model.scriptValues.count))
-                .font(.caption).foregroundStyle(Look.dim).fixedSize(horizontal: false, vertical: true)
+            if model.script != nil {
+                Text(t("main.profile.note", model.mode.title, model.modeValues.count))
+                    .font(.caption).foregroundStyle(Look.dim).fixedSize(horizontal: false, vertical: true)
+            }
             // (Only said: the mode is never changed for anyone.)
-            if model.hasEco, model.mode != .pro, ScriptProfile.suggestsEco(memory: model.mac.memoryBytes) {
+            if model.hasEco, !model.isEco, ScriptProfile.suggestsEco(memory: model.mac.memoryBytes) {
                 Text(t("main.profile.suggest", Int(model.mac.memoryBytes / 1_073_741_824)))
                     .font(.caption).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
             }

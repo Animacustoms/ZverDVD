@@ -200,6 +200,7 @@ fn host_override(module: *mut c_void, name: *const u8) -> Option<*mut c_void> {
     let len = host::get_module_file_name_w(module, path.as_mut_ptr(), path.len() as u32) as usize;
     let path = String::from_utf16_lossy(&path[..len.min(path.len())]);
     let file = path.rsplit('\\').next()?;
+    super::computer_name::bound(file, &symbol, "GetProcAddress");
     crate::registry::lookup(file, &symbol).map(|address| address as *mut c_void)
 }
 
@@ -430,7 +431,6 @@ mod host {
     use std::ffi::c_void;
 
     use windows_sys::Win32::Foundation::{FreeLibrary, SetLastError};
-    use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
     use windows_sys::Win32::System::LibraryLoader::{
         DisableThreadLibraryCalls, GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA,
         GetModuleHandleW, GetProcAddress, LoadLibraryExA, LoadLibraryExW,
@@ -544,20 +544,9 @@ mod host {
 
     /// Our caller's callers, as `module+rva`.
     pub(super) fn callers() -> String {
-        let mut frames = [std::ptr::null_mut(); 12];
-        // SAFETY: fills at most `frames.len()` return addresses.
-        let n = unsafe {
-            RtlCaptureStackBackTrace(
-                2,
-                frames.len() as u32,
-                frames.as_mut_ptr(),
-                std::ptr::null_mut(),
-            )
-        };
-        let names: Vec<_> = frames[..usize::from(n)]
-            .iter()
-            .map(|&f| victory_loader::locate(f as usize))
-            .collect();
+        let mut frames = [0; 12];
+        let n = victory_gpu::stack::callers(2, &mut frames);
+        let names: Vec<_> = frames[..n].iter().map(|&f| victory_loader::locate(f)).collect();
         names.join(" < ")
     }
 
@@ -671,7 +660,7 @@ mod tests {
             return;
         };
         // (Once for the process; this exe's own static TLS has index 0.)
-        if let Err(why) = victory_loader::set_tls_direct_key(key) {
+        if let Err(why) = victory_loader::set_tls_direct_key(key, victory_gpu::crossarch()) {
             assert_eq!(why, "a key is given already");
         }
         // The block's address as title code finds it without the switch: `[gs:58h][0]`.
@@ -679,7 +668,10 @@ mod tests {
             let array: *const usize;
             // SAFETY: reads TEB.ThreadLocalStoragePointer, then its first element.
             unsafe {
+                #[cfg(target_arch = "x86_64")]
                 std::arch::asm!("mov {}, gs:[0x58]", out(reg) array);
+                #[cfg(target_arch = "arm64ec")]
+                std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array);
                 array.read()
             }
         };

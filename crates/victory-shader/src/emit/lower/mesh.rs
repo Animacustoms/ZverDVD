@@ -2,7 +2,7 @@
 
 use super::{Attr, Bin, Cast, HashMap, Lower, SigElement, V, Val, Why, pred};
 use crate::emit::mesh_size;
-use crate::emit::bitcode::Term;
+use crate::emit::bitcode::{Rmw, Term};
 use crate::emit::shader::{Mesh, PULL_INDEX_BYTES, PULL_PART, PULL_RECORD, PULL_RECORD_BYTES, PULL_RING, Shader};
 
 /// Semantic key `(UPPERCASE_NAME, index)` -> 4-bit absolute channel mask of
@@ -913,10 +913,12 @@ impl Lower<'_> {
     /// primitive as the title exports it (three 9-bit indices ten bits
     /// apart; bit 31: culled). In the current block (the program's first)
     /// this thread's position becomes NaNs, which no test of the end holds
-    /// for, and its primitive a culled one.
+    /// for, and its primitive a culled one. A counted form has a dword more,
+    /// 0 here, for [`Lower::pull_cull_groups`].
     pub(super) fn pull_cull_begin(&mut self) {
         let threads = self.s.threads.expect("mesh")[0];
-        let arr = self.s.m.array(5 * threads, self.s.t.i32);
+        let counted = self.x.mac.mesh_pull_cull == 2;
+        let arr = self.s.m.array(5 * threads + u32::from(counted), self.s.t.i32);
         let g = self.s.m.global("pull_cull", arr, 3);
         self.pull_cull = Some(g);
         // (In the entry block, for the end.)
@@ -934,6 +936,46 @@ impl Lower<'_> {
         let p = self.pull_cull_primitive(c);
         let culled = self.s.m.i32(0x8000_0000);
         self.s.m.store(c, p, culled);
+        if counted {
+            let (at, zero) = (self.s.m.i32(5 * threads), self.s.m.i32(0));
+            let p = self.s.m.element(c, g, at);
+            self.s.m.store(c, p, zero);
+        }
+    }
+
+    /// Mac (`Mac::mesh_pull_cull` 2), in block `b` of the program's end, which
+    /// every thread comes to once: whether this thread is the one that counts
+    /// its group, as one with a triangle of the title's and none left, as one
+    /// with a triangle of the title's, as one with none. `live`: the title
+    /// kept this thread's primitive; `drop`: it is not drawn; `on`: the
+    /// switch is on for the draw (else no group is counted). Each thread adds
+    /// itself, its `live` and its not `drop` to one dword of the group's
+    /// memory, ten bits each (a group has 128 threads at most): the one that
+    /// brings the first to the group's threads has them all, without another
+    /// barrier.
+    fn pull_cull_groups(&mut self, b: usize, live: V, drop: V, on: V) -> [V; 3] {
+        let g = self.pull_cull.expect("the group's memory");
+        let threads = self.s.threads.expect("mesh")[0];
+        let (zero, one, ten, twenty) = (self.s.m.i32(0), self.s.m.i32(1), self.s.m.i32(10), self.s.m.i32(20));
+        let (a_live, a_kept, low) = (self.s.m.i32(1 << 10), self.s.m.i32(1 << 20), self.s.m.i32(0x3FF));
+        let lives = self.s.m.select(b, live, a_live, zero);
+        let keeps = self.s.m.select(b, drop, zero, a_kept);
+        let mine = self.s.m.bin(b, Bin::Add, lives, one);
+        let mine = self.s.m.bin(b, Bin::Add, mine, keeps);
+        let (at, n) = (self.s.m.i32(5 * threads), self.s.m.i32(threads));
+        let p = self.s.m.element(b, g, at);
+        let before = self.s.m.atomic(b, Rmw::Add, p, mine);
+        let sum = self.s.m.bin(b, Bin::Add, before, mine);
+        let came = self.s.m.bin(b, Bin::And, sum, low);
+        let last = self.s.m.cmp(b, pred::EQ, came, n);
+        let last = self.s.m.bin(b, Bin::And, last, on);
+        let lives = self.s.m.bin(b, Bin::LShr, sum, ten);
+        let lives = self.s.m.bin(b, Bin::And, lives, low);
+        let kept = self.s.m.bin(b, Bin::LShr, sum, twenty);
+        let (some, none) = (self.s.m.cmp(b, pred::NE, lives, zero), self.s.m.cmp(b, pred::EQ, lives, zero));
+        let gone = self.s.m.cmp(b, pred::EQ, kept, zero);
+        let with = self.s.m.bin(b, Bin::And, last, some);
+        [self.s.m.bin(b, Bin::And, with, gone), with, self.s.m.bin(b, Bin::And, last, none)]
     }
 
     /// Mac (`Mac::mesh_pull_cull`): where this thread's primitive is in the
@@ -1117,13 +1159,15 @@ impl Lower<'_> {
         if self.x.mac.mesh_pull_cull == 2 {
             // The cells past the ring's end (dword 14 of the record has
             // their byte): looked at, left out as outside, as facing away
-            // (and not outside).
+            // (and not outside); and groups, each once
+            // (`Lower::pull_cull_groups`).
             let at = self.s.m.i32(56);
             let cells = self.raw_dword(record, at);
             let t = self.s.m.bool(true);
             let inside = self.s.m.bin(b, Bin::Xor, outside, t);
             let back = self.s.m.bin(b, Bin::And, back, inside);
-            for (k, counted) in [seen, out, back].into_iter().enumerate() {
+            let [gone, with, without] = self.pull_cull_groups(b, live, drop, on);
+            for (k, counted) in [seen, out, back, gone, with, without].into_iter().enumerate() {
                 let guarded = self.begin_guarded(Some(counted));
                 let c = self.cur;
                 let (off, add, one) = (self.s.m.i32(4 * k as u32), self.s.m.i32(0), self.s.m.i32(1));

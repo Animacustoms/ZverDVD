@@ -51,7 +51,9 @@ use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use crate::{HleModule, hle_export};
+use crate::HleModule;
+#[cfg(target_arch = "x86_64")]
+use crate::hle_export;
 
 /// The switch.
 pub(crate) const SWITCH: &str = "VICTORY_SLEEP_DIRECT";
@@ -123,6 +125,9 @@ pub(crate) fn mark_audio_thread() {
     if on() {
         AUDIO.with(|a| a.set(true));
     }
+    // mac (`VICTORY_IMPORT_COUNT=1`, log only): its calls of the C library are counted apart.
+    #[cfg(windows)]
+    victory_gpu::import_count::sound_thread();
 }
 
 /// What a `Sleep(ms)` on this thread does.
@@ -269,10 +274,26 @@ extern "system" fn sleep(ms: u32, caller: usize) {
 /// The title's import: the return address is on the stack only here, before
 /// any frame of ours (the title may jump here from a function of its own:
 /// it is then that one's caller).
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[unsafe(naked)]
 extern "system" fn Sleep(_ms: u32) {
     core::arch::naked_asm!("mov rdx, [rsp]", "jmp {f}", f = sym sleep)
+}
+
+/// The import in the native ARM64 build of the program (ARM64EC), where the routine above cannot be compiled: the same
+/// instruction as x86-64 code in memory of ours (`victory_loader::x86_stub`), which goes on to [`sleep`] with the return
+/// address. Without memory for it, [`Sleep`] below, which knows no caller.
+#[cfg(all(windows, target_arch = "arm64ec"))]
+fn sleep_entry() -> usize {
+    use victory_loader::x86_stub::{Into, passing_return};
+    passing_return(Into::Rdx, sleep as *const () as usize).unwrap_or(Sleep as *const () as usize)
+}
+
+/// (ARM64EC, where there is no memory for the import's own code: a sleep whose caller is not known.)
+#[cfg(all(windows, target_arch = "arm64ec"))]
+#[allow(non_snake_case)]
+extern "system" fn Sleep(ms: u32) {
+    sleep(ms, 0)
 }
 
 #[cfg(windows)]
@@ -280,7 +301,10 @@ pub(crate) fn module() -> HleModule {
     HleModule {
         name: "sleep_direct",
         dlls: &["kernel32.dll", "kernelbase.dll", "api-ms-win-core-synch-*"],
+        #[cfg(target_arch = "x86_64")]
         exports: vec![hle_export!(Sleep)],
+        #[cfg(target_arch = "arm64ec")]
+        exports: vec![crate::HleExport { name: "Sleep", address: sleep_entry() }],
     }
 }
 
@@ -296,8 +320,8 @@ mod tests {
     /// The import's `Sleep` hands on where its call returns to, called
     /// outright and jumped to from a function that ends in it (as the
     /// recording task's does: then it is that one's caller), and the sleep
-    /// takes its time.
-    #[cfg(windows)]
+    /// takes its time. (x86-64 assembly: not in the native ARM64 build's tests.)
+    #[cfg(all(windows, target_arch = "x86_64"))]
     #[test]
     fn the_import_hands_on_the_return_address() {
         /// `Sleep(ecx)` by a jump.

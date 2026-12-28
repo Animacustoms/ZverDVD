@@ -56,8 +56,8 @@ fn dir() -> Option<&'static Path> {
         )?;
         eprintln!(
             "victory-metal: conversion cache in {} (converter {})",
-            dir.display(),
-            crate::msc::library_path().unwrap_or_else(|| "not loaded".into())
+            shown(&dir.to_string_lossy()),
+            crate::msc::library_path().map_or_else(|| "not loaded".into(), |lib| shown(&lib))
         );
         let swept = dir.clone();
         let _ = std::thread::Builder::new()
@@ -74,6 +74,16 @@ fn dir() -> Option<&'static Path> {
         Some(dir)
     })
     .as_deref()
+}
+
+/// `path` for the log: from the home folder on with `~` (it holds the
+/// account's name, and logs are attached to bug reports).
+fn shown(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    match path.strip_prefix(home.trim_end_matches('/')) {
+        Some(rest) if home.len() > 1 && rest.starts_with('/') => format!("~{rest}"),
+        _ => path.to_owned(),
+    }
 }
 
 /// [`dir`]'s rule.
@@ -306,7 +316,7 @@ fn report(dir: &Path) {
     if (read + converted).is_multiple_of(250) {
         eprintln!(
             "victory-metal: conversion cache {}: {read} read, {converted} converted",
-            dir.display()
+            shown(&dir.to_string_lossy())
         );
     }
 }

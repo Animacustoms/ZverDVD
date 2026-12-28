@@ -15,14 +15,26 @@ mod host;
 // mac: which variables the program reads (`VICTORY_ENV_READS=1`, log only).
 pub mod env_reads;
 pub mod modules;
+// macOS port: `VICTORY_MOUSE=full`, the title's own keyboard and mouse (from
+// larp-macos 7ee22266, GPL-3.0-or-later).
+#[cfg(windows)]
+mod full;
+// macOS port: `VICTORY_MOUSE=direct`, the mouse taken straight to the camera,
+// the menus and the map (from Florida v0.10.2, GPL-3.0-or-later).
+#[cfg(windows)]
+pub mod mouse;
 // macOS port: `VICTORY_PROMPTS`, PlayStation symbols in place of the
 // title's Xbox button pictures (from vodka-macos e64c6ae, GPL-3.0).
 pub mod prompts;
 mod registry;
 pub mod runtime;
 mod stream_watch;
+#[cfg(test)]
+mod title_image;
 
 pub use host::HostPolicy;
+#[cfg(target_arch = "arm64ec")]
+pub use host::title_copies_by;
 pub use registry::{HleExport, HleModule, registry};
 pub use victory_gpu::console;
 
@@ -52,7 +64,9 @@ impl HleResolver {
 impl ImportResolver for HleResolver {
     fn resolve(&self, dll: &str, symbol: &ImportSymbol) -> Resolution {
         // Ordinal imports look up `#n`.
-        if let Some(address) = registry::lookup(dll, &symbol.to_string()) {
+        let name = symbol.to_string();
+        modules::computer_name::bound(dll, &name, "import");
+        if let Some(address) = registry::lookup(dll, &name) {
             return Resolution::Found {
                 address,
                 provenance: Provenance::Hle,

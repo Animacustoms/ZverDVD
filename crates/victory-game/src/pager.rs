@@ -10,7 +10,7 @@
 //! written (`apps/victory` `pager.rs`), so it is used only where the
 //! executable matches it.
 //!
-//! Only offsets and short byte patterns of the build are stored here
+//! Only offsets, hashes and short byte patterns of the build are stored here
 //! (docs/asset-policy.md).
 
 /// A title function replaced whole: its name (for what is said), its
@@ -103,37 +103,18 @@ const PAGER: Pager = Pager {
     window_b: 0x9E1_DAD0,
 };
 
-/// ours: the first 24 bytes of each of the five entries in this build's
-/// image, in the table's order (the init, the map's allocation and release,
-/// the span's encoding, the readback's destination), read from the image's
-/// file by a review of 22 December. The source compares the 5 to 8 bytes of
+/// ours: the first [`SIGNATURE_LEN`] bytes of each of the five entries in this
+/// build's image, by the first 16 digits of their BLAKE3, in the table's order
+/// (the init, the map's allocation and release, the span's encoding, the
+/// readback's destination). The source compares the 5 to 8 bytes of
 /// [`Entry::entry`] alone, which are pushes that hundreds of functions
 /// begin with; these run on into each function's own first instructions
 /// (a RIP-relative operand among them), so another build with a function
 /// that begins alike at the same offset does not pass. They are compared
 /// before anything is written into the image.
-pub const SIGNATURES: [[u8; 24]; 5] = [
-    [
-        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x40, 0x48, 0x83, 0x3d, 0x99, 0x19, 0xfb, 0x07,
-        0x00, 0x74,
-    ],
-    [
-        0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xcf, 0x48, 0x8d, 0x0d, 0x85, 0x34, 0x07, 0x07, 0x48, 0x89, 0xd6,
-        0xe8, 0xe5,
-    ],
-    [
-        0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x89, 0xcd, 0x48, 0x8d, 0x0d,
-        0x7e, 0x0d,
-    ],
-    [
-        0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x35, 0x90, 0x01, 0xe2, 0x04, 0x48, 0x8b, 0x05, 0x91, 0x01, 0xe2,
-        0x04, 0x48,
-    ],
-    [
-        0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x48, 0x0f, 0xb6, 0x79, 0x0f, 0x48, 0x89, 0xce, 0x48, 0x83, 0xff,
-        0x37, 0x77,
-    ],
-];
+pub const SIGNATURES: [&str; 5] =
+    ["1dccee335afb1e89", "cd29c299a4e1035f", "b5d79f0f116d3087", "0d165f2be2b58c3a", "2a66217484e84d75"];
+pub const SIGNATURE_LEN: usize = 24;
 
 /// The built-in table. Every entry is compared before anything is written
 /// (`apps/victory` `pager.rs`), so it is used only where the executable

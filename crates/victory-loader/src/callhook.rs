@@ -93,7 +93,7 @@ fn after_code(after: usize) -> Vec<u8> {
 }
 
 /// Our code on a fresh page near `near_to`, made executable.
-fn place(near_to: usize, code: &[u8]) -> Result<usize> {
+pub(crate) fn place(near_to: usize, code: &[u8]) -> Result<usize> {
     if code.len() > 4096 {
         bail!("hook thunk too large");
     }
@@ -106,6 +106,14 @@ fn place(near_to: usize, code: &[u8]) -> Result<usize> {
         bail!("VirtualProtect(hook thunk) failed: {}", std::io::Error::last_os_error());
     }
     Ok(page as usize)
+}
+
+/// mac (`VICTORY_MOUSE=full`): the address of a thunk near `near_to` that runs
+/// `before`, then the function at `target`: for a pointer to that function,
+/// as in a vtable. It stays for the whole run. From larp-macos (7ee22266,
+/// crates/larp-loader/src/callhook.rs, GPL-3.0-or-later).
+pub fn call_thunk(near_to: usize, target: usize, before: Before) -> Result<usize> {
+    place(near_to, &before_thunk(before as usize, &[], target))
 }
 
 /// Writes `bytes` over the code at `at`.
@@ -142,12 +150,40 @@ fn rel32(from_end: usize, to: usize) -> Result<[u8; 4]> {
 /// # Safety
 /// `site` is mapped title code that no thread runs yet.
 pub unsafe fn redirect_call(site: usize, target: usize, before: Before) -> Result<()> {
+    // SAFETY: the caller's promises.
+    unsafe { redirect_call_to(site, target, &before_thunk(before as usize, &[], target)) }
+}
+
+/// mac (`VICTORY_SHADOW_FAR`): called before the hooked code with the saved
+/// registers and the `rsi` the code has at the call.
+pub type BeforeRsi = unsafe extern "C" fn(*mut Regs, *mut u8);
+
+/// mac: [`redirect_call`] with a routine that is also given the caller's
+/// `rsi`, which the thunk does not save (a routine keeps it, as any function
+/// does).
+///
+/// # Safety
+/// As [`redirect_call`].
+pub unsafe fn redirect_call_rsi(site: usize, target: usize, before: BeforeRsi) -> Result<()> {
+    let mut thunk = before_thunk(before as usize, &[], target);
+    // `rdx` is saved by now, and holds the routine's second argument.
+    let call = thunk.windows(2).position(|w| w == [0x48, 0xB8]).expect("mov rax, before");
+    thunk.splice(call..call, [0x48, 0x89, 0xF2]); // mov rdx, rsi
+    // SAFETY: the caller's promises.
+    unsafe { redirect_call_to(site, target, &thunk) }
+}
+
+/// Redirects the `call target` at `site` to `thunk`, on a page of its own.
+///
+/// # Safety
+/// As [`redirect_call`].
+unsafe fn redirect_call_to(site: usize, target: usize, thunk: &[u8]) -> Result<()> {
     // SAFETY: the caller's mapped code.
     let found = unsafe { std::slice::from_raw_parts(site as *const u8, 5) };
     if !is_call_to(found, site, target) {
         bail!("bytes at {site:#x} are {found:02x?}, not a call to {target:#x}");
     }
-    let thunk = place(site, &before_thunk(before as usize, &[], target))?;
+    let thunk = place(site, thunk)?;
     let mut call = vec![0xE8];
     call.extend(rel32(site + 5, thunk)?);
     // SAFETY: the caller's promise.

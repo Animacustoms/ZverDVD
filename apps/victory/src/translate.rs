@@ -3,8 +3,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use victory_shader::emit::host::{self, Host};
@@ -442,63 +443,73 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
     let seen = Mutex::new(HashSet::new());
     // Containers already cached, translated now, refused now.
     let counts = [const { AtomicUsize::new(0) }; 3];
+    // mac: programs left out, the longest one that ended, and files or folders not read: said at the end, if any.
+    let left_out = LeftOut::new(limit(std::env::var("VICTORY_TRANSLATE_LIMIT").ok().as_deref()));
+    let longest = Mutex::new((Duration::ZERO, String::new()));
+    let mut unread = 0;
     for root in &paths {
-        for entry in walkdir::WalkDir::new(root)
-            .into_iter()
-            .filter_map(Result::ok)
-        {
+        for entry in walkdir::WalkDir::new(root) {
+            let Ok(entry) = entry else {
+                unread += 1;
+                continue;
+            };
             if !entry.file_type().is_file() || entry.metadata().map_or(0, |m| m.len()) > MAX_FILE {
                 continue;
             }
             let Ok(data) = std::fs::read(entry.path()) else {
+                unread += 1;
                 continue;
             };
             let jobs = sources(&data);
-            let next = AtomicUsize::new(0);
+            let pass = Pass::new(&left_out, threads, jobs.len());
+            let translate = |job: &Source| {
+                let Some(bytes) = job.bytes() else { return };
+                // As the title passes it: the container's own size
+                // (a raw source runs on to the end of the file).
+                let size = bytes.get(0x18..0x1c).map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4")) as usize);
+                let container = &bytes[..size.min(bytes.len())];
+                let hash = blake3::hash(container);
+                if !lock(&seen).insert(hash) {
+                    return;
+                }
+                let one = Instant::now();
+                // mac: one program that panics, or that does not end, does not hold up the others.
+                let own = container.to_vec();
+                let made = pass.program(&hash.to_hex()[..16], std::thread::Builder::new(), move || {
+                    let (done, cached) = victory_gpu::shader_cache::host_shader(&own);
+                    (done.is_ok(), cached)
+                });
+                let Some((ok, cached)) = made else { return };
+                {
+                    let mut longest = lock(&longest);
+                    if one.elapsed() > longest.0 {
+                        *longest = (one.elapsed(), hash.to_hex()[..16].to_string());
+                    }
+                }
+                let k = if cached {
+                    0
+                } else if ok {
+                    1
+                } else {
+                    2
+                };
+                counts[k].fetch_add(1, Ordering::Relaxed);
+                tracing::debug!(
+                    hash = %&hash.to_hex()[..16],
+                    ms = one.elapsed().as_millis() as u64,
+                    cached,
+                    ok,
+                    "warm-up"
+                );
+            };
             std::thread::scope(|s| {
-                let workers: Vec<_> = (0..threads.min(jobs.len()))
-                    .map(|_| {
-                        s.spawn(|| {
-                            while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                                let Some(bytes) = job.bytes() else { continue };
-                                // As the title passes it: the container's own size
-                                // (a raw source runs on to the end of the file).
-                                let size = bytes.get(0x18..0x1c).map_or(0, |b| {
-                                    u32::from_le_bytes(b.try_into().expect("4")) as usize
-                                });
-                                let container = &bytes[..size.min(bytes.len())];
-                                let hash = blake3::hash(container);
-                                if !lock(&seen).insert(hash) {
-                                    continue;
-                                }
-                                let one = std::time::Instant::now();
-                                let (done, cached) =
-                                    victory_gpu::shader_cache::host_shader(container);
-                                let k = if cached {
-                                    0
-                                } else if done.is_ok() {
-                                    1
-                                } else {
-                                    2
-                                };
-                                counts[k].fetch_add(1, Ordering::Relaxed);
-                                tracing::debug!(
-                                    hash = %&hash.to_hex()[..16],
-                                    ms = one.elapsed().as_millis() as u64,
-                                    cached,
-                                    ok = done.is_ok(),
-                                    "warm-up"
-                                );
-                            }
-                        })
-                    })
-                    .collect();
+                let workers = pass.start(s, &jobs, &translate);
                 let [c, t, r] = &counts;
                 report(
                     entry.path(),
                     jobs.len(),
                     "containers",
-                    &next,
+                    &pass.next,
                     started,
                     &workers,
                     || {
@@ -512,6 +523,9 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
                     },
                 );
             });
+            if let Some(why) = left_out.ended.get() {
+                anyhow::bail!("{why}: the rest is not translated");
+            }
         }
     }
     let [cached, translated, refused] = counts.map(AtomicUsize::into_inner);
@@ -528,6 +542,16 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
         cached + translated + refused,
         started.elapsed().as_secs_f64()
     );
+    let (longest, hash) = longest.into_inner().unwrap_or_else(|e| e.into_inner());
+    if !hash.is_empty() {
+        println!("longest      {:.1} s ({hash})", longest.as_secs_f64());
+    }
+    if let Some(line) = left_out.line() {
+        println!("{line}");
+    }
+    if unread > 0 {
+        println!("not read     {unread} files or folders");
+    }
     if pipelines {
         crate::prebuild::run(&paths, threads)?;
     }
@@ -551,7 +575,9 @@ pub(crate) fn report<T>(
         return;
     }
     let terminal = std::io::stderr().is_terminal();
-    let every = std::time::Duration::from_secs(if terminal { 1 } else { 10 });
+    // mac: `VICTORY_REPORT_EVERY=<seconds>` where a script reads the lines and shows them (forjavi-play.sh).
+    let asked = std::env::var("VICTORY_REPORT_EVERY").ok().and_then(|v| v.trim().parse().ok()).filter(|s| (1..=60).contains(s));
+    let every = std::time::Duration::from_secs(if terminal { 1 } else { asked.unwrap_or(10) });
     let line = || {
         // `next` counts jobs handed out; a worker still running holds one.
         let busy = workers.iter().filter(|w| !w.is_finished()).count();
@@ -998,6 +1024,203 @@ fn tally_structured(program: &ir::Program, s: &structure::Structured, t: &mut Ta
     }
 }
 
+/// mac: how long the warm-up waits for one program before it says so, and, once every thread has one that takes longer,
+/// for any of them to end: `VICTORY_TRANSLATE_LIMIT=<seconds>`, 120 unset or not a number, no end with 0.
+fn limit(asked: Option<&str>) -> Option<Duration> {
+    let seconds = asked.and_then(|v| v.trim().parse().ok()).unwrap_or(120);
+    (seconds > 0).then(|| Duration::from_secs(seconds))
+}
+
+/// The programs a warm-up left out, and whether it has to end.
+struct LeftOut {
+    limit: Option<Duration>,
+    panicked: AtomicUsize,
+    /// The threads of those given up on. A thread cannot be ended from outside: it goes on, to its end or the process's, and
+    /// keeps a core and its memory (one was seen to take 2 GB).
+    given_up: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Why the warm-up ends before its time: it is then no whole one, and must not pass for one.
+    ended: OnceLock<String>,
+}
+
+impl LeftOut {
+    fn new(limit: Option<Duration>) -> Self {
+        Self { limit, panicked: AtomicUsize::new(0), given_up: Mutex::default(), ended: OnceLock::new() }
+    }
+
+    fn seconds(&self) -> u64 {
+        self.limit.unwrap_or_default().as_secs()
+    }
+
+    /// Of `threads`, those no program given up on still has.
+    fn free(&self, threads: usize) -> usize {
+        threads.saturating_sub(lock(&self.given_up).iter().filter(|t| !t.is_finished()).count())
+    }
+
+    /// The warm-up ends: no thread is left for the programs still to come.
+    fn no_thread_left(&self) {
+        let _ = self.ended.set(format!("every thread has a program whose translation does not end within {} s (named above)", self.seconds()));
+    }
+
+    /// The line at the end, if any was left out. (One line, its number first: forjavi-play.sh takes it from there.)
+    fn line(&self) -> Option<String> {
+        let (panicked, given_up) = (self.panicked.load(Ordering::Relaxed), lock(&self.given_up).len());
+        let mut line = format!("left out     {} programs (named above): the translator panicked on {panicked}", panicked + given_up);
+        if given_up > 0 {
+            line += &format!(", {given_up} did not end within {} s", self.seconds());
+        }
+        (panicked + given_up > 0).then_some(line)
+    }
+}
+
+/// The threads that go through one file's programs, each with one at a time.
+///
+/// A program that takes longer than the limit keeps its thread, and the others go on: no more translations are at work than
+/// threads were asked for, and a slow one that ends after all is as good as any. On a slow Mac a sound program can take
+/// longer than the limit. Only when every thread has such a program, and none of them ends for as long again, are they given
+/// up on. With programs still to come that ends the warm-up; at the file's end they are left out and it goes on.
+struct Pass<'a> {
+    left_out: &'a LeftOut,
+    threads: usize,
+    jobs: usize,
+    /// The next job to take.
+    next: AtomicUsize,
+    state: Mutex<PassState>,
+}
+
+#[derive(Default)]
+struct PassState {
+    /// Threads that have not come to the end of the jobs.
+    at_work: usize,
+    /// Those of them whose program takes longer than the limit.
+    late: usize,
+    /// Since when that is all of them, with none ending.
+    all_late: Option<Instant>,
+    /// The late ones are given up on.
+    over: bool,
+}
+
+/// A thread's place in its [`Pass`], given back however the thread ends.
+struct Place<'a>(&'a Pass<'a>);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.change(|state| state.at_work -= 1);
+    }
+}
+
+impl<'a> Pass<'a> {
+    fn new(left_out: &'a LeftOut, threads: usize, jobs: usize) -> Self {
+        let free = left_out.free(threads);
+        if free == 0 && jobs > 0 {
+            left_out.no_thread_left();
+        }
+        let threads = free.min(jobs);
+        let state = Mutex::new(PassState { at_work: threads, ..PassState::default() });
+        Self { left_out, threads, jobs, next: AtomicUsize::new(0), state }
+    }
+
+    /// The threads, each taking the next of `jobs` for `one` until none is left or the warm-up ends.
+    fn start<'s, J: Sync>(
+        &'s self,
+        s: &'s std::thread::Scope<'s, '_>,
+        jobs: &'s [J],
+        one: &'s (impl Fn(&J) + Sync),
+    ) -> Vec<std::thread::ScopedJoinHandle<'s, ()>> {
+        let work = move || {
+            let _place = Place(self);
+            while let Some(job) = jobs.get(self.next.fetch_add(1, Ordering::Relaxed)) {
+                if self.left_out.ended.get().is_some() {
+                    break;
+                }
+                one(job);
+            }
+        };
+        (0..self.threads).map(|_| s.spawn(work)).collect()
+    }
+
+    fn change(&self, change: impl FnOnce(&mut PassState)) {
+        let mut state = lock(&self.state);
+        change(&mut state);
+        if state.late > 0 && state.late == state.at_work {
+            state.all_late.get_or_insert_with(Instant::now);
+        } else {
+            state.all_late = None;
+        }
+    }
+
+    /// Whether the late programs are given up on.
+    fn over(&self, limit: Duration) -> bool {
+        let mut state = lock(&self.state);
+        if !state.over && state.all_late.is_some_and(|since| since.elapsed() >= limit) {
+            state.over = true;
+            if self.next.load(Ordering::Relaxed) < self.jobs {
+                self.left_out.no_thread_left();
+            }
+        }
+        state.over
+    }
+
+    /// Runs `work`, the translation of the program `hash`, on a thread of its own made by `builder` and waits for it, one of
+    /// [`Self::start`]'s threads. None if the program is left out, which the log then says.
+    fn program<T: Send + 'static>(
+        &self,
+        hash: &str,
+        builder: std::thread::Builder,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+        let left_out = self.left_out;
+        let (tell, told) = sync_channel(1);
+        let thread = match builder.spawn(move || {
+            let _ = tell.send(work());
+        }) {
+            Ok(thread) => thread,
+            Err(error) => {
+                tracing::warn!(hash, %error, "warm-up: no thread for the program: the warm-up ends");
+                let _ = left_out.ended.set(format!("no thread could be made for a program ({error})"));
+                return None;
+            }
+        };
+        let began = Instant::now();
+        let mut answer = match left_out.limit {
+            Some(limit) => told.recv_timeout(limit),
+            None => told.recv().map_err(RecvTimeoutError::from),
+        };
+        if let (Err(RecvTimeoutError::Timeout), Some(limit)) = (&answer, left_out.limit) {
+            tracing::warn!(hash, seconds = left_out.seconds(), "warm-up: the translation takes long; the other threads go on");
+            self.change(|state| state.late += 1);
+            let look = (limit / 10).clamp(Duration::from_millis(1), Duration::from_secs(1));
+            while matches!(answer, Err(RecvTimeoutError::Timeout)) && !self.over(limit) {
+                answer = told.recv_timeout(look);
+            }
+            // (One that ended just as it was given up on.)
+            if let Ok(made) = told.try_recv() {
+                answer = Ok(made);
+            }
+            self.change(|state| state.late -= 1);
+        }
+        match answer {
+            Ok(made) => {
+                if left_out.limit.is_some_and(|limit| began.elapsed() > limit) {
+                    tracing::info!(hash, seconds = began.elapsed().as_secs(), "warm-up: the long translation has ended");
+                }
+                Some(made)
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                left_out.panicked.fetch_add(1, Ordering::Relaxed);
+                tracing::warn!(hash, "warm-up: the translator panicked; the program is left out");
+                None
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                let seconds = began.elapsed().as_secs();
+                tracing::warn!(hash, seconds, "warm-up: the translation does not end; the program is left out");
+                lock(&left_out.given_up).push(thread);
+                None
+            }
+        }
+    }
+}
+
 /// The worker threads to use: `--jobs`, else one per core.
 fn thread_count(jobs: Option<usize>) -> usize {
     jobs.unwrap_or_else(|| std::thread::available_parallelism().map_or(4, |n| n.get()))
@@ -1009,6 +1232,177 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use super::{LeftOut, Pass, limit, lock};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Arc, Mutex};
+    use std::thread::Builder;
+    use std::time::{Duration, Instant};
+
+    const LIMIT: Option<Duration> = Some(Duration::from_millis(300));
+    /// Where the test does something meanwhile, on a Mac that may be busy.
+    const LONGER: Option<Duration> = Some(Duration::from_secs(3));
+
+    fn until(what: impl Fn() -> bool) {
+        let began = Instant::now();
+        while !what() {
+            assert!(began.elapsed() < Duration::from_secs(60), "waited for a minute");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// Goes through `count` programs as the warm-up does; `work` is given a program's number and `state`, which the test
+    /// has too. Returns those that ended, about in that order, and the most at work at once.
+    fn go<S: Send + Sync + 'static>(
+        pass: &Pass<'_>,
+        count: usize,
+        state: &Arc<S>,
+        work: fn(usize, &S),
+        meanwhile: impl FnOnce(),
+    ) -> (Vec<usize>, usize) {
+        let jobs: Vec<usize> = (0..count).collect();
+        let (ended, at_work, most) = (Mutex::new(Vec::new()), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let one = |&k: &usize| {
+            let (state, at_work, most) = (state.clone(), at_work.clone(), most.clone());
+            let made = pass.program(&k.to_string(), Builder::new(), move || {
+                most.fetch_max(at_work.fetch_add(1, SeqCst) + 1, SeqCst);
+                work(k, &state);
+                at_work.fetch_sub(1, SeqCst);
+                k
+            });
+            lock(&ended).extend(made);
+        };
+        std::thread::scope(|s| {
+            let _workers = pass.start(s, &jobs, &one);
+            meanwhile();
+        });
+        (ended.into_inner().unwrap(), most.load(SeqCst))
+    }
+
+    /// One slow program has its thread to itself, the others go on beside it, never more than the threads there are, and it
+    /// is translated like them.
+    #[test]
+    fn one_slow_program_holds_up_no_other() {
+        let left = LeftOut::new(LONGER);
+        let pass = Pass::new(&left, 2, 20);
+        let quick = Arc::new(AtomicUsize::new(0));
+        // Program 0 ends only when all the others have; the last of them waits for it to be late.
+        let late = Arc::new((quick, AtomicBool::new(false)));
+        let told = late.clone();
+        let (ended, most) = go(
+            &pass,
+            20,
+            &late,
+            |k, (quick, late)| match k {
+                0 => until(|| quick.load(SeqCst) == 19),
+                19 => {
+                    until(|| late.load(SeqCst));
+                    quick.fetch_add(1, SeqCst);
+                }
+                _ => drop(quick.fetch_add(1, SeqCst)),
+            },
+            || {
+                until(|| lock(&pass.state).late > 0);
+                told.1.store(true, SeqCst);
+            },
+        );
+        assert_eq!((ended.len(), most), (20, 2));
+        assert_eq!((left.line(), left.ended.get()), (None, None));
+    }
+
+    /// Every thread has a slow one, and one of them ends: the warm-up goes on and leaves nothing out.
+    #[test]
+    fn one_of_all_slow_programs_that_ends_is_enough() {
+        let left = LeftOut::new(LONGER);
+        let pass = Pass::new(&left, 2, 10);
+        let state = Arc::new((AtomicBool::new(false), AtomicUsize::new(0)));
+        let told = state.clone();
+        let (ended, most) = go(
+            &pass,
+            10,
+            &state,
+            |k, (all_late, done)| {
+                match k {
+                    0 => until(|| all_late.load(SeqCst)),
+                    1 => until(|| done.load(SeqCst) == 9),
+                    _ => {}
+                }
+                done.fetch_add(1, SeqCst);
+            },
+            || {
+                until(|| lock(&pass.state).all_late.is_some());
+                told.0.store(true, SeqCst);
+            },
+        );
+        assert_eq!((ended.len(), ended[0], most), (10, 0, 2));
+        assert_eq!((left.line(), left.ended.get()), (None, None));
+    }
+
+    /// No thread's program ends: the warm-up ends as a failure, and nothing more is begun.
+    #[test]
+    fn no_thread_left_ends_the_warm_up() {
+        let left = LeftOut::new(LIMIT);
+        let pass = Pass::new(&left, 2, 10);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (ended, most) = go(&pass, 10, &stop, |_, stop| until(|| stop.load(SeqCst)), || {});
+        assert_eq!((ended, most), (vec![], 2));
+        assert!(left.ended.get().unwrap().contains("does not end within 0 s"));
+        assert_eq!(left.line().unwrap(), "left out     2 programs (named above): the translator panicked on 0, 2 did not end within 0 s");
+        stop.store(true, SeqCst);
+        until(|| left.free(2) == 2);
+    }
+
+    /// The file's last program does not end: it alone is left out, and the next file has the threads that are free.
+    #[test]
+    fn the_last_program_without_an_end_is_left_out() {
+        let left = LeftOut::new(LIMIT);
+        let stop = Arc::new(AtomicBool::new(false));
+        let last = |k: usize, stop: &AtomicBool| {
+            if k == 9 {
+                until(|| stop.load(SeqCst));
+            }
+        };
+        let (ended, _) = go(&Pass::new(&left, 2, 10), 10, &stop, last, || {});
+        assert_eq!((ended.len(), left.ended.get()), (9, None));
+        assert_eq!(left.line().unwrap(), "left out     1 programs (named above): the translator panicked on 0, 1 did not end within 0 s");
+        let (ended, most) = go(&Pass::new(&left, 2, 5), 5, &stop, |_, _| {}, || {});
+        assert_eq!((ended.len(), most, left.ended.get()), (5, 1, None));
+        // Its thread was the only one: there is none for a file more. (An empty one needs none.)
+        assert_eq!((Pass::new(&left, 1, 0).threads, left.ended.get()), (0, None));
+        assert_eq!(Pass::new(&left, 1, 5).threads, 0);
+        assert!(left.ended.get().is_some());
+        stop.store(true, SeqCst);
+        until(|| left.free(2) == 2);
+    }
+
+    /// A program on which the translator panics is left out and counted, and the next one is translated; also with no limit.
+    #[test]
+    fn a_panic_leaves_one_program_out() {
+        for limit in [LIMIT, None] {
+            let left = LeftOut::new(limit);
+            let (ended, _) = go(&Pass::new(&left, 1, 3), 3, &Arc::new(()), |k, ()| assert_ne!(k, 1, "as asked"), || {});
+            assert_eq!((ended, left.ended.get()), (vec![0, 2], None));
+            assert_eq!(left.line().unwrap(), "left out     1 programs (named above): the translator panicked on 1");
+        }
+    }
+
+    /// Without room for a thread nothing was tried: that ends the warm-up as a failure, and is no program left out.
+    #[test]
+    fn no_room_for_a_thread_ends_the_warm_up() {
+        let left = LeftOut::new(LIMIT);
+        let pass = Pass::new(&left, 1, 1);
+        assert_eq!(pass.program("a", Builder::new().stack_size(1 << 60), || 7), None);
+        assert!(left.ended.get().unwrap().starts_with("no thread could be made"));
+        assert_eq!(left.line(), None);
+    }
+
+    #[test]
+    fn the_limit_is_120_seconds_unless_asked() {
+        assert_eq!(limit(None), Some(Duration::from_secs(120)));
+        assert_eq!(limit(Some("no")), Some(Duration::from_secs(120)));
+        assert_eq!(limit(Some(" 30 ")), Some(Duration::from_secs(30)));
+        assert_eq!(limit(Some("0")), None);
+    }
+
     /// Shader dumps are game-derived, so a dump directory in the repo is refused.
     #[test]
     fn emit_dump_inside_repo_is_refused() {

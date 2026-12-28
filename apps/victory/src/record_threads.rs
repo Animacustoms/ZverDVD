@@ -32,6 +32,9 @@
 use std::ops::Range;
 
 pub mod install;
+/// The installation's routines as bytes, for the native ARM64 build (`tools/macos/x86-blobs.py` writes it).
+#[cfg(any(target_arch = "arm64ec", test))]
+mod x86_blob;
 
 use victory_game::record_threads::RecordThreads;
 use victory_loader::relocate::{self, MoveError, Moved, Site};

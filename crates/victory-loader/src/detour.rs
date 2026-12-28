@@ -76,7 +76,7 @@ pub enum DetourError {
 /// The 32-bit displacement that takes a five-byte jump or call at `target`
 /// to `hook`: to the hook itself where it is in reach, else to a relay
 /// (`jmp [rip+0]; <hook>`) in a page of ours near `target`.
-fn reach(target: usize, hook: usize) -> Result<i32, DetourError> {
+pub(crate) fn reach(target: usize, hook: usize) -> Result<i32, DetourError> {
     let aim = |to: usize| i32::try_from(to as i64 - (target + 5) as i64).ok();
     if let Some(jump) = aim(hook) {
         return Ok(jump);

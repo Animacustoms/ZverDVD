@@ -20,9 +20,9 @@ public struct ScriptProfile: Sendable, Equatable {
     public static let ecoName = "zverdvd_eco"
     public static let names = [name, ecoName]
 
-    /// What a profile is called in the window, in every language: by Apple's chips it is for. The names above are
-    /// the script's and the files', and are not shown (but in the command, which has to be the one that runs).
-    public static func title(_ name: String) -> String { name == ecoName ? "Pro" : "Max" }
+    /// What a profile is called in the window, in every language: by the mode that is it and nothing more. The names above
+    /// are the script's and the files', and are not shown (but in the command, which has to be the one that runs).
+    public static func title(_ name: String) -> String { name == ecoName ? "Balanced" : "Quality" }
     /// The size the game is rendered at for `output` with `share` of each side (VICTORY_FFX_SCALE; nil: the game's
     /// own 2/3), as the game has it: each side multiplied in `Float` and cut to a whole number (resolution.rs,
     /// render_size).
@@ -122,23 +122,41 @@ public struct ScriptProfile: Sendable, Equatable {
         return (before, after)
     }
 
+    /// What the script sets by the Wine that runs: nothing under Rosetta 2; in the ARM64 one two switches, and with the native
+    /// victory.exe its own unpacking of textures. `given`: what is known of the mouse, for with it the
+    /// x86-64 victory.exe runs there (the script's rule for the time being, its `not_yet`; a test compares the two).
+    static func lines(of wine: Engine.Kind, given: [String: String]) -> [String: String] {
+        guard wine == .arm64 else { return [:] }
+        var lines = ["VICTORY_OWN_COPY": "1", "VICTORY_METAL_BARRIER_SPLIT": "1"]
+        if (given[Controls.variable] ?? "0").filter({ $0 != " " && $0 != "\t" }) == "0" { lines["VICTORY_BCPACK_FAST"] = "wide" }
+        return lines
+    }
+
     /// What a run gets from the profile on a Mac with `memory` bytes, for `console`, when `outside` is set
     /// already: the list and the rules, without what `outside` names (the script leaves those as they are).
-    /// `output`: the output's size chosen, where it is not in `outside`: zverdvd_eco renders at half of a 1280x720
-    /// one (the script's rule; its list's share would make 682x384, a width that is no multiple of 8).
+    /// `output`: the output's size chosen, where it is not in `outside`: for one of 1280x720 zverdvd_eco renders at half of it,
+    /// with the interface of that size, and without VICTORY_AMBIENT_POINTS if what is drawn is that half (the script's rule).
+    /// `wine`: the Wine that runs; `passed`: what the launcher passes, which is not left out of the answer as `outside` is,
+    /// but has a part in which victory.exe runs.
     public func environment(memory: UInt64, outside: [String: String] = [:], console: String = "series-s",
-                            output: String? = nil) -> [String: String] {
+                            output: String? = nil, wine: Engine.Kind = .rosetta, passed: [String: String] = [:]) -> [String: String] {
         var over = over
-        if !over.isEmpty, (outside["VICTORY_OUTPUT"] ?? output) == "1280x720" { over["VICTORY_FFX_SCALE"] = "0.5" }
+        if !over.isEmpty, (outside["VICTORY_OUTPUT"] ?? output) == "1280x720" {
+            (over["VICTORY_FFX_SCALE"], over["VICTORY_UI_SIZE"]) = ("0.5", "1280x720")
+            let drawn = outside["VICTORY_FFX_SCALE"] ?? passed["VICTORY_FFX_SCALE"] ?? "0.5"
+            if ["0.5", "640x360"].contains(drawn) { over["VICTORY_AMBIENT_POINTS"] = "0" }
+        }
         var list = values
         if console != "series-s" {
             for name in Self.seriesSOnly { list.removeValue(forKey: name) }
         }
         // (To the list and the rules the lines over them are as if set from outside.)
         let own = over.filter { outside[$0.key] == nil }
+        let wines = Self.lines(of: wine, given: own.merging(passed) { _, set in set }.merging(outside) { _, set in set })
         let outside = outside.merging(own) { set, _ in set }
         let (before, after) = Self.rules(memory: memory, outside: outside, list: list)
         var v = before.merging(own) { _, line in line }
+        for (name, value) in wines where outside[name] == nil { v[name] = value }
         for (name, value) in list where outside[name] == nil && v[name] == nil { v[name] = value }
         for (name, value) in after { v[name] = value }
         return v

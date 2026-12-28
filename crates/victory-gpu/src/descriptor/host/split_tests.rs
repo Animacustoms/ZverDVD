@@ -60,6 +60,7 @@ impl Title {
     /// Writes `record` (none: zeros) into slot `index`, its first 16 bytes
     /// (the tag, the view and its generation) in one store, as the title's
     /// 32-byte stores land them.
+    #[cfg(target_arch = "x86_64")]
     pub(super) fn write(&self, index: u32, record: Option<&[u32; 8]>) {
         use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_storeu_si128};
         let zeros = [0u32; 8];
@@ -70,6 +71,21 @@ impl Title {
         unsafe {
             _mm_storeu_si128(to.add(1), _mm_loadu_si128(from.add(1)));
             _mm_storeu_si128(to, _mm_loadu_si128(from));
+        }
+    }
+
+    /// The same two stores of 16 bytes, the second half first, in the native ARM64 build of the program (the test
+    /// writes as the title would; the title itself is x86-64 code in either build).
+    #[cfg(target_arch = "arm64ec")]
+    pub(super) fn write(&self, index: u32, record: Option<&[u32; 8]>) {
+        use std::arch::aarch64::{vld1q_u8, vst1q_u8};
+        let zeros = [0u32; 8];
+        let from = record.unwrap_or(&zeros).as_ptr().cast::<u8>();
+        let to = self.at(index) as *mut u8;
+        // SAFETY: as above.
+        unsafe {
+            vst1q_u8(to.add(16), vld1q_u8(from.add(16)));
+            vst1q_u8(to, vld1q_u8(from));
         }
     }
 }

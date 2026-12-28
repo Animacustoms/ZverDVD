@@ -27,7 +27,6 @@ use windows_sys::Wdk::System::Threading::{
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LocalFree};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_INTEGER_AMD64, GetThreadContext, ReadProcessMemory,
-    RtlLookupFunctionEntry,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, MODULEENTRY32W, Module32FirstW, Module32NextW, TH32CS_SNAPMODULE,
@@ -108,6 +107,9 @@ const WAITS: [(&str, &[&str]); 2] = [
 /// the first profile).
 const IO: [(&str, &[&str]); 1] = [("ntdll.dll", &["NtReadFile", "NtReadFileScatter"])];
 const STUB: u64 = 0x20;
+/// mac: the same for a call's ARM64EC stub ([`ec_stub`]): six instructions,
+/// and the next call's follow.
+const STUB_EC: u64 = 0x1c;
 /// mac: threads that live in one call into Wine's Unix side and wait there
 /// nearly all the time; a sample of theirs in the image their thread
 /// started in is a wait (mmdevapi's `timer_loop_func`, which calls the
@@ -809,9 +811,8 @@ impl Sampler {
         if let Some(&start) = self.functions.get(&rip) {
             return start;
         }
-        let mut image = 0;
-        // SAFETY: a lookup; no thread of ours is stopped now.
-        let entry = unsafe { RtlLookupFunctionEntry(rip, &mut image, null_mut()) };
+        // (No thread of ours is stopped now.)
+        let (entry, image) = walk::function_entry(rip);
         let start = if entry.is_null() {
             0
         } else {
@@ -1247,7 +1248,74 @@ fn stands_still(last: u64, same: u32, rip: u64, outside: bool) -> bool {
     outside && rip != 0 && rip == last && same + 1 >= SAME_AFTER
 }
 
-/// The stubs of the kernel calls `calls` names, by module.
+/// mac: in an ARM64 Wine a system library has each call twice: the x86-64
+/// stub that is exported, and ARM64EC code, which the emulator goes to
+/// instead and where a waiting thread stands. By the stub's address in the
+/// image at `base`, its twin's (the image's own table of redirections, for
+/// the emulator); empty for any other image.
+fn ec_twins(base: u64) -> HashMap<u32, u32> {
+    let words = |at: u64, n: usize| -> Option<Vec<u32>> {
+        let bytes = read(at, 4 * n)?;
+        Some(bytes.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().expect("4 bytes"))).collect())
+    };
+    let list = || -> Option<HashMap<u32, u32>> {
+        let pe = base + u64::from(words(base + 0x3c, 1)?[0]);
+        // The load configuration: the 11th data directory of a PE32+ header.
+        let config = words(pe + 24 + 112 + 8 * 10, 1)?[0];
+        if config == 0 {
+            return None;
+        }
+        let config = base + u64::from(config);
+        // Its `CHPEMetadataPointer`, if it is long enough to have one.
+        if words(config, 1)?[0] < 0xd0 {
+            return None;
+        }
+        let at = words(config + 0xc8, 2)?;
+        let metadata = u64::from(at[0]) | u64::from(at[1]) << 32;
+        if metadata == 0 {
+            return None;
+        }
+        // `IMAGE_ARM64EC_METADATA`: the redirections and their number.
+        let metadata = words(metadata, 14)?;
+        let (table, count) = (metadata[4], metadata[13] as usize);
+        if count > 1 << 16 {
+            return None;
+        }
+        let pairs = words(base + u64::from(table), 2 * count)?;
+        Some(pairs.chunks_exact(2).map(|p| (p[0], p[1])).collect())
+    };
+    if crate::watch::crossarch() { list().unwrap_or_default() } else { HashMap::new() }
+}
+
+/// mac: where a thread in the kernel call whose x86-64 stub is at `stub`
+/// stands in the call's ARM64EC code at `twin`: there, or, for a call the
+/// library wraps (`NtReadFile`), at the stub that code calls. Told by the
+/// call's number, which is the same in both.
+fn ec_stub(stub: u64, twin: u64) -> Option<u64> {
+    let words = |at: u64, n: usize| -> Option<Vec<u32>> {
+        let bytes = read(at, 4 * n)?;
+        Some(bytes.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().expect("4 bytes"))).collect())
+    };
+    // mov r10, rcx; mov eax, <number>.
+    let [0x4c, 0x8b, 0xd1, 0xb8, low, high, 0, 0] = read(stub, 8)?[..] else {
+        return None;
+    };
+    // mov x8, #<number>; mov x9, x30.
+    let wanted = [0xd280_0008 | u32::from(u16::from_le_bytes([low, high])) << 5, 0xaa1e_03e9];
+    let code = words(twin, 128)?;
+    if code.starts_with(&wanted) {
+        return Some(twin);
+    }
+    code.iter().enumerate().filter(|&(_, word)| word >> 26 == 0b10_0101).find_map(|(i, word)| {
+        // bl: 26 bits of words from here, with a sign.
+        let by = i64::from((word << 6) as i32 >> 6) * 4;
+        let to = (twin + 4 * i as u64).wrapping_add_signed(by);
+        (words(to, 2)? == wanted).then_some(to)
+    })
+}
+
+/// The stubs of the kernel calls `calls` names, by module, and their
+/// ARM64EC twins ([`ec_twins`]).
 fn stubs(calls: &[(&str, &[&str])]) -> Vec<(u64, u64)> {
     let mut list = Vec::new();
     for &(dll, names) in calls {
@@ -1257,12 +1325,18 @@ fn stubs(calls: &[(&str, &[&str])]) -> Vec<(u64, u64)> {
         if module.is_null() {
             continue;
         }
+        let base = module as usize as u64;
+        let twins = ec_twins(base);
         for name in names {
             let c = format!("{name}\0");
             // SAFETY: a loaded module and a terminated name.
             if let Some(f) = unsafe { GetProcAddress(module, c.as_ptr()) } {
                 let at = f as usize as u64;
                 list.push((at, at + STUB));
+                let twin = u32::try_from(at.wrapping_sub(base)).ok().and_then(|rva| twins.get(&rva));
+                if let Some(at) = twin.and_then(|&twin| ec_stub(at, base + u64::from(twin))) {
+                    list.push((at, at + STUB_EC));
+                }
             }
         }
     }
@@ -1374,7 +1448,8 @@ fn exports(base: u64, size: u64) -> Vec<(u32, String)> {
     list().unwrap_or_default()
 }
 
-#[cfg(test)]
+// (They count loops of x86-64 instructions and step over x86-64 traps: not in the native ARM64 build's tests.)
+#[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
     use crate::profile::Filter;
@@ -1479,9 +1554,7 @@ mod tests {
 
     /// The image range of the function at `f`, by its unwind data.
     fn range_of(f: usize) -> (u64, u64) {
-        let mut image = 0;
-        // SAFETY: a lookup of our own code.
-        let entry = unsafe { RtlLookupFunctionEntry(f as u64, &mut image, null_mut()) };
+        let (entry, image) = walk::function_entry(f as u64);
         assert!(!entry.is_null());
         // SAFETY: the table entry just found.
         let (begin, end) = unsafe { ((*entry).BeginAddress, (*entry).EndAddress) };

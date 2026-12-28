@@ -311,6 +311,28 @@ fn pool_pages(from: usize, to: usize) -> Option<Vec<(usize, [usize; 2])>> {
     MAPPED_PAGES.get()?(from, to, &mut pages).then_some(pages)
 }
 
+/// mac (`VICTORY_METAL_BARRIER_REACH`, `crate::barrier_reach`): how often the
+/// title's page table changed. `victory_hle` tells of a change with the
+/// table's lock held, so pages asked for after the count was read are of
+/// that count or a later one.
+static PAGES_STATE: AtomicU64 = AtomicU64::new(0);
+
+/// `victory_hle` maps or unmaps physical pages of the title's, its page
+/// table's lock held.
+pub fn pages_changed() {
+    PAGES_STATE.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+}
+
+pub(crate) fn pages_state() -> u64 {
+    PAGES_STATE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The pages of `[from, to)` that show a physical one, by [`MappedPages`]:
+/// none before the title's first physical page. `None`: the table is busy.
+pub(crate) fn pages_under(from: usize, to: usize) -> Option<Vec<(usize, [usize; 2])>> {
+    if MAPPED_PAGES.get().is_none() { Some(Vec::new()) } else { pool_pages(from, to) }
+}
+
 /// A title texture at an address of the pool.
 #[derive(Clone, Copy)]
 struct Member {
@@ -369,13 +391,22 @@ pub(crate) fn heaps_bytes() -> u64 {
     HEAPS[1].load(Relaxed)
 }
 
-/// Where a member's texture lies, the bytes laid out for it, and what it
+/// Where a member's texture lies, the bytes laid out for it, how many of
+/// them (the last) are room behind it (`super::atomic_room`), and what it
 /// was laid out as: kind, format, width, height, depth, layers, levels and
 /// samples.
 struct Place {
     offset: u64,
     size: u64,
+    room: u64,
     shape: [u64; 8],
+}
+
+impl Place {
+    /// The end of the texture itself.
+    fn end(&self) -> u64 {
+        self.offset + self.size - self.room
+    }
 }
 
 fn shape(a: &TextureArgs) -> [u64; 8] {
@@ -552,9 +583,11 @@ pub(crate) fn place(memory: usize, args: &TextureArgs) -> Option<(Arc<PoolHeap>,
     };
     // Only a texture of the description laid out is placed. Another resource the title made at the address
     // (another format or shape) gets memory of its own, as before; with more usage than the member had when laid
-    // out (one made again for a resource that writes it) it is placed if it still fits.
+    // out (one made again for a resource that writes it) it is placed if it still fits, with the room it needs.
     let fits = shape(args) == place.shape
-        && m.heap_texture_size(args).is_some_and(|(size, align)| size <= place.size && place.offset.is_multiple_of(align));
+        && m.heap_texture_size(args).is_some_and(|(size, align)| {
+            size.saturating_add(super::atomic_room::behind(m, args, size)) <= place.size && place.offset.is_multiple_of(align)
+        });
     if !fits {
         COUNT[UNLIKE].fetch_add(1, Relaxed);
         return None;
@@ -577,10 +610,10 @@ pub(crate) fn behind(memory: usize) -> Option<Vec<(u64, u64, u64, u64)>> {
 
 fn behind_in(places: &HashMap<usize, Place>, memory: usize) -> Option<Vec<(u64, u64, u64, u64)>> {
     let it = places.get(&memory)?;
-    let end = it.offset + it.size;
+    let end = it.end();
     let mut after: Vec<_> = places
         .iter()
-        .filter(|&(&at, p)| at != memory && p.offset < end + 3 * it.size && p.offset + p.size > end)
+        .filter(|&(&at, p)| at != memory && p.offset < end + 3 * (end - it.offset) && p.end() > end)
         .map(|(_, p)| (p.offset.saturating_sub(end), p.shape[1], p.shape[2], p.shape[3]))
         .collect();
     after.sort_unstable();
@@ -609,6 +642,8 @@ fn lay_out(
     let pages = pool_pages(range.0, range.1).ok_or(Why::Busy)?;
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut sized: Vec<(u64, u64)> = Vec::new();
+    // mac (`VICTORY_METAL_ATOMIC_ROOM`; 0 without it): the bytes of each that are room behind it.
+    let mut rooms: Vec<u64> = Vec::new();
     let mut shapes: Vec<[u64; 8]> = Vec::new();
     for (&address, member) in known.range(range.0..range.1) {
         let Some((args, true)) = args_for(&member.desc) else { continue };
@@ -619,13 +654,17 @@ fn lay_out(
         // With `VICTORY_METAL_RT_LAZY_USAGE` a target is made at first without shader write and pixel format
         // views, and Metal may ask more bytes or a coarser alignment for that one than for the one with them
         // (on the M1 Max a 64x64 RGBA8 target: 16512 bytes aligned to 128 against 16384): room for either.
-        if super::rt_usage::lazy() {
+        // (And with `VICTORY_METAL_RT_LAZY_UNORDERED`.)
+        if super::rt_usage::lazy() || super::rt_unordered::on() {
             let Some((lazy_size, lazy_align)) = m.heap_texture_size(&TextureArgs { usage: args.usage & !(2 | 0x10), ..args }) else { continue };
             size = size.max(lazy_size);
             align = align.max(lazy_align);
         }
+        // With its room it is one piece to the packing: what shares no memory with it lies behind both.
+        let room = super::atomic_room::behind(m, &args, size);
         spans.push((address, member.end));
-        sized.push((size, align));
+        sized.push((size.saturating_add(room), align));
+        rooms.push(room);
         shapes.push(shape(&args));
     }
     // One the title gave no pages has no memory of the pool's.
@@ -648,9 +687,13 @@ fn lay_out(
     } else {
         vec![false; ones.len()]
     };
-    let (offsets, top) = pack(&ones, |a, b| {
-        !alone[a] && !alone[b] && common[with_pages[a]][with_pages[b]].overlap(rule(), bytes(a).min(bytes(b)))
-    });
+    let share =
+        |a: usize, b: usize| !alone[a] && !alone[b] && common[with_pages[a]][with_pages[b]].overlap(rule(), bytes(a).min(bytes(b)));
+    let (offsets, top) = pack(&ones, share);
+    if super::atomic_room::on() {
+        let bare: Vec<(u64, u64)> = with_pages.iter().zip(&ones).map(|(&i, one)| (one.0 - rooms[i], one.1)).collect();
+        super::atomic_room::laid_out(with_pages.iter().map(|&i| rooms[i]), top, pack(&bare, share).1);
+    }
     if crate::switch::on("VICTORY_METAL_ALIAS_REPORT") {
         let report = Report { spans: &spans, shapes: &shapes, laid: &with_pages, ones: &ones, offsets: &offsets, common: &common };
         for line in report.lines() {
@@ -700,7 +743,7 @@ fn lay_out(
     let places = with_pages
         .iter()
         .enumerate()
-        .map(|(k, &i)| (spans[i].0, Place { offset: offsets[k], size: ones[k].0, shape: shapes[i] }))
+        .map(|(k, &i)| (spans[i].0, Place { offset: offsets[k], size: ones[k].0, room: rooms[i], shape: shapes[i] }))
         .collect();
     Ok(Layout { range, placement, heap, places, pages: pages_mark(&pages) })
 }
@@ -1042,6 +1085,28 @@ pub(crate) fn test_pages(pages: Vec<(usize, [usize; 2])>) {
     mapped_pages_from(said);
 }
 
+/// For the tests that reserve a pool: one at a time, and no pool, layout or
+/// heap of it is left behind it.
+#[cfg(test)]
+pub(crate) struct TestTurn(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+#[cfg(test)]
+pub(crate) fn test_turn() -> TestTurn {
+    static TURN: Mutex<()> = Mutex::new(());
+    TestTurn(TURN.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+#[cfg(test)]
+impl Drop for TestTurn {
+    fn drop(&mut self) {
+        RANGES.write().unwrap_or_else(|e| e.into_inner()).clear();
+        LOW.store(usize::MAX, Relaxed);
+        HIGH.store(0, Relaxed);
+        let left = state().take();
+        drop(left);
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn test_heaps() -> (u64, u64) {
     (HEAPS[0].load(Relaxed), HEAPS[1].load(Relaxed))
@@ -1055,7 +1120,12 @@ mod tests {
 
     #[test]
     fn what_lies_behind_a_member_is_said_nearest_first() {
-        let place = |offset, size, format| Place { offset, size, shape: [2, format, 320, 180, 1, 1, 1, 1] };
+        let with_room = |offset, size, room, format| Place { offset, size, room, shape: [2, format, 320, 180, 1, 1, 1, 1] };
+        let place = |offset, size, format| with_room(offset, size, 0, format);
+        // With room behind it (`super::atomic_room`) the next begins past three times its size; one lying over the room
+        // of another of its own memory is still said.
+        let apart = HashMap::from([(1, with_room(0, 500, 400, 13)), (2, place(500, 100, 53)), (3, place(150, 50, 10))]);
+        assert_eq!(behind_in(&apart, 1), Some(vec![(50, 10, 320, 180)]));
         // 1 ends at 200; 2 lies over its end, 3 begins 100 after it, 4 past three times its size, 5 before it.
         let places = HashMap::from([(1, place(100, 100, 13)), (2, place(150, 100, 10)), (3, place(300, 50, 53)), (4, place(500, 50, 20)), (5, place(0, 200, 25))]);
         assert_eq!(behind_in(&places, 1), Some(vec![(0, 10, 320, 180), (100, 53, 320, 180)]));

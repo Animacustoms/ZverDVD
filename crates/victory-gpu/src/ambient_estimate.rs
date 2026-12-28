@@ -163,6 +163,51 @@ fn keeps_cells() -> bool {
     })
 }
 
+/// The grid of the cells kept as two layers (`VICTORY_AMBIENT_LAYERS`,
+/// `set::layers`; `None`, one layer, unless asked for). Read once. (The Metal
+/// bridge reads the switch itself: `ambient_layers`.)
+fn layers() -> Option<[u32; 2]> {
+    static SET: OnceLock<Option<[u32; 2]>> = OnceLock::new();
+    *SET.get_or_init(|| {
+        let asked = var("VICTORY_AMBIENT_LAYERS");
+        let grid = set::layers(asked.as_deref(), keeps_cells());
+        match grid {
+            Some([across, down]) => tracing::info!(
+                across,
+                down,
+                "VICTORY_AMBIENT_LAYERS: the light estimate's cells keep what is near and what is far apart, the \
+                 light and the depth of one frame"
+            ),
+            None if asked.as_deref().is_some_and(|v| !matches!(v.trim(), "" | "0")) => tracing::warn!(
+                "VICTORY_AMBIENT_LAYERS: NOT applied: it is 1 (64x36 cells) or 48 (48x27), and not with \
+                 VICTORY_AMBIENT_KEEP=cell"
+            ),
+            None => {}
+        }
+        grid
+    })
+}
+
+/// This frame's number for the placing and the keeping with [`layers`]
+/// (`set::mark`); 0, as before, without.
+fn mark() -> u32 {
+    if layers().is_some() { set::mark(crate::queue::presented()) } else { 0 }
+}
+
+/// This frame's number for the raising's noise (`set::noise_tick`,
+/// `VICTORY_AMBIENT_NOISE_MOVES=1`); 0, as before, without. Read once.
+fn noise_tick() -> u32 {
+    static MOVES: OnceLock<bool> = OnceLock::new();
+    let moves = *MOVES.get_or_init(|| {
+        let on = var("VICTORY_AMBIENT_NOISE_MOVES").is_some_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("VICTORY_AMBIENT_NOISE_MOVES: the estimated light's noise is another one in every frame");
+        }
+        on
+    });
+    set::noise_tick(moves, crate::queue::presented())
+}
+
 /// How the slow mean of the light around settles
 /// (`VICTORY_AMBIENT_SETTLE`, `set::settle`; by the clock unless it says
 /// 0: then `None`, 0.04 of the way a frame).
@@ -222,6 +267,13 @@ fn open_sky() -> Option<[f32; 5]> {
     *SET.get_or_init(|| crate::ambient_set::open(var("VICTORY_AMBIENT_OPEN").as_deref()))
 }
 
+/// The bound of that light (`VICTORY_AMBIENT_OPEN_CAP`,
+/// `crate::ambient_set::open_cap`), read once.
+fn open_cap() -> Option<[f32; 2]> {
+    static SET: OnceLock<Option<[f32; 2]>> = OnceLock::new();
+    *SET.get_or_init(|| crate::ambient_set::open_cap(var("VICTORY_AMBIENT_OPEN_CAP").as_deref()))
+}
+
 /// What the measure of the open is given now, for a depth image of `size`.
 fn open_bytes(open: [f32; 5], size: [u32; 2]) -> Vec<u8> {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
@@ -230,7 +282,8 @@ fn open_bytes(open: [f32; 5], size: [u32; 2]) -> Vec<u8> {
     // (A first pass, or one after a pause, counts as a frame of 33 ms.)
     let seconds = since.filter(|s| *s <= 1.0).unwrap_or(0.033);
     let steps = crate::ambient_set::open_steps(seconds, open[4]);
-    set::open_constants(size, shade()[2], open, steps).into_iter().flat_map(u32::to_le_bytes).collect()
+    let bound = crate::ambient_set::open_bound(open_cap(), seconds);
+    set::open_constants(size, shade()[2], open, steps, bound).into_iter().flat_map(u32::to_le_bytes).collect()
 }
 
 /// The probe: how many frame lines each of its steps lasts
@@ -288,6 +341,14 @@ pub(crate) fn announce() {
                 "VICTORY_AMBIENT_OPEN: the open sky's light is added to the floor in the measure the picture \
                  looks out into the open; the light line (every 5 s) says the measure"
             );
+            if let Some([times, seconds]) = open_cap() {
+                tracing::info!(
+                    times,
+                    seconds,
+                    "VICTORY_AMBIENT_OPEN_CAP: the open sky's light is at most this many times the slow mean of \
+                     the light the surfaces in view send out; the light line says that bound"
+                );
+            }
         } else {
             tracing::warn!(
                 "VICTORY_AMBIENT_OPEN: NOT applied: it needs VICTORY_AMBIENT=estimate, VICTORY_GPU=metal, a \
@@ -349,7 +410,11 @@ fn stage(pass: &str, name: PCSTR) -> windows::core::Result<Stage> {
         Param::Uav { register: 3 },
         Param::Uav { register: 4 },
     ];
-    let whole = if pass == set::KEEP && keeps_cells() { "#define KEEP_CELL\n" } else { "" };
+    let whole = match layers() {
+        Some([across, _]) => format!("#define LAYERS {}\n", if across == 48 { 48 } else { 1 }),
+        None if pass == set::KEEP && keeps_cells() => "#define KEEP_CELL\n".to_owned(),
+        None => String::new(),
+    };
     let (root, pso) = crate::compute::pipeline(&format!("{whole}{}", set::part(pass)), name, 0, &params)?;
     Ok(Stage { root, pso })
 }
@@ -371,7 +436,7 @@ fn make(host: &Host) -> windows::core::Result<Pass> {
         crate::host::name(&buffer, || what.into());
         windows::core::Result::Ok((buffer, data as usize))
     };
-    let (cells, cells_at) = buffer(set::CELL_BYTES, "ambient estimate: cells")?;
+    let (cells, cells_at) = buffer(set::cell_bytes(layers().is_some()), "ambient estimate: cells")?;
     let (points, points_at) = buffer(set::POINT_BYTES, "ambient estimate: points")?;
     let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
     // Under Wine on D3DMetal, lists other threads submit while a view heap
@@ -596,7 +661,8 @@ impl Pass {
             let table = self.table(host, l, Some(light), depth, None);
             // (The probe may leave the gather out: the points stay.)
             if depth.is_some() && left_out() & set::NO_GATHER == 0 {
-                self.run(list, "place", &self.place, &constants, table, [set::CX / 8, set::CY / 4, 1]);
+                let placed = set::constants(&set::Pass { size, flat: false, slices: mark(), ..*given });
+                self.run(list, "place", &self.place, &placed, table, [set::CX / 8, set::CY / 4, 1]);
                 self.run(list, "gather", &self.gather, &constants, table, [set::PX / 8, set::PY / 2, 1]);
             }
             self.run(list, "raise", &self.raise, &constants, table, [size[0].div_ceil(8), size[1].div_ceil(8), 1]);
@@ -804,6 +870,7 @@ pub(crate) fn keep(list: &HostList, radiance: This) -> bool {
         sky,
         floor,
         sky_size,
+        slices: mark(),
         ..settings(share)
     };
     pass.keep(host, list, radiance, [d.Width as u32, d.Height], dome, &given);
@@ -1046,6 +1113,7 @@ pub(crate) fn metal_keep(
         sky,
         floor,
         sky_size,
+        slices: mark(),
         ..settings(share)
     };
     let bytes = constants_bytes(&given);
@@ -1094,10 +1162,12 @@ pub(crate) fn metal_raise(
         stream.ambient(set::OPEN_PASS, 0, dh, 0, [1, 1, 1], &open_bytes(open, [lt.width, lt.height]));
     }
     if dh != 0 && left_out() & set::NO_GATHER == 0 {
-        stream.ambient(2, 0, dh, 0, [set::CX / 8, set::CY / 4, 1], &bytes);
+        let placed = constants_bytes(&set::Pass { slices: mark(), ..given });
+        stream.ambient(2, 0, dh, 0, [set::CX / 8, set::CY / 4, 1], &placed);
         stream.ambient(3, 0, dh, 0, [set::PX / 8, set::PY / 2, 1], &bytes);
     }
-    stream.ambient(4, light_view.handle, dh, 0, [lt.width.div_ceil(8), lt.height.div_ceil(8), 1], &bytes);
+    let shaded = constants_bytes(&set::Pass { slices: noise_tick(), ..given });
+    stream.ambient(4, light_view.handle, dh, 0, [lt.width.div_ceil(8), lt.height.div_ceil(8), 1], &shaded);
     keep.push(lt);
     if let Some(dt) = depth_tex {
         keep.push(dt);

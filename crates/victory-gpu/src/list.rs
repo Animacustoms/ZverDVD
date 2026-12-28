@@ -1610,7 +1610,7 @@ impl Upload {
         }
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
         let mut requirements = MEM_ADDRESS_REQUIREMENTS {
-            LowestStartingAddress: (1usize << 32) as *mut _,
+            LowestStartingAddress: crate::watch::title_floor() as *mut _,
             HighestEndingAddress: ((1usize << 40) - 1) as *mut _,
             Alignment: 0,
         };
@@ -2500,6 +2500,206 @@ mod tests {
         }
         let release = |o: This| slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
         for o in [a, b, allocator] {
+            assert_eq!(release(o), 0);
+        }
+    }
+
+    /// mac: `VICTORY_METAL_SUBMIT_AHEAD=1`, by the title's own calls, with
+    /// the thread that runs them held still: a list is reset, recorded anew
+    /// and released right after its submission, and what was submitted runs
+    /// all the same, once, and nothing else; the queue's Signal after it
+    /// comes after its marks; a Wait and the work behind it wait for the CPU's
+    /// signal; an unmapping goes on only when the line has run. In a child
+    /// process.
+    #[cfg(windows)]
+    #[test]
+    fn metal_submissions_on_their_own_thread_keep_the_calls_order() {
+        use std::sync::atomic::AtomicU64;
+        use std::time::{Duration, Instant};
+        const TEST: &str = "list::tests::metal_submissions_on_their_own_thread_keep_the_calls_order";
+        const CHILD: &str = "VICTORY_TEST_AHEAD_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            if crate::metal::metal().is_none() {
+                println!("SKIPPED {TEST}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+                return;
+            }
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD, "1")
+                .env("VICTORY_GPU", "metal")
+                .env("VICTORY_METAL_SUBMIT_AHEAD", "1")
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success() && out.contains("1 passed"), "{out}\n{}", String::from_utf8_lossy(&child.stderr));
+            return;
+        }
+        use crate::metal::submit_ahead;
+        assert!(submit_ahead::on());
+        let null: This = std::ptr::null();
+        let mut allocator = null;
+        assert_eq!(create_allocator(null, 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        let list = || {
+            let mut out = null;
+            assert_eq!(create_list(null, 0, 0, allocator, null, &LIST_IIDS[0], &mut out), S_OK);
+            // SAFETY: a live list; its first field is its table.
+            let table = unsafe { *out.cast::<*const *const ()>() };
+            assert_eq!(table, METAL_LIST_FUNCTIONS.0.as_ptr(), "Metal's table");
+            out
+        };
+        let release = |o: This| slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
+        let close = |l: This| assert_eq!(slot::<extern "system" fn(This) -> HRESULT>(l, 9 * 8)(l), S_OK);
+        let reset = |l: This| assert_eq!(slot::<extern "system" fn(This, This, This) -> HRESULT>(l, 10 * 8)(l, allocator, null), S_OK);
+        let mark = |l: This, at: &AtomicU64, value: u64| {
+            slot::<extern "system" fn(This, u64, u64, u32, u32)>(l, 70 * 8)(l, at.as_ptr() as u64, value, 0, 0);
+        };
+        let queue = crate::queue::for_test();
+        let execute = |l: This| slot::<extern "system" fn(This, u32, *const This)>(queue, 10 * 8)(queue, 1, &l);
+        let signal = |f: This, v: u64| assert_eq!(slot::<extern "system" fn(This, This, u64) -> HRESULT>(queue, 14 * 8)(queue, f, v), S_OK);
+        let wait = |f: This, v: u64| assert_eq!(slot::<extern "system" fn(This, This, u64) -> HRESULT>(queue, 15 * 8)(queue, f, v), S_OK);
+        let reaches = |f: This, v: u64| {
+            let until = Instant::now() + Duration::from_secs(10);
+            while crate::fence::value(f) < v {
+                assert!(Instant::now() < until, "the fence stays at {}", crate::fence::value(f));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let of = |m: &AtomicU64| m.load(Ordering::Acquire);
+        let marks: &[AtomicU64; 4] = Box::leak(Box::new([const { AtomicU64::new(0) }; 4]));
+        let (done, gate) = (crate::fence::for_test(0), crate::fence::for_test(0));
+
+        // Submitted, then reset and recorded anew, then (another) released.
+        let go = submit_ahead::stand_still();
+        let (a, b) = (list(), list());
+        mark(a, &marks[0], 1);
+        close(a);
+        execute(a);
+        reset(a);
+        mark(a, &marks[1], 2);
+        close(a);
+        mark(b, &marks[2], 3);
+        close(b);
+        execute(b);
+        assert_eq!(release(b), 0);
+        signal(done, 1);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!((of(&marks[0]), of(&marks[2]), crate::fence::value(done)), (0, 0, 0), "nothing before its turn");
+        drop(go);
+        reaches(done, 1);
+        assert_eq!((of(&marks[0]), of(&marks[1]), of(&marks[2])), (1, 0, 3), "the marks before the signal, the new recording not at all");
+
+        // Behind a wait: neither the list nor the signal before the CPU's.
+        let go = submit_ahead::stand_still();
+        wait(gate, 5);
+        execute(a);
+        signal(done, 2);
+        drop(go);
+        submit_ahead::drain(submit_ahead::Why::Release);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!((of(&marks[1]), crate::fence::value(done)), (0, 1), "behind the wait");
+        crate::fence::set(gate, 5);
+        reaches(done, 2);
+        assert_eq!(of(&marks[1]), 2);
+
+        // An unmapping made behind a submission that is still in the line.
+        let go = submit_ahead::stand_still();
+        reset(a);
+        mark(a, &marks[3], 4);
+        close(a);
+        execute(a);
+        let gone = Arc::new(AtomicUsize::new(0));
+        let unmaps = std::thread::spawn({
+            let gone = gone.clone();
+            move || {
+                // (Its marks go elsewhere: this is the line's wait alone.)
+                crate::metal::memory::unwrap(0x7000_2000_0000, 1 << 16);
+                gone.store(1, Ordering::Release);
+            }
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(gone.load(Ordering::Acquire), 0, "went on before the submission");
+        drop(go);
+        unmaps.join().unwrap();
+        assert!(!submit_ahead::busy());
+        signal(done, 3);
+        reaches(done, 3);
+        assert_eq!(of(&marks[3]), 4);
+        assert_eq!((release(a), release(allocator)), (0, 0));
+    }
+
+    /// mac: `VICTORY_ASKED_COUNT=1` on Metal: a newer list made through
+    /// Metal's table counts the draws under the rate it set (0x3f0) and those
+    /// between a visibility query's begin and end, at its Close; a reset list
+    /// shades every pixel again; off, nothing is counted. In a child process
+    /// each way, as the test above.
+    #[cfg(windows)]
+    #[test]
+    fn metal_lists_count_what_the_title_asks() {
+        const TEST: &str = "list::tests::metal_lists_count_what_the_title_asks";
+        const CHILD: &str = "VICTORY_TEST_ASKED_CHILD";
+        let Some(enabled) = std::env::var_os(CHILD) else {
+            if crate::metal::metal().is_none() {
+                println!("SKIPPED {TEST}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+                return;
+            }
+            for enabled in ["1", "0"] {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(CHILD, enabled)
+                    .env("VICTORY_GPU", "metal")
+                    .env("VICTORY_ASKED_COUNT", enabled)
+                    .output()
+                    .unwrap();
+                let out = String::from_utf8_lossy(&child.stdout);
+                assert!(
+                    child.status.success() && out.contains("1 passed"),
+                    "VICTORY_ASKED_COUNT={enabled}: {out}\n{}",
+                    String::from_utf8_lossy(&child.stderr)
+                );
+            }
+            return;
+        };
+        let null: This = std::ptr::null();
+        let mut device = null;
+        let version = crate::device::CHECKED_VERSION;
+        assert_eq!(crate::device::create(null.cast(), &version, &crate::device::NEWER_IID, &mut device), S_OK);
+        let mut allocator = null;
+        assert_eq!(create_allocator(device, 0, &ALLOCATOR_IIDS[0], &mut allocator), S_OK);
+        let mut list = null;
+        assert_eq!(create_list(device, 0, 0, allocator, null, &LIST_IIDS[0], &mut list), S_OK);
+        // SAFETY: a live list; its first field is its table.
+        let table = unsafe { *list.cast::<*const *const ()>() };
+        assert_eq!(table, METAL_NEWER_LIST_FUNCTIONS.0.as_ptr(), "Metal's newer table");
+        let close = slot::<extern "system" fn(This) -> HRESULT>(list, 9 * 8);
+        let reset = slot::<extern "system" fn(This, This, This) -> HRESULT>(list, 10 * 8);
+        let draw = slot::<extern "system" fn(This, u32, u32, u32, u32)>(list, 12 * 8);
+        let dispatch = slot::<extern "system" fn(This, u32, u32, u32)>(list, 14 * 8);
+        let begin = slot::<extern "system" fn(This, This, u32, u32)>(list, 0xe0);
+        let end = slot::<extern "system" fn(This, This, u32, u32)>(list, 0xe8);
+        let rate = slot::<extern "system" fn(This, u32, *const [u32; 2])>(list, 0x3f0);
+        draw(list, 3, 1, 0, 0);
+        rate(list, 5, std::ptr::null()); // 2x2
+        draw(list, 3, 1, 0, 0);
+        dispatch(list, 1, 1, 1); // not a draw
+        begin(list, null, 1, 7);
+        draw(list, 3, 1, 0, 0); // coarse and in a query
+        end(list, null, 1, 7);
+        rate(list, 0, &[0, 0]);
+        end(list, null, 2, 8); // a timestamp, not one of them
+        draw(list, 3, 1, 0, 0);
+        rate(list, 5, std::ptr::null());
+        assert_eq!(crate::asked::counts(), [0; 4], "a list's counts are its own until its Close");
+        assert_eq!(close(list), S_OK);
+        // draws, under a coarse rate, in a query, queries ended
+        let first = if enabled == "1" { [4, 2, 1, 1] } else { [0; 4] };
+        assert_eq!(crate::asked::counts(), first);
+        assert_eq!(reset(list, allocator, null), S_OK);
+        draw(list, 3, 1, 0, 0); // every pixel again
+        assert_eq!(close(list), S_OK);
+        let second = if enabled == "1" { [5, 2, 1, 1] } else { [0; 4] };
+        assert_eq!(crate::asked::counts(), second);
+        let release = |o: This| slot::<extern "system" fn(This) -> u32>(o, 0x10)(o);
+        for o in [list, allocator] {
             assert_eq!(release(o), 0);
         }
     }

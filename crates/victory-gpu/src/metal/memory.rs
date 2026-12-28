@@ -56,10 +56,15 @@ impl Wrap {
         if !self.touched.load(Ordering::Relaxed) {
             self.touched.store(true, Ordering::Release);
         }
-        match &self.lazy {
+        let waits = match &self.lazy {
             Some(lazy) => lazy_sections::queue(lazy),
             None => false,
+        };
+        if !waits {
+            // mac (`VICTORY_SLOT_CACHE`; one load without it).
+            tickets::ready(self.wrap_id);
         }
+        waits
     }
 }
 
@@ -202,12 +207,15 @@ impl WrapsTable {
         if let Some(old) = self.map.remove(&at) {
             self.left(at, old.len);
             step_place::went(at, old.len);
+            tickets::left(old.wrap_id);
             // mac (`VICTORY_METAL_WRAP_CACHE=ring`): a wrap replaced with no release (not known to happen):
             // counted for the ring's line, and its number put in the ring of released wraps.
             WRAP_RING_SAID[ring_said::REPLACED].fetch_add(1, Ordering::Relaxed);
             crate::descriptor::metal::wrap_replaced(old.wrap_id);
         }
         let held = Held::of(at, &w);
+        // mac (`VICTORY_SLOT_CACHE`; one load without it, here and where a wrap goes).
+        tickets::entered(at, &w);
         self.map.insert(at, w);
         self.entered(held);
     }
@@ -218,6 +226,7 @@ impl WrapsTable {
         self.left(*start, w.len);
         // mac (`VICTORY_METAL_STEP_PLACE`): a wrap of the arena's went: the places kept by its step count no more.
         step_place::went(*start, w.len);
+        tickets::left(w.wrap_id);
         Some(w)
     }
 
@@ -1398,6 +1407,12 @@ static SPANS: RwLock<BTreeMap<(usize, usize), Wrap>> = RwLock::new(BTreeMap::new
 /// The longest span made: one starting further below an address cannot hold it.
 static SPAN_MAX: AtomicU64 = AtomicU64::new(0);
 
+/// The spans there are now: count, bytes (for the "lazy wraps" line).
+pub(crate) fn span_figures() -> [u64; 2] {
+    let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+    [spans.len() as u64, spans.keys().map(|&(_, len)| len as u64).sum()]
+}
+
 #[derive(Clone, Copy, Default)]
 struct CachedWrap {
     start: u64,
@@ -1868,6 +1883,18 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
 pub(crate) fn peek(va: u64) -> Option<(u64, u64)> {
     let map = wraps_read_counted(false);
     find(&map, va as usize).map(|p| (p.gpu, p.left as u64))
+}
+
+/// mac (`VICTORY_RECORD_PASS`): the title address whose memory the GPU has at
+/// `gpu`, if one wrap or span holds `len` bytes from there.
+pub(crate) fn title_address(gpu: u64, len: u64) -> Option<u64> {
+    let end = gpu.checked_add(len)?;
+    let holds = |w: &Wrap| w.gpu != 0 && gpu >= w.gpu && end <= w.gpu + w.len as u64;
+    if let Some((&at, w)) = wraps_read_counted(false).iter().find(|(_, w)| holds(w)) {
+        return Some(at as u64 + (gpu - w.gpu));
+    }
+    let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+    spans.iter().find(|(_, w)| holds(w)).map(|(&(at, _), w)| at as u64 + (gpu - w.gpu))
 }
 
 /// [`translate_checked`]'s place: by the arena's step where the thread keeps
@@ -2391,16 +2418,16 @@ fn split_gone(at: usize, len: usize) {
 
 /// [`wrap`] for a commit of the title's (`crate::title_memory_committed_with`);
 /// `cpu_only`: asked for as memory the GPU does not use. With
-/// `VICTORY_METAL_LAZY_WRAPS` such a commit (`cpu`), and each 32 MiB step
-/// of one of 64 MiB or more (`large`), is wrapped without residency until
+/// `VICTORY_METAL_LAZY_WRAPS` such a commit (`cpu`), and each step (32 MiB,
+/// or `VICTORY_METAL_LAZY_STEP_MB`) of one of 64 MiB or more (`large`), is wrapped without residency until
 /// the GPU can reach it. Without the switch, [`wrap`].
 pub(crate) fn wrap_committed(at: usize, len: usize, cpu_only: bool) {
-    wrap_committed_as(at, len, cpu_only, lazy_sections::wraps());
+    wrap_committed_as(at, len, cpu_only, lazy_sections::wraps(), lazy_sections::large_step());
 }
 
-/// [`wrap_committed`] with the switch's (cpu, large) given (tests).
-pub(crate) fn wrap_committed_as(at: usize, len: usize, cpu_only: bool, (cpu, large): (bool, bool)) {
-    use lazy_sections::{Kind, LARGE_MIN, LARGE_STEP};
+/// [`wrap_committed`] with the switch's (cpu, large) and a step's bytes given (tests).
+pub(crate) fn wrap_committed_as(at: usize, len: usize, cpu_only: bool, (cpu, large): (bool, bool), step: usize) {
+    use lazy_sections::{Kind, LARGE_MIN};
     let Some(m) = super::metal() else { return };
     if len == 0 {
         return;
@@ -2410,8 +2437,8 @@ pub(crate) fn wrap_committed_as(at: usize, len: usize, cpu_only: bool, (cpu, lar
         // (Asked again with the same length, each step finds itself there.)
         SPLIT.lock().unwrap_or_else(|e| e.into_inner()).insert(at, len);
         let kind = if cpu { Kind::CpuWrap } else { Kind::LargeStep };
-        for from in (at..at + len).step_by(LARGE_STEP) {
-            wrap_range(m, from, (at + len - from).min(LARGE_STEP), Some(kind));
+        for from in (at..at + len).step_by(step) {
+            wrap_range(m, from, (at + len - from).min(step), Some(kind));
         }
         return;
     }
@@ -2546,7 +2573,7 @@ fn wrap_writable_as(m: &super::Metal, at: usize, len: usize, deferred: bool) -> 
         }
         here = region_end.max(here + 1);
     }
-    let made = m.wrap_made(at as *const u8, len, deferred);
+    let (made, lifted) = m.wrap_told(at as *const u8, len, deferred);
     for (from, bytes, old) in changed {
         let mut was = 0;
         // SAFETY: as above.
@@ -2554,6 +2581,11 @@ fn wrap_writable_as(m: &super::Metal, at: usize, len: usize, deferred: bool) -> 
         // Any CPU write that landed while the page was temporarily read-write
         // did not fault into `watch`; mark trackers over the range dirty.
         crate::watch::notify_written(from, bytes);
+    }
+    // mac (`VICTORY_WATCH_SUBPAGES=1`): the bridge opened pages past Wine and
+    // the guards, one guarded since the query above among them.
+    if lifted {
+        crate::watch::opened_past(at, len);
     }
     made
 }
@@ -2564,7 +2596,8 @@ fn wrap_writable_as(m: &super::Metal, at: usize, len: usize, deferred: bool) -> 
 /// that a release cannot fall between those steps. One did: it left a slot
 /// with a texture buffer whose buffer had left the residency set, and the
 /// GPU faulted on it (deterministic per run, never alone in a test).
-pub(crate) static BUILDING: RwLock<()> = RwLock::new(());
+/// (mac: one lock, or a lane of it for each thread, `crate::gate`.)
+pub(crate) static BUILDING: crate::gate::Gate = crate::gate::Gate::new();
 
 /// Metal objects over title memory that went (wraps, spans, their texture
 /// buffers), with the frame they went in: lists the title recorded before
@@ -2658,6 +2691,11 @@ impl Pins {
     #[cfg(test)]
     pub(crate) fn holds(&self, handle: super::Handle) -> bool {
         self.handles.contains(&handle)
+    }
+
+    /// mac (`VICTORY_SLOT_LATE=close`, log only): how many are pinned here.
+    pub(crate) fn held(&self) -> usize {
+        self.handles.len()
     }
 
     /// Merges pins already acquired in `other` into `self`, releasing
@@ -2837,14 +2875,23 @@ fn drain_deferred_ids() {
 /// a frame whose submitted work the GPU has run (it runs frames behind:
 /// waiting for all of it to be done, the grave never emptied).
 pub(crate) fn reap(frame: u64, last_serial: u64) {
+    // mac: a slow frame's end (log only): this round, whichever way it returns.
+    let _cleanup = crate::slow_frame::cleanup();
     super::buffer_sources::maybe_log();
     super::ledger::tick();
     super::memory_count::tick();
     super::lazy_sections::maybe_log();
     crate::descriptor::metal::maybe_sweep_shadows(frame);
     crate::descriptor::metal::typed_sweep::tick(frame);
-    if frame.is_multiple_of(15) && frame > 0 {
-        super::texture::evict_unused(frame);
+    if frame > 0 {
+        // mac (`VICTORY_METAL_GOVERNOR`; one load without it).
+        super::governor::look(frame);
+        super::texture::let_go_portion(frame);
+        if super::texture::sweep_spread_on() {
+            super::texture::evict_unused(frame, Some(super::texture::next_sweep_part()));
+        } else if frame.is_multiple_of(super::texture::SWEEP) {
+            super::texture::evict_unused(frame, None);
+        }
     }
     let Some(m) = super::metal() else { return };
     let done = m.completed();
@@ -2860,13 +2907,19 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
     }
     let Some(finished) = finished else { return };
     let mut popped = Vec::new();
+    let more;
     {
         let mut grave = GRAVE.lock().unwrap_or_else(|e| e.into_inner());
-        while grave.front().is_some_and(|&(at, _)| at + GRAVE_FRAMES <= finished) {
+        let due = |grave: &VecDeque<(u64, Gone)>| grave.front().is_some_and(|&(at, _)| at + GRAVE_FRAMES <= finished);
+        // mac (`VICTORY_METAL_REAP_MAX`): no more than so many at once.
+        let late = grave.front().map_or(0, |&(at, _)| finished.saturating_sub(at + GRAVE_FRAMES));
+        let limit = super::reaping::limit_now(grave.len(), late);
+        while popped.len() < limit && due(&grave) {
             if let Some((_, item)) = grave.pop_front() {
                 popped.push(item);
             }
         }
+        more = due(&grave);
     }
     if popped.is_empty() {
         return;
@@ -2893,9 +2946,8 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
             }
         });
     }
-    for handle in objects {
-        m.release(handle);
-    }
+    // mac (`VICTORY_METAL_RELEASE_BATCH`): one by one, or in one call.
+    super::reaping::let_go(m, &objects, more);
     for at in memories {
         // SAFETY: memory of ours, no longer read.
         unsafe { windows_sys::Win32::System::Memory::VirtualFree(at as *mut _, 0, windows_sys::Win32::System::Memory::MEM_RELEASE) };
@@ -3041,6 +3093,9 @@ pub(crate) fn unwrap(at: usize, len: usize) {
     if super::metal().is_none() {
         return;
     }
+    // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`, two loads without it): the submissions made before are made whole,
+    // with their writes to come and their numbers, before any lock.
+    super::submit_ahead::drain(super::submit_ahead::Why::Unmap);
     // (Declared before the lock: buried after it is let go.)
     let _left;
     let (removed, unpaid) = {
@@ -3077,6 +3132,9 @@ pub(crate) fn unwrap(at: usize, len: usize) {
 /// waits only if that serial is still running.
 pub(crate) fn unwrap_deferred(at: usize, len: usize) -> Option<u64> {
     super::metal()?;
+    // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`, two loads without it): the submissions made before are made whole,
+    // with their writes to come and their numbers, before any lock.
+    super::submit_ahead::drain(super::submit_ahead::Why::Unmap);
     // mac (`VICTORY_UNWRAP_BATCH=1`, [`unwrap_batch`]): in two steps, `BUILDING` not taken here.
     if unwrap_batch() {
         return unwrap_deferred_in_two(at, len);
@@ -3224,6 +3282,7 @@ fn remove_in_unstepped(map: &mut WrapsTable, at: usize, len: usize) -> Removed {
     for start in overlapping {
         if let Some(w) = map.remove(&start) {
             removed.any_unmapped = true;
+            super::indirect_gone::left(start, w.len);
             let mut exposed = false;
             if let Some(id) = w.id {
                 let left = &map.map;
@@ -3427,6 +3486,8 @@ fn leave_locked(why: usize) -> Left {
     if LEAVING_N.load(Ordering::Acquire) == 0 {
         return left;
     }
+    // mac (`VICTORY_LEAVE_WAIT`, [`leave_wait`]): said until this returns, `BUILDING` still held.
+    let _at_work = leave_wait::AtWork::begin();
     let leaving = {
         let mut list = LEAVING.lock().unwrap_or_else(|e| e.into_inner());
         LEAVING_N.store(0, Ordering::Release);
@@ -3435,6 +3496,8 @@ fn leave_locked(why: usize) -> Left {
     if leaving.is_empty() {
         return left;
     }
+    #[cfg(test)]
+    leave_wait::stop(&leaving);
     let mut ids = Vec::new();
     for l in leaving {
         for &id in &l.ids {
@@ -3467,6 +3530,8 @@ fn leave_locked(why: usize) -> Left {
 /// lock is let go. Nothing where none leaves (one load; so without the switch).
 pub(crate) fn leave_now(why: usize) {
     if LEAVING_N.load(Ordering::Acquire) == 0 {
+        // mac (`VICTORY_LEAVE_WAIT=1`; one more load without it): or another thread has just taken them.
+        leave_wait::wait(why);
         return;
     }
     let left;
@@ -3480,13 +3545,15 @@ pub(crate) fn leave_now(why: usize) {
     drop(left);
 }
 
-/// Whether a leaving view lies over any of `[at, at + len)`.
+/// Whether a leaving view lies over any of `[at, at + len)`; with
+/// `VICTORY_LEAVE_WAIT=1` also while any are just being let go (which, the list no longer says).
 fn leaving_over(at: usize, len: usize) -> bool {
     if LEAVING_N.load(Ordering::Acquire) == 0 {
-        return false;
+        return leave_wait::at_work();
     }
     let end = at.saturating_add(len.max(1));
-    LEAVING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l.at < end && at < l.end)
+    let over = LEAVING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l.at < end && at < l.end);
+    over || leave_wait::at_work()
 }
 
 /// [`unwrap_deferred`] in two steps (`VICTORY_UNWRAP_BATCH=1`, [`unwrap_batch`]): step 1.
@@ -3712,6 +3779,12 @@ pub(crate) fn ledger_wraps_line(kind: impl Fn(usize) -> Option<(u32, u64)>) -> S
     l
 }
 
+/// Tests: how many hold the wrap or span `handle` pinned.
+#[cfg(test)]
+pub(crate) fn pinned_by(handle: super::Handle) -> u32 {
+    PIN_STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.counts.get(&handle).copied()).unwrap_or(0)
+}
+
 /// Tests: of the wrap that starts at `at`, its instance id, its buffer,
 /// and, made without residency, whether it still waits and the calls made
 /// for it; nothing is touched.
@@ -3739,6 +3812,12 @@ pub(crate) mod many;
 
 /// mac (`VICTORY_METAL_STEP_PLACE`): the places in the pager's arena by the step's number.
 pub(crate) mod step_place;
+
+/// mac: the wraps by a number a view's record can hold (`VICTORY_SLOT_CACHE`).
+pub(crate) mod tickets;
+
+/// mac (`VICTORY_LEAVE_WAIT`): who needs the leaving views let go whole waits for a thread that is just doing it.
+pub(crate) mod leave_wait;
 
 #[cfg(test)]
 mod tests {

@@ -1,9 +1,13 @@
 //! Query heaps. No query runs on the host GPU: the heap only remembers its
 //! description, and the command list writes plausible results when the
-//! title resolves them (`list::resolve_queries`).
+//! title resolves them (`list::resolve_queries`). mac: but for Metal's lists
+//! with `VICTORY_METAL_OCCLUSION_QUERIES` (`crate::occlusion`).
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use std::sync::Arc;
+
 use crate::object::{self, E_INVALIDARG, HRESULT, Iid, Object, QUERY_HEAP, Table, This, guid};
+use crate::occlusion::{self, Answers};
 use crate::resource::PAGEABLE_IIDS;
 
 const HEAP_IIDS: [Iid; 4] = [
@@ -30,6 +34,22 @@ pub(crate) struct Desc {
 struct Heap {
     object: Object,
     desc: Desc,
+    /// mac (`VICTORY_METAL_OCCLUSION_QUERIES`; none without it, and for a
+    /// heap of other queries): what the GPU counted, by query.
+    answers: Option<Arc<Answers>>,
+}
+
+/// The type of a heap of occlusion and binary occlusion queries.
+const OCCLUSION: u32 = 0;
+
+/// mac: [`Heap::answers`] of `this`, if it is a query heap of ours.
+pub(crate) fn answers(this: This) -> Option<Arc<Answers>> {
+    // SAFETY: the title passes an object of ours, or null.
+    if !unsafe { this.as_ref() }?.is_of(&FUNCTIONS) {
+        return None;
+    }
+    // SAFETY: only this module's heaps have that table.
+    unsafe { &*this.cast::<Heap>() }.answers.clone()
 }
 
 /// Device method.
@@ -44,9 +64,11 @@ pub(crate) extern "system" fn create(
         return E_INVALIDARG;
     };
     tracing::debug!(?desc, "query heap");
+    let counted = desc.kind == OCCLUSION && occlusion::mode() != occlusion::Mode::Off;
     let heap = Box::new(Heap {
         object: Object::new(&FUNCTIONS),
         desc,
+        answers: counted.then(|| Arc::new(Answers::new(desc.count))),
     });
     object::hand_out(QUERY_HEAP, heap, iid, &HEAP_IIDS, out)
 }

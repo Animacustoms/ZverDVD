@@ -1,5 +1,6 @@
 //! Translate the known console cache-line clearing loops before the title starts.
 //! A CLZERO clears the 64-byte line containing RAX, even if RAX is unaligned.
+use crate::title_code::Code;
 use victory_pe::{ImageInfo, layout::section_flags::MEM_EXECUTE};
 use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
 use windows_sys::Win32::System::Memory::{MEM_RELEASE, PAGE_EXECUTE_READ, VirtualFree, VirtualProtect};
@@ -8,11 +9,21 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 const LOOP_BYTES: usize = 12;
 const CODE_PER_LOOP: usize = 8192;
 
-fn limit_compare(code: &[u8; LOOP_BYTES]) -> Option<[u8; 3]> {
-    let &[0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, rex @ (0x48 | 0x4c), 0x39, m, 0x72, 0xf4] = code else {
-        return None;
-    };
-    (m & 0xc7 == 0xc0 && !(m == 0xc0 && rex == 0x48)).then_some([rex, 0x39, m])
+/// The first 16 digits of the BLAKE3 of such a loop, its two bytes that say the limit's register made zero: the loop itself
+/// is not stored here (docs/asset-policy.md).
+const LOOP_HASH: &str = "c0ca45716d6cfc15";
+/// Where those two are: around the opcode of `cmp rax, limit`.
+const LIMIT_BYTES: [usize; 2] = [7, 9];
+
+/// The loop's `cmp rax, limit`, if `code` is a loop known by `hash` and the limit is another register than RAX.
+fn limit_compare(code: &[u8; LOOP_BYTES], hash: &'static str) -> Option<[u8; 3]> {
+    let [rex, m] = LIMIT_BYTES.map(|at| code[at]);
+    let mut plain = *code;
+    for at in LIMIT_BYTES {
+        plain[at] = 0;
+    }
+    let known = Code { at: 0, len: LOOP_BYTES, hash }.is(&plain);
+    (known && matches!(rex, 0x48 | 0x4c) && m & 0xc7 == 0xc0 && !(m == 0xc0 && rex == 0x48)).then_some([rex, 0x39, m])
 }
 
 /// RAX advances by 64 each pass. Choose its byte displacement once. Each
@@ -47,10 +58,10 @@ pub fn translate_clear_loops(base: usize, info: &ImageInfo, sites: &[u32]) -> us
             && rva.checked_sub(s.rva).is_some_and(|offset| offset as u64 + LOOP_BYTES as u64 <= u64::from(s.virtual_size.min(s.file_size)))
     })).collect();
     // SAFETY: the loader supplies its own mapped image before any title thread runs.
-    unsafe { install(base, info.size_of_image as usize, &checked) }
+    unsafe { install(base, info.size_of_image as usize, &checked, LOOP_HASH) }
 }
 
-unsafe fn install(base: usize, image_size: usize, sites: &[u32]) -> usize {
+unsafe fn install(base: usize, image_size: usize, sites: &[u32], hash: &'static str) -> usize {
     if sites.is_empty() { return 0; }
     let Some(bytes) = sites.len().checked_mul(CODE_PER_LOOP) else { return 0 };
     let Ok(pool) = crate::tls::near_image(base, image_size, bytes) else { return 0 };
@@ -59,7 +70,7 @@ unsafe fn install(base: usize, image_size: usize, sites: &[u32]) -> usize {
         let site = base + rva as usize;
         // SAFETY: the caller verified that the entire loop lies in the mapped image.
         let original = unsafe { (site as *const [u8; LOOP_BYTES]).read() };
-        let Some(compare) = limit_compare(&original) else { continue };
+        let Some(compare) = limit_compare(&original, hash) else { continue };
         let start = pool as usize + index * CODE_PER_LOOP;
         let mut code = Vec::with_capacity(CODE_PER_LOOP);
         if emit_alignment(&mut code, 32, 0, compare, start as u64, (site + LOOP_BYTES) as u64).is_none()
@@ -89,20 +100,33 @@ mod tests {
     use super::*;
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
 
-    #[test]
-    fn only_complete_console_clear_loops_are_translated() {
-        let original = [0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, 0x4c, 0x39, 0xd0, 0x72, 0xf4];
-        assert_eq!(limit_compare(&original), Some([0x4c, 0x39, 0xd0]));
-        for (i, byte) in [(2, 0xfb), (6, 32), (7, 0x40), (9, 0x10), (10, 0x76), (11, 0xf5)] {
-            let mut wrong = original;
-            wrong[i] = byte;
-            assert_eq!(limit_compare(&wrong), None);
-        }
-        let mut same = original;
-        same[7..10].copy_from_slice(&[0x48, 0x39, 0xc0]);
-        assert_eq!(limit_compare(&same), None);
+    /// Twelve bytes of our own in a loop's place, with a real compare at theirs, and what they are known by. (What is there is
+    /// replaced before it could run.)
+    fn ours(rex: u8, m: u8) -> ([u8; LOOP_BYTES], &'static str) {
+        let of = |rex, m| [0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, rex, 0x39, m, 0x97, 0x98];
+        (of(rex, m), Code::of(0, &of(0, 0)).hash)
     }
 
+    #[test]
+    fn only_complete_loops_with_a_limit_of_their_own_are_translated() {
+        let (original, hash) = ours(0x4c, 0xd0);
+        assert_eq!(limit_compare(&original, hash), Some([0x4c, 0x39, 0xd0]));
+        assert_eq!(limit_compare(&original, LOOP_HASH), None, "ours is not the title's");
+        for i in (0..LOOP_BYTES).filter(|i| !LIMIT_BYTES.contains(i)) {
+            let mut wrong = original;
+            wrong[i] ^= 1;
+            assert_eq!(limit_compare(&wrong, hash), None, "byte {i}");
+        }
+        for rex in 0..=255 {
+            for m in 0..=255 {
+                // Two registers, RAX the first of them and another the second.
+                let good = [0x48, 0x4c].contains(&rex) && m >= 0xc0 && m % 8 == 0 && (rex, m) != (0x48, 0xc0);
+                assert_eq!(limit_compare(&ours(rex, m).0, hash), good.then_some([rex, 0x39, m]), "{rex:#x} {m:#x}");
+            }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
     #[test]
     fn translated_loops_preserve_every_byte_alignment_end_pointer_and_compare_flags() {
         #[repr(align(64))]
@@ -115,7 +139,8 @@ mod tests {
             let mut program: Vec<u8> = vec![0x4d, 0x89, 0xc3, 0x48, 0x89, 0xc8];
             program.extend(limit_mov);
             let rva = program.len() as u32;
-            program.extend([0x0f, 0x01, 0xfc, 0x48, 0x83, 0xc0, 0x40, rex, 0x39, m, 0x72, 0xf4]);
+            let (original, hash) = ours(rex, m);
+            program.extend(original);
             program.extend([0x9c, 0x59, 0x49, 0x89, 0x0b, 0xc3]); // pushfq; pop rcx; mov [r11], rcx; ret
             // SAFETY: our complete synthetic function is mapped before its first call.
             unsafe {
@@ -124,7 +149,7 @@ mod tests {
                 std::ptr::copy_nonoverlapping(program.as_ptr(), page.cast(), program.len());
                 let mut old = 0;
                 assert_ne!(VirtualProtect(page, 4096, PAGE_EXECUTE_READ, &mut old), 0);
-                assert_eq!(install(page as usize, 4096, &[rva]), 1);
+                assert_eq!(install(page as usize, 4096, &[rva], hash), 1);
                 let execute: extern "system" fn(usize, usize, &mut usize) -> usize = std::mem::transmute(page);
                 for low in 0..64 {
                     for distance in [-1isize, 0, 1, 64, 65, 128, 129] {

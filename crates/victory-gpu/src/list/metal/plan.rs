@@ -413,6 +413,12 @@ impl Recording {
         /// A table's handle, and which heap holds it: its place among the two, start, end, step and twin.
         type Found = (u64, usize, u64, u64, u64, &'static crate::descriptor::metal::MetalHeap);
         let mut last: Option<(u8, Option<Found>)> = None;
+        // mac (`VICTORY_SLOT_RUN`; one load without it).
+        let mut run = super::slot_run::begin();
+        if run.as_ref().is_some_and(super::slot_run::Stage::asks) {
+            self.slots_ahead(tables, roots_i);
+        }
+        let mut left = 0;
         let mut changed = std::mem::take(&mut self.plan_changed);
         for &(slot, offset) in tables {
             let found = match last {
@@ -436,6 +442,11 @@ impl Recording {
             }
             let index = ((at - start) / step) as u32;
             if twin.needs_mirror(index, at) {
+                // mac (`VICTORY_SLOT_LATE`): a buffer view's slot that is told of is made as the list closes.
+                if self.late.leaves(start, index, at) {
+                    left += 1;
+                    continue;
+                }
                 changed[which].push((index, at));
                 continue;
             }
@@ -446,6 +457,9 @@ impl Recording {
                 self.note_texback(resource);
             }
         }
+        if let Some(run) = &mut run {
+            run.looked(tables.len(), left, changed.iter().map(Vec::len).sum());
+        }
         for (which, slots) in changed.iter_mut().enumerate() {
             if !slots.is_empty() {
                 if let Some((_, _, _, twin)) = self.heap_spans[which] {
@@ -454,7 +468,25 @@ impl Recording {
                 slots.clear();
             }
         }
+        if let Some(run) = run {
+            run.done();
+        }
         self.plan_changed = changed;
+    }
+
+    /// mac (`VICTORY_SLOT_RUN=ahead`): asks for the memory of the slots
+    /// [`Self::plan_slots`] is to look at. Nothing is read of them here.
+    fn slots_ahead(&self, tables: &[(u8, u64)], roots_i: usize) {
+        // (Where a list leaves changed slots to its closing, few are written here.)
+        let written = !self.late.passes();
+        for &(slot, offset) in tables {
+            let Some(&Root::Table(handle)) = self.roots[roots_i].get(usize::from(slot)) else { continue };
+            let Some((start, end, step, twin)) = self.heap_spans.iter().flatten().find(|span| handle >= span.0 && handle < span.1) else { continue };
+            let at = handle + offset;
+            if at >= *start && at < *end {
+                twin.ask_ahead(((at - start) / step) as u32, at, written);
+            }
+        }
     }
 
     /// The check: the usual way made `usual` (whether it could, the bytes,

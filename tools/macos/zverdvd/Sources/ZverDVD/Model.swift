@@ -25,6 +25,8 @@ final class LauncherModel {
     let mac = MacInfo.collect()
     var catalog: Catalog?
     var catalogURL: URL?
+    /// What each switch does, in a line (`About`).
+    private(set) var about: [String: LText] = [:]
     var catalogError: String?
     /// The profiles of the checkout by name, from the lists the launch script reads too
     /// (tools/macos/profile-zverdvd.txt and profile-zverdvd_eco.txt).
@@ -37,19 +39,58 @@ final class LauncherModel {
     }
     /// The mode shown and run. Choosing one changes nothing of what is set in another.
     var mode: PlayMode {
-        get { settings.playNow ? .play : (isEco ? .pro : .max) }
-        set {
-            settings.playNow = newValue == .play
-            if newValue != .play { settings.profile = newValue.profile }
-        }
+        get { settings.playNow ? .play : !isEco ? .max : settings.speed && speedList != nil ? .speed : .pro }
+        set { if level.offer.modes.contains(newValue) { set(newValue, byHand: false) } }
     }
-    /// The list of "i just want to play now" (`PlayNow.listPath`); nil: none was found.
+    /// (The sizes belong to the mode: another of the three begins with its own. "Recommended" leaves them, for the way back.)
+    private func set(_ mode: PlayMode, byHand: Bool) {
+        settings.playNow = mode == .play
+        if mode != .play {
+            if (settings.profile, settings.speed) != (mode.profile, mode == .speed) {
+                (settings.output, settings.uiSize, settings.renderSize) = ("", "", "")
+            }
+            (settings.profile, settings.speed) = (mode.profile, mode == .speed)
+        }
+        settings.modeByHand = byHand && mode != .play
+    }
+    /// Whether the checkout has what the mode is made of.
+    func has(_ mode: PlayMode) -> Bool { mode.profile == ScriptProfile.name || (hasEco && (mode != .speed || speedList != nil)) }
+    /// Choosing in Advanced: any mode on any Mac, and it is kept.
+    func chooseByHand(_ mode: PlayMode) { set(mode, byHand: true) }
+    /// Whether the run differs from what the main window shows: a mode it does not offer here, or, in the three with settings, something
+    /// set in Advanced alone. (Not the DualSense: that is what the player holds.)
+    var hasOwnSettings: Bool {
+        guard !settings.playNow else { return false }
+        let (s, plain, parts) = (settings, ZverCore.Settings(), level.offer.parts)
+        // (A size left empty is passed as this one.)
+        let size = { [scriptOutput] (chosen: String) in chosen.isEmpty ? scriptOutput : chosen }
+        return !level.offer.modes.contains(mode) || !s.flags.isEmpty || s.console != plain.console || s.mipDrop != plain.mipDrop
+            || s.timeStep != plain.timeStep || size(s.uiSize) != size(s.output) || (!parts.contains(.output) && size(s.output) != size(""))
+            || (!parts.contains(.render) && !s.renderSize.isEmpty)
+    }
+    /// The way back in one press. What was set stays saved, for Advanced.
+    func leaveOwnSettings() { set(.play, byHand: false) }
+    /// The list of "Recommended" (`PlayNow.listPath`); nil: none was found.
     var playList: [String: String]?
+    /// That of "Speed" (`PlayNow.speedPath`), and what the mode shown sets by it.
+    var speedList: [String: String]?
+    var speedSet: [String: String] { mode == .speed ? speedList ?? [:] : [:] }
     /// Whose profile that mode has on this Mac (`PlayNow.onSmallMacs`), and what it passes over it; nil: it cannot start.
-    var playBase: PlayMode { hasEco && asSmallMac == true ? .pro : asSmallMac == false ? .max : PlayNow.base(memory: mac.memoryBytes, hasEco: hasEco) }
+    var playBase: PlayMode { PlayNow.base(memory: level.memory, hasEco: hasEco) }
     var playSet: [String: String]? { PlayNow.set(base: playBase, list: playList) }
-    /// For the pictures and the tests: as on a Mac with little memory, or with much; nil: as on this one.
-    var asSmallMac: Bool?
+    /// What this Mac can carry, and so what the main window offers it (`MacLevel.offers`).
+    var level: MacLevel { asMac ?? MacLevel(chip: mac.chip, gpuCores: mac.gpuCores, memory: mac.memoryBytes) }
+    /// For the pictures and the tests: as on another Mac; nil: as on this one.
+    var asMac: MacLevel? { didSet { reloadCatalog() } }
+    /// The height a window may have (`Room`); for the pictures, that of another screen.
+    @MainActor var room: CGFloat { asRoom ?? Room.height }
+    var asRoom: CGFloat?
+    /// A mode left from older settings on a Mac that is not offered it ("Quality", or "Balanced" of a checkout without
+    /// it, which would run as "Quality") becomes "Recommended"; no other setting is touched, and nothing chosen in Advanced is.
+    private func keepToOffer() {
+        guard !settings.playNow, !settings.modeByHand, !level.offer.modes.contains(.max) else { return }
+        if settings.profile != ScriptProfile.ecoName || (ScriptProfile.isCheckout(repo) && !hasEco) { settings.playNow = true }
+    }
     var hasEco: Bool { scripts[ScriptProfile.ecoName] != nil }
     var isEco: Bool { profile == ScriptProfile.ecoName }
     var script: ScriptProfile? { scripts[profile] }
@@ -63,10 +104,16 @@ final class LauncherModel {
     var running = false
     var output: [String] = []
     @ObservationIgnored private(set) lazy var benchmark = BenchmarkRun(model: self)
+    @ObservationIgnored private(set) lazy var setup = SetupModel(model: self)
+    /// How far the preparing of the shaders before the game is, 0 to 1; nil: none is going on.
+    var preparing: Double?
+    @ObservationIgnored private var skipFile: String?
+    /// The ready-made engine that is played with; nil: a checkout.
+    private(set) var engine: Engine?
     var lastExit: String?
     /// The last run ended with an error (its words are `lastExit`).
     var failed = false
-    /// Whether the main window can be seen: the stars and the music stand still while it cannot, and while the game runs.
+    /// Whether the main window can be seen: the picture and the music stand still while it cannot, and while the game runs.
     var windowSeen = true
     var idles: Bool { windowSeen && !running }
     var playsMusic: Bool { settings.music && idles && !snapshotMode }
@@ -79,14 +126,12 @@ final class LauncherModel {
     @ObservationIgnored private var locs: [Lang: Loc] = [:]
 
     static let modes = ["1280x720", "1664x936", "1920x1080", "2560x1440", "3840x2160"]
-    /// Sizes of the modes' 16:9 shape offered for the render size (each checked against the output below).
-    static let renderSizes = ["960x540", "1024x576", "1152x648", "1280x720", "1440x810", "1600x900", "1664x936",
-                              "1920x1080", "2240x1260", "2560x1440", "2880x1620", "3200x1800", "3840x2160"]
 
     init(snapshot: Bool = false) {
         snapshotMode = snapshot
         // (Pictures are of the defaults, unless settings were named for them.)
         settings = (snapshot && !Settings.areNamed ? nil : Settings.load()) ?? Settings()
+        if !snapshot { Engine.recover() }
         // A saved folder that is not a checkout of the one profile (an older checkout, a place that is gone) is
         // dropped, so that the folder is found or asked for anew instead of failing at Play.
         if !snapshot, !settings.repoRoot.isEmpty, !ScriptProfile.isCheckout(settings.repoRoot) { settings.repoRoot = "" }
@@ -105,7 +150,7 @@ final class LauncherModel {
     // MARK: - Language
 
     /// The interface language: the app's own setting (English unless another is chosen; "system" follows the
-    /// system where it is one of the three, else en-GB).
+    /// system where it is one of them, else en-GB).
     var lang: Lang { Lang.resolve(settings.language) }
 
     /// The strings of the interface language (the compiled Localizable.xcstrings in the app's Resources).
@@ -145,20 +190,30 @@ final class LauncherModel {
 
     var repo: String { settings.repoRoot }
     func inRepo(_ rel: String) -> String { (repo as NSString).appendingPathComponent(rel) }
-    /// The Wine prefix a run uses: the one chosen under Advanced, else target/wineprefix-play of the repository.
-    var prefix: String { EnvBuilder.prefix(of: settings, repo: repo) }
+    /// The Wine prefix a run uses: the one chosen under Advanced, else that of the Wine that runs: target/wineprefix-play of the
+    /// repository, target/wineprefix-arm64 of the ARM64 Wine, or the engine's.
+    var prefix: String {
+        if settings.winePrefix.isEmpty, let engine { return Engine.prefix(engine.wine) }
+        if engine == nil, kind == .arm64 { return inRepo(kind.checkoutPrefix) }
+        return EnvBuilder.prefix(of: settings, repo: repo)
+    }
     /// Whether it is there already (else Wine makes a new, empty one at the first run).
     var prefixExists: Bool { FileManager.default.fileExists(atPath: (prefix as NSString).appendingPathComponent("drive_c")) }
     var scriptPath: String { inRepo("tools/macos/forjavi-play.sh") }
-    var logFolder: String { settings.logDir.isEmpty ? inRepo("runs") : settings.logDir }
+    var logFolder: String { settings.logDir.isEmpty ? (engine == nil ? inRepo("runs") : Engine.logs()) : settings.logDir }
+    /// The Wine of a run, and with it the parts of a run in the folder.
+    var kind: Engine.Kind {
+        engine?.wine ?? Engine.Kind(checkout: repo, macOS: ProcessInfo.processInfo.operatingSystemVersion.majorVersion, prefix: settings.winePrefix)
+    }
 
     var wine: String? {
-        let own = inRepo("target/wine-cx/bin/wine")
+        let own = inRepo(kind.folder + "/bin/wine")
         return FileManager.default.isExecutableFile(atPath: own) ? own : nil
     }
 
     /// Where the game keeps saves and caches when the fields are empty: %LOCALAPPDATA%\victory in the prefix.
-    var defaultLocalAppData: String {
+    var defaultLocalAppData: String { Self.localAppData(in: prefix) }
+    private static func localAppData(in prefix: String) -> String {
         let users = (prefix as NSString).appendingPathComponent("drive_c/users")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: users))?.filter { $0 != "Public" && !$0.hasPrefix(".") } ?? []
         let user = names.contains("crossover") ? "crossover" : (names.first ?? "crossover")
@@ -173,12 +228,38 @@ final class LauncherModel {
     /// The save files in it (nil: no saves folder there).
     var saves: Int? { DataFolder.saves(in: dataFolder) }
 
-    func reloadCatalog() {
+    /// The data folder of the runs under Rosetta 2, where the ARM64 Wine runs now: its Wine folder is another one.
+    private var earlierData: String? {
+        guard Snapshot.folder == nil, kind == .arm64 else { return nil }
+        let before = engine == nil ? inRepo(Engine.Kind.rosetta.checkoutPrefix) : Engine.prefix(.rosetta)
+        return (Self.localAppData(in: before) as NSString).appendingPathComponent("data")
+    }
+
+    /// Saves there that a run would not use: said in Folders for as long as they are there and no folder was chosen.
+    var otherSaves: (folder: String, count: Int)? { asOtherSaves ?? DataFolder.other(chosen: settings.dataDir, earlier: earlierData, new: dataFolder) }
+    /// Made-up ones, for the pictures alone (`Snapshot.states`).
+    var asOtherSaves: (folder: String, count: Int)?
+
+    /// Where the new folder has no saves, those in the one before are named, where they are. Nothing is copied. `last`: the data
+    /// folder used until now, where Setup puts an engine in the place of a checkout; it goes before that of an older engine.
+    private func keepSaves(last: String?) {
+        for earlier in [last, earlierData] {
+            if let keep = DataFolder.keep(chosen: settings.dataDir, earlier: earlier, new: dataFolder) { settings.dataDir = keep }
+        }
+    }
+
+    func reloadCatalog(lastData: String? = nil) {
         scripts = [:]
-        playList = PlayNow.load(root: repo, bundled: Bundle.main.url(forResource: "play-now", withExtension: "txt"))
+        engine = Engine.installed(in: repo)
+        keepSaves(last: lastData)
+        let list = PlayNow.listPath(for: level.tier)
+        playList = PlayNow.load(root: repo, path: list, bundled: Bundle.main.resourceURL?.appendingPathComponent((list as NSString).lastPathComponent))
+        speedList = PlayNow.load(root: repo, path: PlayNow.speedPath, size: "VICTORY_FFX_SCALE", bundled: Bundle.main.resourceURL?.appendingPathComponent("speed.txt"))
         if !repo.isEmpty {
             for name in ScriptProfile.names { scripts[name] = ScriptProfile.load(name, root: repo) }
         }
+        keepToOffer()
+        about = About.load(root: repo, bundled: Bundle.main.url(forResource: "about", withExtension: "json"))
         let candidates = [repo.isEmpty ? nil : inRepo("tools/macos/zverdvd/flags.json"),
                           Bundle.main.url(forResource: "flags", withExtension: "json")?.path].compactMap { $0 }
         for path in candidates where FileManager.default.fileExists(atPath: path) {
@@ -200,11 +281,26 @@ final class LauncherModel {
     /// and the script's rules (empty without a repository). What Advanced shows; a test compares it with a dry
     /// run of the script.
     var scriptValues: [String: String] {
+        // (What is held has a part in which victory.exe runs.)
+        var held = settings.controls.value.map { [Controls.variable: $0] } ?? [:]
+        // (And the size drawn has one in whether zverdvd_eco keeps its points of light.)
+        held["VICTORY_FFX_SCALE"] = settings.playNow || settings.renderSize.isEmpty ? speedSet["VICTORY_FFX_SCALE"] : settings.renderSize
         if settings.playNow {
-            return script?.environment(memory: ProcessInfo.processInfo.physicalMemory, output: playSet?["VICTORY_OUTPUT"]) ?? [:]
+            return script?.environment(memory: ProcessInfo.processInfo.physicalMemory, output: playSet?["VICTORY_OUTPUT"],
+                                       wine: kind, passed: held.merging(playSet ?? [:]) { _, set in set }) ?? [:]
         }
+        // (An output set by hand among the flags wins in the run, so it does here.)
+        let output = settings.flags["VICTORY_OUTPUT"] ?? settings.output
         return script?.environment(memory: ProcessInfo.processInfo.physicalMemory, console: settings.console,
-                                   output: settings.output.isEmpty ? nil : settings.output) ?? [:]
+                                   output: output.isEmpty ? nil : output, wine: kind,
+                                   passed: held.merging(settings.flags) { _, set in set }) ?? [:]
+    }
+
+    /// The same with what the mode has over its profile and what the main window's own switches choose (HDR, the controls; the
+    /// output): what a run in the mode gets of them.
+    var modeValues: [String: String] {
+        let named = Set((settings.playNow ? playSet ?? [:] : speedSet).keys).union(["VICTORY_HDR", Controls.variable, "VICTORY_OUTPUT", "VICTORY_UI_SIZE"])
+        return scriptValues.merging(speedSet) { _, own in own }.merging(ownEnvironment.filter { named.contains($0.0) }) { _, own in own }
     }
 
     func profileSetsIt(_ f: Catalog.Flag) -> Bool {
@@ -224,7 +320,8 @@ final class LauncherModel {
     /// The value the run gets: the launcher's, else the scripts', else the parent switch's, else none.
     func effective(_ name: String) -> String? {
         if let v = settings.flags[name] { return v }
-        guard let f = catalog?.flag(name) else { return nil }
+        // (The profile sets switches too that the catalogue does not have.)
+        guard let f = catalog?.flag(name) else { return scriptValues[name] }
         if let s = scriptValue(f) { return s }
         if let parent = f.inherits, isActive(parent) { return f.on ?? "1" }
         return nil
@@ -317,32 +414,17 @@ final class LauncherModel {
     var scriptOutput: String { scriptValues["VICTORY_OUTPUT"] ?? "1920x1080" }
     var scriptMipDrop: String { scriptValues["VICTORY_METAL_TEX_MIP_DROP"] ?? "0" }
 
-    /// The main screen's size switch. Both sizes are always passed. "1080p": the output and the interface's
-    /// layout are 1920x1080, as the profile's list has them. "720p": the output and the interface's layout are both 1280x720, the only
-    /// two switches of the set that name a size (the render size follows the output by the title's 2/3; the
-    /// textures' and the memory's switches do not go by it). "other": a size set in Advanced.
-    var resolution: String {
-        get {
-            let sizes = [settings.output, settings.uiSize].map { $0.isEmpty ? EnvBuilder.defaultSize : $0 }
-            if sizes == ["1920x1080", "1920x1080"] { return "1080p" }
-            if sizes == ["1280x720", "1280x720"] { return "720p" }
-            return "other"
-        }
-        set {
-            switch newValue {
-            case "720p": settings.output = "1280x720"; settings.uiSize = "1280x720"
-            case "1080p": settings.output = "1920x1080"; settings.uiSize = "1920x1080"
-            default: break
-            }
-            if !settings.renderSize.isEmpty, !renderOptions.contains(settings.renderSize) { settings.renderSize = "" }
-        }
+    /// The outputs to choose from: with a mode that names the size it draws, those the game takes that size for (it draws at
+    /// its own 2/3 with any other, which may be more than the mode above draws).
+    var outputs: [String] {
+        guard isEco, let drawn = speedSet["VICTORY_FFX_SCALE"] ?? script?.over["VICTORY_FFX_SCALE"], Self.size(drawn) != nil else { return Self.modes }
+        return Self.modes.filter { PlayNow.takes(drawn, of: $0) }
     }
 
-    /// The render size zverdvd_eco gives for the output chosen (its VICTORY_FFX_SCALE of each side), to be seen.
+    /// The render size a mode of zverdvd_eco gives for the output chosen, to be seen.
     var ecoRender: String? {
-        guard isEco, let share = scriptValues["VICTORY_FFX_SCALE"], let output = Self.size(effectiveOutput),
-              let (w, h) = ScriptProfile.render(output: output, share: share) else { return nil }
-        return "\(w)x\(h)"
+        guard isEco, let scale = speedSet["VICTORY_FFX_SCALE"] ?? scriptValues["VICTORY_FFX_SCALE"] else { return nil }
+        return PlayNow.render(output: settings.flags["VICTORY_OUTPUT"] ?? effectiveOutput, scale: scale)
     }
 
     static func size(_ s: String) -> (Int, Int)? {
@@ -351,41 +433,53 @@ final class LauncherModel {
         return (w, h)
     }
 
-    /// The sizes VICTORY_RENDER_SIZE takes for the output: the output's shape exactly, 0.5 to 2.0 of it, at most
-    /// 3840x2160 (resolution.rs parse_render_size, with its f32 truncation).
-    var renderOptions: [String] {
-        guard let (ow, oh) = Self.size(effectiveOutput) else { return [] }
-        return Self.renderSizes.filter { spec in
-            guard let (w, h) = Self.size(spec), w <= 3840, h <= 2160 else { return false }
-            let first: Float = Float(w) / Float(ow)
-            let candidates: [Float] = [first, first.nextUp]
-            return candidates.contains { (s: Float) -> Bool in
-                Self.renders(ow, oh, s, w, h)
-            }
-        }
-    }
-
-    private static func renders(_ ow: Int, _ oh: Int, _ s: Float, _ w: Int, _ h: Int) -> Bool {
-        guard s >= 0.5, s <= 2.0 else { return false }
-        let rw: Float = Float(ow) * s
-        let rh: Float = Float(oh) * s
-        return Int(rw) == w && Int(rh) == h
-    }
+    /// The sizes to draw at for the output of the run (`PlayNow.drawn`).
+    var renderOptions: [String] { PlayNow.drawn(for: settings.flags["VICTORY_OUTPUT"] ?? effectiveOutput) }
 
     // MARK: - Environment and command
 
     /// The variables the launcher gives the script, sorted, as the terminal runs set them.
     var environment: [(String, String)] {
+        // (Said by name: the script would else go by WINEPREFIX, which `start` always sets, and take the other Wine.)
+        guard let engine else { return (kind == .arm64 ? [("FORJAVI_WINE", kind.rawValue)] : []) + ownEnvironment }
+        return engine.environment(root: repo, prefix: prefix, logs: logFolder, over: ownEnvironment)
+    }
+
+    private var ownEnvironment: [(String, String)] {
         if settings.playNow {
             return PlayNow.environment(settings, list: playSet ?? [:], prefix: prefix, hdrScreen: hasHDR && hdrScreen)
         }
         return EnvBuilder.build(settings, prefix: prefix, numeric: catalog?.numericNames ?? [],
                                 renderSizeOK: renderOptions.contains(settings.renderSize), hdrScreen: hasHDR && hdrScreen,
-                                frameGeneration: PlayNow.frameGeneration(playList))
+                                frameGeneration: PlayNow.frameGeneration(playList),
+                                mode: scriptValues.filter { ["VICTORY_OUTPUT", "VICTORY_UI_SIZE"].contains($0.key) }.merging(speedSet) { _, own in own })
     }
 
     /// Whether the checkout's game knows HDR at all (an older one would take no notice of the switch).
-    var hasHDR: Bool { !repo.isEmpty && FileManager.default.fileExists(atPath: inRepo("crates/victory-gpu/src/hdr.rs")) }
+    var hasHDR: Bool {
+        if let engine { return engine.knows?.contains("hdr") == true }
+        return !repo.isEmpty && FileManager.default.fileExists(atPath: inRepo("crates/victory-gpu/src/hdr.rs"))
+    }
+
+    /// Whether the checkout's game knows the mouse and keyboard.
+    var hasMouse: Bool {
+        if let engine { return engine.knows?.contains("mouse") == true }
+        return !repo.isEmpty && Controls.sources.allSatisfy { FileManager.default.fileExists(atPath: inRepo($0)) }
+    }
+
+    /// What the player holds, as shown: the choice, or a value set by hand among the flags, which wins (nil: one that is
+    /// neither of the two, and stays as it is).
+    var controls: Controls? {
+        get {
+            if !settings.playNow, let byHand = settings.flags[Controls.variable] { return Controls(value: byHand) }
+            return settings.controls
+        }
+        set {
+            guard let newValue else { return }
+            if !settings.playNow { settings.flags.removeValue(forKey: Controls.variable) }
+            settings.controls = newValue
+        }
+    }
 
     /// Whether the screen the game opens on is an HDR one.
     var hdrScreen: Bool {
@@ -403,16 +497,16 @@ final class LauncherModel {
         }
     }
 
-    /// The switch for generated frames as shown: in the first mode the list's; else the one chosen, or a value set by
-    /// hand among the flags, which wins.
+    /// The switch for generated frames as shown: in the first mode the list's, unless they are turned off there; else the
+    /// one chosen, or a value set by hand among the flags, which wins.
     var frameGen: Bool {
         get {
             let of = settings.playNow ? playSet?["VICTORY_FRAMEGEN"] : settings.flags["VICTORY_FRAMEGEN"]
-            if settings.playNow || of != nil { return !["", "0"].contains(of ?? "") }
+            if settings.playNow || of != nil { return !["", "0"].contains(of ?? "") && (settings.playFrameGen || !settings.playNow) }
             return settings.frameGen
         }
         set {
-            guard !settings.playNow else { return }
+            if settings.playNow { return settings.playFrameGen = newValue }
             settings.flags.removeValue(forKey: "VICTORY_FRAMEGEN")
             settings.frameGen = newValue
         }
@@ -424,8 +518,10 @@ final class LauncherModel {
     }
     var shownRender: String {
         if settings.playNow { return PlayNow.render(output: shownOutput, scale: playSet?["VICTORY_FFX_SCALE"] ?? scriptValues["VICTORY_FFX_SCALE"]) ?? "?" }
-        if !settings.renderSize.isEmpty, renderOptions.contains(settings.renderSize) { return settings.renderSize }
-        return PlayNow.render(output: shownOutput, scale: settings.flags["VICTORY_FFX_SCALE"] ?? scriptValues["VICTORY_FFX_SCALE"]) ?? "?"
+        // (In the order the run takes them; a size or a share the game refuses is shown as its own 2/3, which it then draws at.)
+        let chosen = renderOptions.contains(settings.renderSize) ? settings.renderSize : nil
+        let scale = settings.flags["VICTORY_FFX_SCALE"] ?? chosen ?? speedSet["VICTORY_FFX_SCALE"] ?? scriptValues["VICTORY_FFX_SCALE"]
+        return PlayNow.render(output: shownOutput, scale: scale) ?? "?"
     }
     /// The output and the interface's layout, always together from the main screen.
     func choose(output: String) {
@@ -433,6 +529,12 @@ final class LauncherModel {
         settings.flags.removeValue(forKey: "VICTORY_UI_SIZE")
         (settings.output, settings.uiSize) = (output, output)
         if !settings.renderSize.isEmpty, !renderOptions.contains(settings.renderSize) { settings.renderSize = "" }
+    }
+
+    /// The size drawn from the main screen (empty: the mode's own): a value set by hand among the flags would win over it, so it goes.
+    func choose(render: String) {
+        settings.flags.removeValue(forKey: "VICTORY_FFX_SCALE")
+        settings.renderSize = render
     }
 
     var serial: String { PlayNow.serial(mode, output: shownOutput, frameGeneration: frameGen, hdr: hdr) }
@@ -453,18 +555,21 @@ final class LauncherModel {
         out.append(Check(name: t("check.repo"), ok: repoOK, detail: repoOK ? repo : t("check.repo.missing")))
         guard repoOK else { return out }
         out.append(Check(name: "Wine", ok: wine != nil,
-                         detail: wine != nil ? "target/wine-cx/bin/wine" : t("check.wine.missing")))
-        let msc = "target/wine-cx/lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib"
+                         detail: wine != nil ? kind.folder + "/bin/wine" : t(engine == nil ? "check.wine.missing" : "check.engine.part")))
+        let msc = kind.converter
         let mscOK = fm.fileExists(atPath: inRepo(msc))
-        out.append(Check(name: "Metal Shader Converter", ok: mscOK, detail: mscOK ? "libmetalirconverter.dylib" : t("check.msc.missing", msc)))
-        let dll = "target/metal-forja/x86_64-windows/victory_metal.dll"
-        let so = "target/metal-forja/x86_64-unix/victory_metal.so"
+        out.append(Check(name: "Metal Shader Converter", ok: mscOK, detail: mscOK ? "libmetalirconverter.dylib" : engine == nil ? t("check.msc.missing", msc) : t("check.engine.part")))
+        let dll = kind.bridge + "/x86_64-windows/victory_metal.dll"
+        let so = kind.bridgeHalf
         let bridgeOK = fm.fileExists(atPath: inRepo(dll)) && fm.fileExists(atPath: inRepo(so))
         out.append(Check(name: "victory_metal.dll", ok: bridgeOK,
                          detail: bridgeOK ? t("check.built", modified(inRepo(dll))) : t("check.bridge.missing", dll, so)))
-        let vexe = "target/x86_64-pc-windows-gnullvm/release/victory.exe"
-        let vexeOK = fm.fileExists(atPath: inRepo(vexe))
-        out.append(Check(name: "victory.exe", ok: vexeOK, detail: vexeOK ? t("check.built", modified(inRepo(vexe))) : t("check.missing_file", vexe)))
+        // (All a mode may need; the first that is not there is named.)
+        let lost = kind.programs.first { !fm.fileExists(atPath: inRepo($0)) }
+        let vexe = lost ?? kind.programs[0]
+        let vexeOK = lost == nil
+        out.append(Check(name: "victory.exe", ok: vexeOK,
+                         detail: vexeOK ? t("check.built", modified(inRepo(vexe))) : t(engine == nil && vexe == Engine.native ? "check.native.missing" : "check.missing_file", vexe)))
         if settings.playNow, playSet == nil {
             out.append(Check(name: PlayMode.play.title, ok: false, detail: t("check.missing_file", PlayNow.listPath)))
         }
@@ -479,7 +584,7 @@ final class LauncherModel {
             let ok = fm.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
             out.append(Check(name: label, ok: ok, detail: ok ? Wine.path(path, prefix: prefix) : t("check.missing_dir", path)))
         }
-        if !running, let others = otherRun() {
+        if !running, let others {
             out.append(Check(name: t("check.previous"), ok: false, detail: t("check.previous.alive", others), warning: true))
         }
         return out
@@ -496,19 +601,21 @@ final class LauncherModel {
         return f.string(from: d)
     }
 
+    /// What `otherRun` found when it was last asked. The windows show this: drawing one starts no program.
+    private(set) var others: String?
+
+    /// Asks anew, off the main thread.
+    @MainActor func lookForOthers() async {
+        let find = otherRun
+        others = await Task.detached { find() }.value
+    }
+
     /// The pids of a victory.exe run or Wine server still alive (as forjavi-play.sh looks for them).
-    func otherRun() -> String? {
-        let p = Process()
-        p.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        p.arguments = ["-f", #"victory\.exe run |wine-cx/.*bin/wineserver|wine-app-[0-9]+/bin/wineserver|/target/[^/]*\.app/.*bin/wineserver"#]
-        let pipe = Pipe()
-        p.standardOutput = pipe
-        p.standardError = FileHandle.nullDevice
-        guard (try? p.run()) != nil else { return nil }
-        p.waitUntilExit()
-        let s = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            .split(separator: "\n").joined(separator: " ")
-        return s.isEmpty ? nil : s
+    /// "?": it could not be found out, which counts as one that is alive: the performance test must not run beside a game.
+    @ObservationIgnored var otherRun: @Sendable () -> String? = {
+        guard let said = Programs.run("/usr/bin/pgrep", ["-f", #"victory\.exe run |wine-cx/.*bin/wineserver|wine-arm64/.*bin/wineserver|wine-app-[0-9]+/bin/wineserver|/target/[^/]*\.app/.*bin/wineserver"#])?.output else { return "?" }
+        let pids = said.split(separator: "\n").joined(separator: " ")
+        return pids.isEmpty ? nil : pids
     }
 
     // MARK: - Warnings
@@ -554,6 +661,22 @@ final class LauncherModel {
         start(environment, shown: command)
     }
 
+    /// The same with the shaders translated first (ZV_TRANSLATE_AHEAD): the game starts when that is done or skipped, by itself.
+    func prepareAndPlay() {
+        guard canPlay else { return }
+        screens = lookAtScreens()
+        let skip = FileManager.default.temporaryDirectory.appendingPathComponent("zverdvd-skip-\(getpid())").path
+        let env = [("ZV_TRANSLATE_AHEAD", "1"), ("ZV_TRANSLATE_SKIP", skip)] + environment
+        skipFile = skip
+        start(env, shown: EnvBuilder.command([("ZV_TRANSLATE_AHEAD", "1")] + environment, profile: profile, exe: exeWine))
+    }
+
+    /// Leaves the rest of the shaders to the game.
+    func skipPreparing() {
+        guard preparing != nil, let skipFile else { return }
+        FileManager.default.createFile(atPath: skipFile, contents: nil)
+    }
+
     /// Starts the launch script with these variables. `done`: its exit code, when it has ended.
     func start(_ variables: [(String, String)], shown: String, done: ((Int) -> Void)? = nil) {
         let p = Process()
@@ -583,6 +706,7 @@ final class LauncherModel {
                 pipe.fileHandleForReading.readabilityHandler = nil
                 guard let self else { return }
                 self.running = false
+                self.preparing = nil
                 self.process = nil
                 self.lastExit = self.t("run.exit", Int(proc.terminationStatus))
                 self.failed = proc.terminationStatus != 0 && !self.stopping
@@ -607,6 +731,11 @@ final class LauncherModel {
         var lines = pending.components(separatedBy: "\n")
         pending = lines.removeLast()
         output.append(contentsOf: lines)
+        for line in lines {
+            // (Nothing is shown of it before the script says it begins: where all is prepared already, it does not.)
+            if ShaderProgress.begins(line) { preparing = 0 } else if ShaderProgress.ends(line) { preparing = nil }
+            if preparing != nil, let share = ShaderProgress.share(line) { preparing = share }
+        }
         if output.count > 400 { output.removeFirst(output.count - 400) }
     }
 
@@ -615,7 +744,7 @@ final class LauncherModel {
     func stop() {
         guard let process, process.isRunning else { return }
         stopping = true
-        let server = inRepo("target/wine-cx/bin/wineserver")
+        let server = inRepo(kind.folder + "/bin/wineserver")
         if FileManager.default.isExecutableFile(atPath: server) {
             let k = Process()
             k.executableURL = URL(fileURLWithPath: server)

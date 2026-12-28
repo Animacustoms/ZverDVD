@@ -28,6 +28,10 @@
 //! instructions are whole in the bytes below and no branch of theirs lands
 //! in them.
 //!
+//! mac: in the native ARM64 build of the program (ARM64EC) the title's code is x86-64 as before, and so is what a
+//! getter is detoured to: the same routine as bytes, in memory of ours ([`scaled_bytes`]). (Until 27 December 2026 that
+//! build placed nothing and said so, and the profiles that thin the crowd and the traffic did not.)
+//!
 //! One start-up line for each switch says what was done. Only offsets and
 //! short byte patterns of the build are stored here (docs/asset-policy.md).
 
@@ -148,7 +152,7 @@ static TRAFFIC_WAS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 /// title's compiler sees that its small functions leave registers alone and
 /// may count on it. No unwind data: a stack walk through it goes astray,
 /// which only one from inside a getter would.
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 macro_rules! scaled {
     ($name:ident, $was:ident, $index:literal, $scale:ident) => {
         #[unsafe(naked)]
@@ -168,16 +172,60 @@ macro_rules! scaled {
         }
     };
 }
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 scaled!(crowd_active, CROWD_WAS, 0, CROWD_SCALE);
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 scaled!(crowd, CROWD_WAS, 1, CROWD_SCALE);
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 scaled!(crowd_places, CROWD_WAS, 2, CROWD_SCALE);
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 scaled!(traffic, TRAFFIC_WAS, 0, TRAFFIC_SCALE);
-#[cfg(windows)]
+#[cfg(all(windows, target_arch = "x86_64"))]
 scaled!(traffic_parked, TRAFFIC_WAS, 1, TRAFFIC_SCALE);
+
+/// mac: a getter's routine in the native ARM64 build of the program (ARM64EC), where the one above cannot be compiled:
+/// x86-64 code that does the same, for memory of ours (`crate::x86_stub`). The title's code and the function as it was
+/// are x86-64, so nothing native is on the way. It finds the function as it was and the scale where the routine above
+/// does, in the words at `was` and `scale`, by their addresses and not from `rip` (the memory may be far from them);
+/// the register that holds an address meanwhile is saved and given back, before the function is called and after:
+///
+/// ```text
+/// pushfq
+/// push rax
+/// mov  rax, was
+/// mov  rax, [rax]
+/// xchg [rsp], rax           ; rax as it came; the function as it was, on the stack
+/// sub  rsp, 0x18
+/// call [rsp + 0x18]         ; the stack as deep, and as aligned, as the routine above has it
+/// push rax
+/// mov  rax, scale
+/// vmulss xmm0, xmm0, [rax]
+/// pop  rax
+/// add  rsp, 0x20
+/// popfq
+/// ret
+/// ```
+#[cfg(any(all(windows, target_arch = "arm64ec"), all(test, windows)))]
+fn scaled_bytes(was: usize, scale: usize) -> Vec<u8> {
+    let mut code = vec![0x9C, 0x50, 0x48, 0xB8];
+    code.extend((was as u64).to_le_bytes());
+    code.extend([0x48, 0x8B, 0x00, 0x48, 0x87, 0x04, 0x24, 0x48, 0x83, 0xEC, 0x18, 0xFF, 0x54, 0x24, 0x18, 0x50, 0x48, 0xB8]);
+    code.extend((scale as u64).to_le_bytes());
+    code.extend([0xC5, 0xFA, 0x59, 0x00, 0x58, 0x48, 0x83, 0xC4, 0x20, 0x9D, 0xC3]);
+    code
+}
+
+/// [`scaled_bytes`] in executable memory, one routine for each word of `was` (a group's functions as they were), all
+/// with the group's `scale`: what the group's getters are detoured to.
+#[cfg(any(all(windows, target_arch = "arm64ec"), all(test, windows)))]
+fn routines(was: &'static [AtomicUsize], scale: &'static AtomicU32) -> Result<Vec<usize>, String> {
+    was.iter()
+        .map(|was| {
+            crate::x86_stub::place(&scaled_bytes(was.as_ptr() as usize, scale.as_ptr() as usize))
+                .ok_or_else(|| String::from("no memory for its routines; nothing written"))
+        })
+        .collect()
+}
 
 /// Detours `group` in the image of `size` bytes at `base` to `hooks`, all of
 /// it or, where a byte differs, nothing; then its scale is `density`. Where a
@@ -207,6 +255,54 @@ unsafe fn place(base: usize, size: u32, group: &[Getter], hooks: &[usize], was: 
 /// for each switch that asks for something.
 #[cfg(windows)]
 pub fn at_start(crowd_value: Option<&str>, traffic_value: Option<&str>, build: &str, base: u64, size: u32) -> Vec<String> {
+    // A build that is neither has no routines for the getters (they are x86-64 code): a switch that asks for something
+    // says so, and nothing is placed.
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "arm64ec")))]
+    {
+        let _ = (build, base, size);
+        [(CROWD, crowd_value), (TRAFFIC, traffic_value)]
+            .into_iter()
+            .filter(|(_, value)| wanted(*value).is_some())
+            .filter_map(|(switch, value)| crate::x86_only(switch, value))
+            .collect()
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        at_start_placed(crowd_value, traffic_value, build, base, size)
+    }
+    // The native ARM64 build of the program: the same, with the routines as x86-64 code in memory of ours.
+    #[cfg(target_arch = "arm64ec")]
+    {
+        at_start_in_memory(crowd_value, traffic_value, build, base, size)
+    }
+}
+
+/// [`at_start`] in the native ARM64 build of the program (ARM64EC): as [`at_start_placed`], and the getters' routines
+/// are [`routines`]. They are made only for a group that is asked for, in the build the offsets are for, whose every
+/// function starts with the expected bytes.
+#[cfg(all(windows, target_arch = "arm64ec"))]
+fn at_start_in_memory(crowd_value: Option<&str>, traffic_value: Option<&str>, build: &str, base: u64, size: u32) -> Vec<String> {
+    let base = base as usize;
+    let done = |value, group: &[Getter], was: &'static [AtomicUsize], scale: &'static AtomicU32| {
+        Some(wanted(value)?.and_then(|density| {
+            known(build)?;
+            // SAFETY: inside the mapped image (`first_differing` checks the size first).
+            first_differing(group, size, |rva, len| unsafe { std::slice::from_raw_parts((base + rva as usize) as *const u8, len) })?;
+            let hooks = routines(was, scale)?;
+            // SAFETY: the build the offsets are for, by its hash, mapped by the caller; no title code runs yet. The
+            // routines call what `was` holds and keep every register, as the x86-64 build's do.
+            unsafe { place(base, size, group, &hooks, was, scale, density) }?;
+            Ok(density)
+        }))
+    };
+    let crowd = done(crowd_value, &CROWDS, &CROWD_WAS, &CROWD_SCALE).map(|d| format!("crowd          {}", line(CROWD, &d)));
+    let traffic = done(traffic_value, &VEHICLES, &TRAFFIC_WAS, &TRAFFIC_SCALE).map(|d| format!("traffic        {}", line(TRAFFIC, &d)));
+    crowd.into_iter().chain(traffic).collect()
+}
+
+/// [`at_start`] where the getters' routines are.
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn at_start_placed(crowd_value: Option<&str>, traffic_value: Option<&str>, build: &str, base: u64, size: u32) -> Vec<String> {
     let crowds = [crowd_active as *const () as usize, crowd as *const () as usize, crowd_places as *const () as usize];
     let vehicles = [traffic as *const () as usize, traffic_parked as *const () as usize];
     let base = base as usize;
@@ -273,7 +369,8 @@ mod tests {
         assert_eq!(line(TRAFFIC, &Err("x".into())), "NOT applied, the title's own (VICTORY_TRAFFIC_DENSITY): x");
     }
 
-    /// Functions of the title's two shapes, in memory of our own: each
+    #[cfg(target_arch = "x86_64")]
+    /// Functions of the title's two shapes, with frames of our own, in memory of our own: each
     /// answers its value times the density once its group is in place, and
     /// its own where a byte differs; the flags and the frame are kept.
     #[cfg(windows)]
@@ -287,13 +384,13 @@ mod tests {
             // SAFETY: inside the block.
             unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), (base + at) as *mut u8, bytes.len()) };
         };
-        // +0: sub rsp, 0x48; vmovaps [rsp+0x30], xmm7; vmovss xmm7, [+0x800]; vmovaps xmm0, xmm7;
-        //     vmovaps xmm7, [rsp+0x30]; add rsp, 0x48; ret (its store faults on a stack out of line).
-        const FRAMED: &[u8] = &[0x48, 0x83, 0xEC, 0x48, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x30];
+        // +0: sub rsp, 0x68; vmovaps [rsp+0x50], xmm7; vmovss xmm7, [+0x800]; vmovaps xmm0, xmm7;
+        //     vmovaps xmm7, [rsp+0x50]; add rsp, 0x68; ret (its store faults on a stack out of line).
+        const FRAMED: &[u8] = &[0x48, 0x83, 0xEC, 0x68, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x50];
         put(0, FRAMED);
         put(10, &[0xC5, 0xFA, 0x10, 0x3D]);
         put(14, &(0x800i32 - 18).to_le_bytes());
-        put(18, &[0xC5, 0xF8, 0x28, 0xC7, 0xC5, 0xF8, 0x28, 0x7C, 0x24, 0x30, 0x48, 0x83, 0xC4, 0x48, 0xC3]);
+        put(18, &[0xC5, 0xF8, 0x28, 0xC7, 0xC5, 0xF8, 0x28, 0x7C, 0x24, 0x50, 0x48, 0x83, 0xC4, 0x68, 0xC3]);
         // +0x100: vmovss xmm0, [+0x804]; ret.
         const LEAF: &[u8] = &[0xC5, 0xFA, 0x10, 0x05, 0xFC, 0x06, 0x00, 0x00];
         put(0x100, LEAF);
@@ -332,6 +429,96 @@ mod tests {
                 )
             };
             assert_eq!(out, carry);
+        }
+    }
+
+    /// The native ARM64 build's routine, byte for byte: the instructions [`scaled_bytes`] names.
+    #[cfg(windows)]
+    #[test]
+    fn the_native_builds_routine_is_its_instructions() {
+        let code = scaled_bytes(0x1122_3344_5566_7788, 0x0102_0304_0506_0708);
+        let expected: &[&[u8]] = &[
+            &[0x9C],                                                       // pushfq
+            &[0x50],                                                       // push rax
+            &[0x48, 0xB8, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11], // mov rax, was
+            &[0x48, 0x8B, 0x00],                                           // mov rax, [rax]
+            &[0x48, 0x87, 0x04, 0x24],                                     // xchg [rsp], rax
+            &[0x48, 0x83, 0xEC, 0x18],                                     // sub rsp, 0x18
+            &[0xFF, 0x54, 0x24, 0x18],                                     // call [rsp + 0x18]
+            &[0x50],                                                       // push rax
+            &[0x48, 0xB8, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01], // mov rax, scale
+            &[0xC5, 0xFA, 0x59, 0x00],                                     // vmulss xmm0, xmm0, [rax]
+            &[0x58],                                                       // pop rax
+            &[0x48, 0x83, 0xC4, 0x20],                                     // add rsp, 0x20
+            &[0x9D],                                                       // popfq
+            &[0xC3],                                                       // ret
+        ];
+        assert_eq!(code, expected.concat());
+    }
+
+    /// The same as `a_getters_answer_is_scaled`, with the native ARM64 build's routines (x86-64 code in memory, which
+    /// the x86-64 build's tests run as well): functions of the title's two shapes answer their value times the
+    /// density once their group is in place, and their own where a byte differs; the carry and `rax` come back as
+    /// they went in, and the framed one's aligned store finds the stack in line.
+    #[cfg(windows)]
+    #[test]
+    fn a_getters_answer_is_scaled_by_the_native_builds_routine() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
+        static WAS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+        static SCALE: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+        // SAFETY: a fresh block of ours, executable and writable.
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE) } as usize;
+        assert_ne!(base, 0);
+        let put = |at: usize, bytes: &[u8]| {
+            // SAFETY: inside the block.
+            unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), (base + at) as *mut u8, bytes.len()) };
+        };
+        // +0: sub rsp, 0x68; vmovaps [rsp+0x50], xmm7; vmovss xmm7, [+0x800]; vmovaps xmm0, xmm7;
+        //     vmovaps xmm7, [rsp+0x50]; add rsp, 0x68; ret (its store faults on a stack out of line).
+        const FRAMED: &[u8] = &[0x48, 0x83, 0xEC, 0x68, 0xC5, 0xF8, 0x29, 0x7C, 0x24, 0x50];
+        put(0, FRAMED);
+        put(10, &[0xC5, 0xFA, 0x10, 0x3D]);
+        put(14, &(0x800i32 - 18).to_le_bytes());
+        put(18, &[0xC5, 0xF8, 0x28, 0xC7, 0xC5, 0xF8, 0x28, 0x7C, 0x24, 0x50, 0x48, 0x83, 0xC4, 0x68, 0xC3]);
+        // +0x100: vmovss xmm0, [+0x804]; ret.
+        const LEAF: &[u8] = &[0xC5, 0xFA, 0x10, 0x05, 0xFC, 0x06, 0x00, 0x00];
+        put(0x100, LEAF);
+        put(0x108, &[0xC3]);
+        // +0x200, a caller that looks at what comes back: its first argument's lowest bit goes in as the carry, and
+        // the second is the function. It answers 2 where `eax` is as it went in, plus the carry that came out.
+        //     sub rsp, 0x28; mov eax, 0x5A5A5A5A; neg cl; call rdx; setc cl; cmp eax, 0x5A5A5A5A; sete al;
+        //     movzx eax, al; shl eax, 1; movzx ecx, cl; or eax, ecx; add rsp, 0x28; ret.
+        put(0x200, &[0x48, 0x83, 0xEC, 0x28, 0xB8, 0x5A, 0x5A, 0x5A, 0x5A, 0xF6, 0xD9, 0xFF, 0xD2, 0x0F, 0x92, 0xC1]);
+        put(0x210, &[0x3D, 0x5A, 0x5A, 0x5A, 0x5A, 0x0F, 0x94, 0xC0, 0x0F, 0xB6, 0xC0, 0xD1, 0xE0, 0x0F, 0xB6, 0xC9]);
+        put(0x220, &[0x09, 0xC8, 0x48, 0x83, 0xC4, 0x28, 0xC3]);
+        put(0x800, &0.8f32.to_le_bytes());
+        put(0x804, &3.0f32.to_le_bytes());
+        let group = [
+            Getter { what: "framed", rva: 0, entry: FRAMED, rip_relative: &[] },
+            Getter { what: "leaf", rva: 0x100, entry: LEAF, rip_relative: &[4] },
+        ];
+        let ask = |rva: usize| {
+            // SAFETY: a function of the block's, no arguments, an `f32` back.
+            let f: extern "system" fn() -> f32 = unsafe { std::mem::transmute(base + rva) };
+            f()
+        };
+        assert_eq!((ask(0), ask(0x100)), (0.8, 3.0));
+        let hooks = routines(&WAS, &SCALE).expect("memory for two routines");
+        let try_it = |group: &[Getter], density| {
+            // SAFETY: the block's own functions; no other thread runs them.
+            unsafe { place(base, 0x1000, group, &hooks, &WAS, &SCALE, density) }
+        };
+        let other = [group[0], Getter { entry: &[0xC5, 0xFA, 0x10, 0x05, 0, 0, 0, 0], ..group[1] }];
+        assert!(try_it(&other, 0.5).unwrap_err().contains("leaf"));
+        assert_eq!((ask(0), ask(0x100)), (0.8, 3.0), "one differs: none is touched");
+        assert_eq!(try_it(&group, 0.5), Ok(()));
+        assert_eq!((ask(0), ask(0x100)), (0.4, 1.5));
+        // SAFETY: the block's caller above: an integer and a function of the block's in, an integer back.
+        let looks: extern "system" fn(u32, usize) -> u32 = unsafe { std::mem::transmute(base + 0x200) };
+        for carry in [0, 1] {
+            for rva in [0, 0x100] {
+                assert_eq!(looks(carry, base + rva), 2 + carry, "the carry {carry} through the getter at +{rva:#x}");
+            }
         }
     }
 }

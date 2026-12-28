@@ -1,0 +1,83 @@
+ntdll: WINE_SHORT_YIELD=1 (off by default): a thread that polls with Sleep(0) or SwitchToThread takes short naps instead of burning a core.
+
+From WinMac's pull request #623 (head 3356660, by mattvicemusic, open),
+tools/macos/patches/ntdll-short-yield.patch, its yield_core(). Two of the
+patch's three parts are in Wine 11.23 already: a yield is swtch() and not
+sched_yield (NtYieldExecution), and a timed sleep does not yield first
+(NtDelayExecution). Taken here is the third: a thread that has asked again
+and again for 100 us with no work in between naps, for an eighth of the time
+it has polled and 50 us at most.
+
+Changed: the variable's name; before the first nap the answer is still what
+swtch() says (the source always says that a yield took place), so that for
+the first 100 us nothing differs from the variable not being set.
+
+The source's figures (MacBook Air M5, not in the title): such a poll with
+nothing else running took all of a core, with the patch 3 %; a polled wait
+of 1 ms ended 46 us later. Without the variable: one test of a flag a yield.
+
+The function compiles alone for arm64 with -Wall -Wextra -Werror. In
+the game nothing was measured here.
+
+Author:   mattvicemusic (WinMac, pull request #623, 3356660); changed for ZverDVD
+Licence:  LGPL-2.1-or-later, as Wine
+---
+diff --git a/dlls/ntdll/unix/sync.c b/dlls/ntdll/unix/sync.c
+index 9d28db342eddec58257494ea293ab79d60da0ab1..7b4d6caaf0cfd3f192ea1da44cc0807cba2e03a7 100644
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2462,12 +2462,54 @@ NTSTATUS WINAPI NtSignalAndWaitForSingleObject( HANDLE signal, HANDLE wait,
+ }
+ 
+ 
++#ifdef __APPLE__
++
++static BOOL short_yield(void)
++{
++    static int on = -1;
++
++    if (on < 0)
++    {
++        const char *env = getenv( "WINE_SHORT_YIELD" );
++        on = env && atoi( env );
++    }
++    return on;
++}
++
++/* WINE_SHORT_YIELD=1: swtch() returns at once while no thread waits for this core, so a thread that polls
++ * with it burns a whole core. A thread that asks again and again and does no work in between is polling:
++ * once it has polled for 100 us it naps instead, for an eighth of the time it has polled and 50 us at most.
++ * The naps leave the core to any thread, and what the thread waits for is seen no later than that. */
++static BOOL yield_core(void)
++{
++    static uint64_t us;  /* the ticks in a microsecond */
++    static __thread uint64_t first, last;
++    uint64_t now;
++    BOOL yielded = TRUE;
++
++    if (!us)
++    {
++        mach_timebase_info_data_t timebase;
++        mach_timebase_info( &timebase );
++        us = 1000ull * timebase.denom / timebase.numer;
++    }
++    now = mach_absolute_time();
++    if (now - last > 2 * us) first = now;
++    if (now - first < 100 * us) yielded = swtch();
++    else mach_wait_until( now + min( (now - first) / 8, 50 * us ));
++    last = mach_absolute_time();
++    return yielded;
++}
++
++#endif  /* __APPLE__ */
++
+ /******************************************************************
+  *		NtYieldExecution (NTDLL.@)
+  */
+ NTSTATUS WINAPI NtYieldExecution(void)
+ {
+ #if defined(__APPLE__)
++    if (short_yield()) return yield_core() ? STATUS_SUCCESS : STATUS_NO_YIELD_PERFORMED;
+     return swtch() ? STATUS_SUCCESS : STATUS_NO_YIELD_PERFORMED;
+ #elif defined(HAVE_SCHED_YIELD)
+ #ifdef RUSAGE_THREAD

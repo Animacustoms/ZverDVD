@@ -23,6 +23,8 @@ WINEDLLOVERRIDES="d3d12,d3d12core,dxgi=b" tools/macos/test-wine.sh --workspace -
 cargo xtask policy            # asset check
 ```
 
+`test-wine.sh` gives the tests this checkout's Metal bridge if it is built and not older than its source, and says at the start whether it did. Without it the tests that need it print SKIPPED (seen with `-- --nocapture`), so build it first: `sh tools/macos/metal-bridge.sh target/metal-forja tools/macos/gnullvm-cc.sh`. `VICTORY_TEST_BRIDGE=0` leaves it out. With the bridge a copy of `victory-gpu`'s tests takes about 11.5 GB of memory: on a Mac with 16 GB run one at a time, with nothing heavy beside it. Counts of passed and failed tests with the bridge and without it are not comparable: more tests run with it.
+
 `VICTORY_DIAGNOSTICS=1 tools/macos/victory.sh ...` builds with the debugging switches (logs, frame capture).
 
 ## Measuring a change

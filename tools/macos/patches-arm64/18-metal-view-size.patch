@@ -1,0 +1,50 @@
+winemac: the view of the Metal bridge follows the size of its window.
+
+In Wine 11.23 win32u resizes only the client surfaces in its list of those in use; the one macdrv_functions' get_win_data
+makes was not in it, so the picture kept the size the window had when the layer was made. use_window_client_surface is
+declared for the drivers now (it was win32u's own).
+
+Source:  ours. Licence: LGPL-2.1-or-later, like Wine.
+Seen by: the port's test a_window_of_this_wine_takes_our_layer_and_shows_frames (960x540 before and after a change of size).
+
+Author:   ZverDVD
+Licence:  LGPL-2.1-or-later, as Wine
+---
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index d2ddf12da11ed6ab7592ce5c94cd1f34e1af3192..c4ba576867dc25cfa8a88b4efa65ffd0bc52ce6d 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -352,7 +352,6 @@ extern HWND get_client_surface_window( struct client_surface *surface );
+ extern void client_surface_update( struct client_surface *surface );
+ extern BOOL client_surface_set_color_space( struct client_surface *surface, VkColorSpaceKHR color_space );
+ extern BOOL client_surface_get_size( struct client_surface *surface, SIZE *virtual_size, SIZE *monitor_size );
+-extern void use_window_client_surface( struct client_surface *surface, BOOL use );
+ extern struct client_surface *get_unused_client_surface( HWND hwnd, int format, BOOL raw );
+ extern SIZE get_client_swapchain_size( HWND toplevel, HWND hwnd );
+ extern HICON get_window_icon_info( HWND hwnd, UINT type, HICON icon, ICONINFO *ret );
+diff --git a/dlls/winemac.drv/metal_bridge.c b/dlls/winemac.drv/metal_bridge.c
+index 389dac6707bf7731ea684e5344454d1122bbd1f3..97b0343decb7d6a8a5b40b0d852fb3829b89ad52 100644
+--- a/dlls/winemac.drv/metal_bridge.c
++++ b/dlls/winemac.drv/metal_bridge.c
+@@ -59,6 +59,9 @@ static struct winmac_macdrv_win_data *my_get_win_data(HWND hwnd)
+     client_surface = macdrv_CreateClientSurface(hwnd, 0, FALSE);
+     if (!client_surface) return NULL;
+     surface = impl_from_client_surface(client_surface);
++    /* Among the surfaces in use, or win32u does not resize our view with the window (update_client_surfaces).
++     * Before get_win_data: win32u takes its lock first, then the window data's. */
++    use_window_client_surface(client_surface, TRUE);
+ 
+     data = get_win_data(hwnd);
+     if (!data)
+diff --git a/include/wine/gdi_driver.h b/include/wine/gdi_driver.h
+index efc43dbe086a11da111b16d434131ec4fc7b167f..43cb4100a98be68084bd1fc200ae4e15511611b9 100644
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -285,6 +285,7 @@ struct client_surface
+ W32KAPI void *client_surface_create( const struct client_surface_funcs *funcs, HWND hwnd, int format, BOOL raw );
+ W32KAPI void client_surface_add_ref( struct client_surface *surface );
+ W32KAPI void client_surface_release( struct client_surface *surface );
++W32KAPI void use_window_client_surface( struct client_surface *surface, BOOL use );
+ W32KAPI void client_surface_present( struct client_surface *surface );
+ W32KAPI void update_client_surfaces( HWND hwnd );
+ W32KAPI void detach_client_surfaces( HWND hwnd );

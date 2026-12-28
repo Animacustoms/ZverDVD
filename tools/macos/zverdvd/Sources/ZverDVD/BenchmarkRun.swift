@@ -211,7 +211,8 @@ final class BenchmarkRun {
     var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
     /// What is set by hand over the profile: such a result is not the profile's.
     var own: Int {
-        if model.settings.playNow { return 0 }
+        // (The first mode without its generated frames has another speed.)
+        if model.settings.playNow { return model.frameGen ? 0 : 1 }
         return model.settings.flags.count + (model.frameGen && model.settings.frameGen ? 1 : 0) + (model.hdr ? 1 : 0) + (TimeStep.envValue(model.settings.timeStep) == nil ? 0 : 1)
             + [model.settings.renderSize, model.settings.mipDrop].filter { !$0.isEmpty }.count + (model.settings.console == "series-s" ? 0 : 1)
     }

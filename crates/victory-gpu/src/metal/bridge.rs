@@ -19,7 +19,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 53;
+pub(crate) const ABI: u64 = 60;
 
 /// `GraphicsArgs::kind` flag (mac, `VICTORY_WIRE_OVERLAY`, `super::wire_overlay`): the library's wire
 /// coverage fragment program in place of the title's; not kept in the pipeline archive.
@@ -88,6 +88,138 @@ pub(crate) enum Call {
     FgFrameTest = 40,
     #[cfg(test)]
     UpClampTest = 41,
+    /// mac (`VICTORY_METAL_REFIT_ASK=1`; ABI 54): [`LayerFits`].
+    LayerFits = 42,
+    /// mac (`VICTORY_METAL_SMALL_PASSES`; ABI 55): makes the kernel of the small passes.
+    SmallPassReady = 43,
+    /// mac (`VICTORY_MOUSE=direct`; ABI 56): [`PollMouse`].
+    PollMouse = 44,
+    /// mac (`VICTORY_METAL_RELEASE_BATCH=1`; ABI 57): [`ReleaseManyArgs`].
+    ReleaseMany = 45,
+    /// mac (`VICTORY_METAL_COMPILE_MAX`; ABI 59): [`CompileMaxArgs`].
+    CompileMax = 46,
+    /// Tests alone; the title's run never calls it (ABI 60): [`OrderTestArgs`].
+    #[cfg(test)]
+    OrderTest = 47,
+    /// mac: of the arm64 library alone, after all the others ([`ArmSide`]).
+    ArmSide = 48,
+}
+
+/// `poll_mouse` (tools/macos/metal-bridge-mouse.sh): what the mouse did
+/// since the last call; `screen` is the caller's, the rest the library's.
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct PollMouse {
+    pub(crate) dx: f64,
+    pub(crate) dy: f64,
+    pub(crate) scroll_y: f64,
+    pub(crate) cursor_x: f64,
+    pub(crate) cursor_y: f64,
+    /// 1: a menu or the map is up; 2: a gamepad is in use; 4: the title
+    /// takes no mouse now.
+    pub(crate) screen: u64,
+    pub(crate) buttons: u64,
+    pub(crate) captured: u64,
+    pub(crate) command: u64,
+    pub(crate) scroll_precise: u64,
+    pub(crate) cursor_valid: u64,
+    pub(crate) ok: u64,
+}
+
+/// `layer_fits`: whether the window's layer has the window's size and scale
+/// already, so that a present with `refit` would change nothing. `ok` 0:
+/// there is no layer to ask.
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct LayerFits {
+    pub(crate) ok: u64,
+    pub(crate) fits: u64,
+}
+
+/// mac: `arm_side`, the last entry of the library built for an ARM64 Wine
+/// (`VICTORY_BRIDGE_ARCH=arm64`, `tools/macos/metal-bridge-arch.sh`; the
+/// x86_64 one has none): by `op`, what this side asks macOS itself by a
+/// system call under Rosetta, and the counts of the library's threads:
+/// `threads` that have x86 memory order by its call, `refused`, and locks
+/// taken without it (`unseen`). The last two are to be 0.
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct ArmSide {
+    pub(crate) op: u64,
+    pub(crate) target: u64,
+    pub(crate) src: u64,
+    pub(crate) size: u64,
+    pub(crate) kr: u64,
+    pub(crate) threads: u64,
+    pub(crate) refused: u64,
+    pub(crate) unseen: u64,
+    pub(crate) mib: u64,
+    pub(crate) count: u64,
+    pub(crate) from_size: u64,
+}
+
+impl ArmSide {
+    pub(crate) const REMAP: u64 = 0;
+    pub(crate) const ANON: u64 = 1;
+    pub(crate) const COUNTS: u64 = 2;
+    /// Tests: a thread that takes a lock without having asked for the order.
+    #[cfg(test)]
+    pub(crate) const PAST: u64 = 3;
+    pub(crate) const SYSCTL: u64 = 4;
+}
+
+/// [`ArmSide`], in an ARM64 Wine; `None` elsewhere, or without the library.
+/// No device is made for it.
+///
+/// # Safety
+/// What `asked` replaces or writes is the caller's.
+pub(crate) unsafe fn arm_side(mut asked: ArmSide) -> Option<ArmSide> {
+    static BRIDGE: std::sync::OnceLock<Option<Bridge>> = std::sync::OnceLock::new();
+    if !crate::watch::crossarch() {
+        return None;
+    }
+    let bridge = BRIDGE
+        .get_or_init(|| Bridge::load().inspect_err(|e| tracing::error!("ARM64 Wine: no Metal bridge for calls to macOS: {e}")).ok().filter(|b| b.library_abi() == ABI))
+        .as_ref()?;
+    // SAFETY: the entry's struct (only the arm64 library loads in an ARM64 Wine, and it has the entry); the rest is the caller's.
+    (unsafe { bridge.call(Call::ArmSide, &mut asked) } == 0).then_some(asked)
+}
+
+/// mac: in an ARM64 Wine, the counts of the bridge's threads, with the frame
+/// line: a run where `refused` or `without` is not 0 may have read the
+/// title's data too early. Nothing elsewhere.
+pub(crate) fn order_log() {
+    // SAFETY: the counts replace and write nothing.
+    let Some(ArmSide { threads, refused, unseen, .. }) = (unsafe { arm_side(ArmSide { op: ArmSide::COUNTS, ..ArmSide::default() }) }) else {
+        return;
+    };
+    if refused + unseen > 0 {
+        tracing::error!(threads, refused, without = unseen, "ARM64 bridge: threads WITHOUT x86 memory order: this run does not count");
+    } else {
+        tracing::info!(threads, refused, without = unseen, "ARM64 bridge: x86 memory order on the bridge's own threads");
+    }
+}
+
+#[cfg(test)]
+mod arm_tests {
+    use super::*;
+
+    /// In an ARM64 Wine: a thread of the bridge that takes a lock without
+    /// having asked for x86 memory order is counted, one for one.
+    #[test]
+    fn a_thread_without_the_order_is_counted() {
+        let of = |op| ArmSide { op, ..ArmSide::default() };
+        // SAFETY: neither replaces nor writes memory of this side.
+        let Some(before) = (unsafe { arm_side(of(ArmSide::COUNTS)) }) else {
+            assert!(!crate::watch::crossarch(), "the arm64 library did not answer");
+            println!("SKIPPED a_thread_without_the_order_is_counted: not in an ARM64 Wine");
+            return;
+        };
+        assert_eq!((before.refused, before.unseen), (0, 0), "{before:?}");
+        // SAFETY: as above.
+        let after = unsafe { arm_side(of(ArmSide::PAST)) }.expect("the library answered before");
+        assert_eq!((after.refused, after.unseen), (0, 1), "{after:?}");
+    }
 }
 
 /// `up_clamp_test` (tests; `VICTORY_METAL_UPSCALER_CLAMP`, ABI 52): the pass
@@ -152,7 +284,14 @@ pub(crate) struct FgFrameTestArgs {
 /// the calling thread's Mach port with a right of its own, 1 sets the
 /// thread of `port` to 41 not timeshared, 2 to 40 timeshared, 3 nothing, 4
 /// gives the port back. Out but for 4: its priority as macOS has it, base
-/// and current, each plus 1 (0: not known), and the first refusal.
+/// and current, each plus 1 (0: not known), and the first refusal. 5
+/// (`VICTORY_GUARD_LIFT`) sets nothing; out besides: in `how` the thread's
+/// processor time so far in ns, in `error` its state (`TH_STATE_*`, from 1; a
+/// bridge older than the question leaves 0). 6 (`VICTORY_GUARD_LIFT=1`) sets
+/// the thread to 47, not timeshared, and gives in `how` what it had, with bit
+/// 33 set; 7 gives that back, which `base` brings, if the thread still has
+/// what 6 gave it: 1 in `how`, 2 where it was set otherwise meanwhile and is
+/// left so. After both `error` is the refusal, `base` and `current` are 0.
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct ThreadLevel {
@@ -353,6 +492,35 @@ pub(crate) struct FgPaceTestArgs {
     pub(crate) least: f64,
     pub(crate) was: u64,
     pub(crate) brief: u64,
+    /// `VICTORY_FRAMEGEN_HITCH`: the title's usual frame time, and what a
+    /// frame of `dt` gets then (0 as ever, 1 no hold, 2 nothing generated).
+    pub(crate) usual: f64,
+    pub(crate) hitch: u64,
+    /// `VICTORY_FRAMEGEN_EVEN`: how long a generated picture waits (s) with
+    /// the last picture shown `since` seconds ago and frames of `usual`.
+    pub(crate) since: f64,
+    pub(crate) even: f64,
+    /// `VICTORY_FRAMEGEN_GLASS`: how much sooner than asked the title's frame
+    /// comes to the display, on average before (`glass_was`) and after one
+    /// asked for `asked` seconds after its generated picture that came after
+    /// `came`; and hold `base` made longer by `glass_was`, frames of `usual`.
+    pub(crate) asked: f64,
+    pub(crate) came: f64,
+    pub(crate) glass_was: f64,
+    pub(crate) glass: f64,
+    pub(crate) base: f64,
+    pub(crate) longer: f64,
+    /// `VICTORY_FRAMEGEN_JAM`: what a hold is cut by after a frame whose
+    /// pictures waited `waited` seconds for a drawable, the frame before it
+    /// `waited_before`, cut by `jam_was` until then; hold `base` cut so; and
+    /// whether nothing is generated, `rest_was` the answer before.
+    pub(crate) waited: f64,
+    pub(crate) waited_before: f64,
+    pub(crate) jam_was: f64,
+    pub(crate) jam: f64,
+    pub(crate) shorter: f64,
+    pub(crate) rest_was: u64,
+    pub(crate) rest: u64,
 }
 
 /// Tests (`VICTORY_METAL_SKIP_DISPATCH`, the bridge's `skip_has`): `op` 0
@@ -410,6 +578,10 @@ pub(crate) mod ledger_words {
     /// The task's figures alone (`VICTORY_MEMORY_COUNT`): the ring's counters,
     /// which start again with every other call, are left as they are.
     pub(crate) const TASK: u64 = 3;
+    /// [`DEVICE`] and [`WORKING_SET`] and nothing else (`VICTORY_METAL_GOVERNOR`,
+    /// once a frame): no counter is taken, no lock. With 1 in [`DEVICE`] going
+    /// in [`RESIDENT_SET`] too, under the residency set's lock.
+    pub(crate) const DEVICE_ALONE: u64 = 4;
     pub(crate) const DEVICE: usize = 1;
     pub(crate) const WORKING_SET: usize = 2;
     pub(crate) const RESIDENT_SET: usize = 3;
@@ -726,6 +898,50 @@ pub(crate) struct ReleaseArgs {
     pub(crate) handle: u64,
 }
 
+/// Metal compiles on every core (`op` 1), as it does by itself (0), or is only
+/// asked (2); how many compilations it runs at once before and after.
+#[repr(C)]
+pub(crate) struct CompileMaxArgs {
+    pub(crate) op: u64,
+    pub(crate) before: u64,
+    pub(crate) after: u64,
+}
+
+/// The library's `ON_N`.
+#[cfg(test)]
+pub(crate) const ORDER_COUNTS: usize = 17;
+
+/// `order_test` (tests): `op` 0: whether the copy `q` must come after `e`,
+/// before it (buffer, offset, buffer, offset, bytes): `out` 0 no, 1 by the
+/// buffer, 2 by the memory under two (`VICTORY_METAL_COPY_OVERLAP`). 1: the
+/// barriers of `VICTORY_METAL_UPSCALE_WAIT` so far. 2: what command buffer
+/// `q[0]` counted (`VICTORY_METAL_PASS_JOINTS`, `VICTORY_METAL_COPY_RUNS`),
+/// into the [`ORDER_COUNTS`] words at `q[1]`; `out` 0: it is not kept. 3: the
+/// copies a submit found to meet one under another buffer so far, and the
+/// barriers it put before them (`q[0]`). 4: whether, of the `q[1]`
+/// stream words at `q[0]`, the pass behind pass `q[3]` (from 0) would go on
+/// in that one's encoder at level `q[2]` of `VICTORY_METAL_MERGE_PASSES`:
+/// 0 no, 1 yes, 2 it would but for the barrier between them. 5: the thread
+/// group size Metal was told for compute pipeline `q[0]`, or for its second
+/// one of the kinds `q[1]` has bits of (`q[0]` 1 where it has one): x, y and
+/// z, 16 bits each, 0 where it was told none (`VICTORY_METAL_GROUP_SIZE`).
+#[cfg(test)]
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct OrderTestArgs {
+    pub(crate) op: u64,
+    pub(crate) out: u64,
+    pub(crate) q: [u64; 5],
+    pub(crate) e: [u64; 5],
+}
+
+/// `count` handles in a row at `handles`, each as [`ReleaseArgs`] has it.
+#[repr(C)]
+pub(crate) struct ReleaseManyArgs {
+    pub(crate) handles: u64,
+    pub(crate) count: u64,
+}
+
 #[repr(C)]
 pub(crate) struct PipelineArgs {
     /// 0: compute.
@@ -1026,6 +1242,15 @@ impl Bridge {
         self.thread_cpu()[0]
     }
 
+    /// Whether the window's layer needs no new size or scale; `false` when it
+    /// cannot be told.
+    pub(crate) fn layer_fits(&self) -> bool {
+        let mut a = LayerFits::default();
+        // SAFETY: the entry's struct, which it fills.
+        unsafe { self.call(Call::LayerFits, &mut a) };
+        a.ok != 0 && a.fits != 0
+    }
+
     /// [`CoreWaitArgs`] with `how` (0: the core only; 1: the process's times too).
     pub(crate) fn core_wait(&self, how: u64) -> CoreWaitArgs {
         let mut a = CoreWaitArgs { how, ..CoreWaitArgs::default() };
@@ -1036,7 +1261,12 @@ impl Bridge {
 
     /// [`ThreadLevel`] of `port` with `how`.
     pub(crate) fn thread_level(&self, port: u64, how: u64) -> ThreadLevel {
-        let mut a = ThreadLevel { port, how, ..ThreadLevel::default() };
+        self.thread_level_from(port, how, 0)
+    }
+
+    /// The same with `base` brought along (for `how` 7).
+    pub(crate) fn thread_level_from(&self, port: u64, how: u64, base: u64) -> ThreadLevel {
+        let mut a = ThreadLevel { port, how, base, ..ThreadLevel::default() };
         // SAFETY: the entry's struct, which it fills.
         unsafe { self.call(Call::ThreadLevel, &mut a) };
         a
@@ -1103,6 +1333,23 @@ impl Bridge {
         display
     }
 
+    /// mac (`VICTORY_METAL_SMALL_PASSES`): makes the kernel of
+    /// `Stream::small_pass` if it is not made; whether it is there.
+    pub(crate) fn small_pass_ready(&self) -> bool {
+        let mut there = 0u64;
+        // SAFETY: the entry's word, which it writes.
+        unsafe { self.call(Call::SmallPassReady, &mut there) };
+        there != 0
+    }
+
+    /// mac (`VICTORY_MOUSE=direct`): the mouse since the last call.
+    pub(crate) fn poll_mouse(&self, screen: u64) -> PollMouse {
+        let mut mouse = PollMouse { screen, ..Default::default() };
+        // SAFETY: the entry's struct, which it reads and writes.
+        unsafe { self.call(Call::PollMouse, &mut mouse) };
+        mouse
+    }
+
     /// [`BarrierFreeCount`] as it stands.
     #[cfg(test)]
     pub(crate) fn barrier_free_count(&self) -> BarrierFreeCount {
@@ -1110,6 +1357,16 @@ impl Bridge {
         // SAFETY: the entry's struct, which it writes.
         unsafe { self.call(Call::BarrierFreeCount, &mut count) };
         count
+    }
+
+    /// `VICTORY_METAL_BARRIER_LATE`'s barriers not sent since the start:
+    /// before a pass, before a copy, at a command buffer's end.
+    #[cfg(test)]
+    pub(crate) fn barrier_late_count(&self) -> [u64; 3] {
+        let mut count = BarrierFreeCount { skipped: 1, ..Default::default() };
+        // SAFETY: the entry's struct, which it reads and writes.
+        unsafe { self.call(Call::BarrierFreeCount, &mut count) };
+        [count.skipped, count.joined, count.checked]
     }
 
     /// mac (`VICTORY_EXIT_BY_HOST=1`): ends the process in the library with

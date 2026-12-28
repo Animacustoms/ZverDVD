@@ -82,6 +82,9 @@ public struct BenchmarkLog: Sendable {
             if numbers.count >= 15 { render = "\(numbers[1])x\(numbers[2])"; output = "\(numbers[13])x\(numbers[14])" }
         } else if commit == nil, line.hasPrefix("forjavi-play: commit ") {
             commit = String(line.dropFirst("forjavi-play: commit ".count))
+        } else if commit == nil, line.hasPrefix("forjavi-play: engine ") {
+            // (A ready-made one: "engine 0.6.0, commit 0123abcd, victory.exe x86_64: ...".)
+            commit = line.dropFirst("forjavi-play: ".count).split(separator: ":").first.map(String.init)
         }
     }
 

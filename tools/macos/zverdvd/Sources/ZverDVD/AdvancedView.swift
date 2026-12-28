@@ -1,56 +1,98 @@
 import ZverCore
 import SwiftUI
 
-/// Everything beside the main screen, for Max and Pro: the pad, the console, the sizes, the folders of the caches and of
-/// Wine, the presets and the profile's list. "i just want to play now" takes none of it, and the window is then locked.
+/// Everything, on every Mac, whatever the main window offers there: the four modes; and for all but the first the pad, the
+/// console, the sizes, the folders of the caches and of Wine, the presets and the profile's list. "Recommended" takes none of
+/// these, and they are then locked.
 struct AdvancedView: View {
     @Bindable var model: LauncherModel
     var openFlags: () -> Void
+    @State private var benchmarkOpen = false
+    @State private var search = ""
 
     var body: some View {
         let t = model.t
+        Within(most: model.room) { content(t) }
+            .dressed()
+            .environment(\.locale, model.lang.locale)
+            .sheet(isPresented: $benchmarkOpen) { BenchmarkView(run: model.benchmark) }
+    }
+
+    private func content(_ t: Loc) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             MacHeader(mac: model.mac, t: t)
+            HStack(spacing: 14) {
+                Text(t("main.mode"))
+                Choice(options: PlayMode.allCases.filter(model.has).map { ($0, $0.title) }, chosen: model.mode) { model.chooseByHand($0) }
+                    .disabled(model.running)
+                    .accessibilityElement(children: .contain).accessibilityLabel(t("main.mode"))
+                // (Of "Quality" alone: every Mac is offered the others.)
+                if model.mode == .max, !model.level.offer.modes.contains(.max) { Text(t("advanced.more")).foregroundStyle(Look.soft) }
+                Spacer(minLength: 0)
+                if !model.level.offer.parts.contains(.benchmark) { Button(t("main.benchmark")) { benchmarkOpen = true }.disabled(model.running) }
+            }
             if model.settings.playNow {
                 Text(t("advanced.locked", PlayMode.play.title)).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
             }
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 12) {
-                    GroupBox("DualSense") {
-                        Toggle(t("advanced.dualsense"), isOn: $model.settings.dualSense).help(t("main.dualsense.help"))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    consoleBox(t)
-                    graphicsBox(t)
-                    TimeStepBox(model: model)
-                }
-                .frame(width: 450)
-                VStack(alignment: .leading, spacing: 12) {
-                    pathsBox(t)
-                    presetBox(t)
-                    profileBox(t)
-                }
+            // (On a low screen the list of switches is shorter; where that is not enough, all of it scrolls.)
+            ViewThatFits(in: .vertical) {
+                columns(t, list: 210)
+                columns(t, list: 150)
+                columns(t, list: 100)
+                ScrollView { columns(t, list: 210) }
             }
-            .disabled(model.settings.playNow)
         }
         .padding(16)
         .frame(minWidth: 1000)
-        .keygen()
-        .environment(\.locale, model.lang.locale)
     }
 
-    /// What the script sets by itself on this Mac: the profile's list (the file the script reads) and the
-    /// script's rules, every switch with its value, to be seen. A test compares it with a dry run of the script.
-    private func profileBox(_ t: Loc) -> some View {
-        GroupBox(t("main.profile.title", ScriptProfile.title(model.profile), model.scriptValues.count)) {
-            ScrollView {
-                Text(model.scriptValues.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: "\n"))
-                    .font(.system(.caption2, design: .monospaced))
-                    .textSelection(.enabled)
-                    .lineLimit(nil)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    private func columns(_ t: Loc, list: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                GroupBox("DualSense") {
+                    Toggle(t("advanced.dualsense"), isOn: $model.settings.dualSense).help(t("main.dualsense.help"))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                consoleBox(t)
+                graphicsBox(t)
+                TimeStepBox(model: model)
             }
-            .frame(height: 150)
+            .frame(width: 450)
+            .disabled(model.settings.playNow)
+            VStack(alignment: .leading, spacing: 12) {
+                pathsBox(t).disabled(model.settings.playNow)
+                presetBox(t).disabled(model.settings.playNow)
+                // (Only to be read, so in the first mode too.)
+                profileBox(t, height: list)
+            }
+        }
+    }
+
+    /// What the script sets by itself on this Mac: the profile's list (the file the script reads), the script's rules and what
+    /// the mode has over them, every switch with its value and a line on what it does, to be seen. A test compares the first two
+    /// with a dry run of the script.
+    private func profileBox(_ t: Loc, height: CGFloat) -> some View {
+        let values = model.modeValues
+        let rows = About.rows(values, texts: model.about, search: search, lang: model.lang)
+        return GroupBox(t("main.profile.title", model.mode.title, values.count)) {
+            VStack(alignment: .leading, spacing: 6) {
+                TextField(t("flags.search"), text: $search).textFieldStyle(.roundedBorder).frame(width: 220)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 7) {
+                        ForEach(rows) { row in
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("\(row.name)=\(row.value)").font(.system(.caption2, design: .monospaced))
+                                if !row.text.isEmpty { Text(row.text).font(.caption).foregroundStyle(Look.soft) }
+                            }
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityElement(children: .combine)
+                        }
+                        if rows.isEmpty { Text(t("main.profile.none")).font(.caption).foregroundStyle(Look.dim) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: height)
+            }
         }
     }
 
@@ -83,7 +125,7 @@ struct AdvancedView: View {
                     Text(t("graphics.output"))
                     Picker("", selection: $model.settings.output) {
                         Text(t("graphics.output.script", model.scriptOutput)).tag("")
-                        ForEach(LauncherModel.modes, id: \.self) { Text($0).tag($0) }
+                        ForEach(model.outputs, id: \.self) { Text($0).tag($0) }
                     }
                     .labelsHidden()
                     .help(t("graphics.output.help"))
@@ -92,7 +134,7 @@ struct AdvancedView: View {
                     Text(t("graphics.ui"))
                     Picker("", selection: $model.settings.uiSize) {
                         Text(model.scriptValues["VICTORY_UI_SIZE"].map { t("graphics.output.script", $0) } ?? t("graphics.ui.unset")).tag("")
-                        ForEach(LauncherModel.modes, id: \.self) { Text($0).tag($0) }
+                        ForEach(model.outputs, id: \.self) { Text($0).tag($0) }
                     }
                     .labelsHidden()
                     .help(t("graphics.ui.help"))
@@ -110,6 +152,10 @@ struct AdvancedView: View {
                     Color.clear.frame(width: 1, height: 1)
                     Text(t("graphics.render.experimental"))
                         .font(.caption).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
+                }
+                GridRow {
+                    Text(t("main.framegen"))
+                    Toggle("", isOn: $model.frameGen).labelsHidden().accessibilityLabel(t("main.framegen"))
                 }
                 GridRow {
                     Text(t("graphics.textures"))
@@ -216,7 +262,7 @@ struct PathRow: View {
                 TextField(placeholder, text: $path).textFieldStyle(.roundedBorder)
                 Button(t("paths.choose")) { if let p = choose() { path = p } }
                 Button { path = "" } label: { Image(systemName: "xmark.circle") }
-                    .buttonStyle(.borderless).disabled(path.isEmpty).help(t("paths.clear"))
+                    .buttonStyle(.borderless).disabled(path.isEmpty).help(t("paths.clear")).accessibilityLabel(t("paths.clear"))
             }
             if !wine.isEmpty {
                 Text("Wine: \(wine)").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)

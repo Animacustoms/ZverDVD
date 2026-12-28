@@ -59,7 +59,7 @@ mod mach;
 #[cfg(windows)]
 mod sampler;
 #[cfg(windows)]
-mod walk;
+pub(crate) mod walk;
 
 /// The switches, read once.
 #[derive(Clone, Debug, PartialEq)]

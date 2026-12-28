@@ -105,6 +105,11 @@ const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u1
 /// Host paths from this length on take the `\\?\` form, which lifts the
 /// host's MAX_PATH limit (248 characters for a directory, 260 for a file).
 const LONG: usize = 248;
+/// A title's path is looked through up to here for its end. The host takes
+/// no longer one (32,767 characters), so a longer one, or one that has no
+/// end, goes to the host as it is, which refuses it. (From larp dde59866,
+/// there from skuza-oss/vodka 272d26f9 by Selene0623; GPL-3.0-or-later.)
+const PATH_MOST: usize = 32_768;
 
 /// `root` and the title's `tail` as a `\\?\` path. That form turns off the
 /// host's own clean-up, so `/` becomes `\` and `.` and `..` are resolved
@@ -196,9 +201,12 @@ fn wide(path: *const u16) -> Wide {
     if path.is_null() {
         return Wide(path, None);
     }
-    // SAFETY: the title passes a NUL-terminated path.
+    // SAFETY: the title passes a NUL-terminated path; nothing behind its end or `PATH_MOST` is read.
     let path_slice = unsafe {
-        let len = (0..).take_while(|&i| *path.add(i) != 0).count();
+        let len = (0..PATH_MOST).take_while(|&i| *path.add(i) != 0).count();
+        if len == PATH_MOST {
+            return Wide(path, None);
+        }
         std::slice::from_raw_parts(path, len)
     };
     let host = translate(path_slice);
@@ -221,8 +229,14 @@ fn narrow(path: *const c_char) -> Option<Vec<u16>> {
     if path.is_null() {
         return None;
     }
-    // SAFETY: the title passes a NUL-terminated path.
-    let bytes = unsafe { CStr::from_ptr(path) }.to_bytes();
+    // SAFETY: the title passes a NUL-terminated path; nothing behind its end or `PATH_MOST` is read.
+    let bytes = unsafe {
+        let len = (0..PATH_MOST).take_while(|&i| *path.add(i) != 0).count();
+        if len == PATH_MOST {
+            return None;
+        }
+        std::slice::from_raw_parts(path.cast::<u8>(), len)
+    };
     // The drive part is ASCII in every code page; decode only candidates.
     match bytes.strip_prefix(br"\\?\").unwrap_or(bytes) {
         [letter, b':', ..] if letter.is_ascii_alphabetic() => {}
@@ -638,25 +652,54 @@ pub extern "C" fn fopen_s(out: *mut File, path: *const c_char, mode: *const c_ch
 /// travels in the same register either way, so it is passed on as is.
 pub extern "C" fn _open(path: *const c_char, flags: i32, mode: i32) -> i32 {
     match narrow(path) {
-        Some(p) => host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(
-            p.as_ptr(),
-            flags,
-            mode,
-        ),
-        None => host!("ucrtbase.dll", "_open": extern "C" fn(*const c_char, i32, i32) -> i32)(
-            path, flags, mode,
-        ),
+        Some(p) => host_wopen(p.as_ptr(), flags, mode),
+        None => host_open(path, flags, mode),
     }
 }
 
 /// See [`_open`]; used by libHttpClient.
 pub extern "C" fn _wopen(path: *const u16, flags: i32, mode: i32) -> i32 {
     let p = wide(path);
-    host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(
-        p.ptr(),
-        flags,
-        mode,
-    )
+    host_wopen(p.ptr(), flags, mode)
+}
+
+/// The host's `_wopen`. As [`_open`] says for x64.
+#[cfg(not(target_arch = "arm64ec"))]
+fn host_wopen(path: *const u16, flags: i32, mode: i32) -> i32 {
+    host!("ucrtbase.dll", "_wopen": extern "C" fn(*const u16, i32, i32) -> i32)(path, flags, mode)
+}
+
+/// The host's `_open`. As [`_open`] says for x64.
+#[cfg(not(target_arch = "arm64ec"))]
+fn host_open(path: *const c_char, flags: i32, mode: i32) -> i32 {
+    host!("ucrtbase.dll", "_open": extern "C" fn(*const c_char, i32, i32) -> i32)(path, flags, mode)
+}
+
+/// mac: the host's `_wopen` in the native ARM64 build of the program (ARM64EC). There a variadic function is not
+/// called as one of fixed arguments is: the caller also says, in two more registers, where its arguments on the
+/// stack are and how many bytes. Called as a function of three arguments, the host's wrote through whatever those
+/// registers held, and the process ended (found on 27 December 2026 by the first run of this crate's tests in that
+/// build: `title_file_calls_land_in_the_host_folder`). So it is called as what it is.
+///
+/// A trap of the compiler's (Nina's review, LLVM 22.1.8 at opt-level 2 and 3): two functions of the same body, one
+/// calling a pointer of `(.., i32, ...)` and one a pointer of `(.., i32, i32)`, are made one, the plain call is the
+/// one kept, and nothing says so. It does not happen here, where each `host!` has a word of its own and the bodies
+/// differ; it would if such a call went through a helper that is given the address. A debug build's tests do not show
+/// it: in the release program these two are to be looked at (the exit thunk `$i8$varargs`, and `x5` set before the
+/// call; so they were on 27 December 2026).
+#[cfg(target_arch = "arm64ec")]
+fn host_wopen(path: *const u16, flags: i32, mode: i32) -> i32 {
+    let open = host!("ucrtbase.dll", "_wopen": unsafe extern "C" fn(*const u16, i32, ...) -> i32);
+    // SAFETY: the host exports this function, which takes its mode as a variadic argument.
+    unsafe { open(path, flags, mode) }
+}
+
+/// The host's `_open` in the native ARM64 build of the program: as [`host_wopen`] there.
+#[cfg(target_arch = "arm64ec")]
+fn host_open(path: *const c_char, flags: i32, mode: i32) -> i32 {
+    let open = host!("ucrtbase.dll", "_open": unsafe extern "C" fn(*const c_char, i32, ...) -> i32);
+    // SAFETY: the host exports this function, which takes its mode as a variadic argument.
+    unsafe { open(path, flags, mode) }
 }
 
 pub extern "C" fn _wstat64(path: *const u16, stat: *mut c_void) -> i32 {
@@ -852,6 +895,20 @@ mod tests {
 
     fn text(v: &[u16]) -> String {
         String::from_utf16_lossy(&v[..v.len() - 1])
+    }
+
+    /// A path on a mounted drive goes to its host folder up to the longest the host takes; from there on, and with no end
+    /// at all, it is the title's own.
+    #[test]
+    fn a_path_without_an_end_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let letter = mount(dir.path()).unwrap();
+        for (len, ours) in [(12, true), (300, true), (PATH_MOST - 1, true), (PATH_MOST, false), (PATH_MOST + 9, false)] {
+            let path = format!("{letter}:\\{}", "d".repeat(len - 3));
+            let (wide_path, narrow_path) = (w(&path), std::ffi::CString::new(path).unwrap());
+            assert_eq!(wide(wide_path.as_ptr()).1.is_some(), ours, "{len}");
+            assert_eq!(narrow(narrow_path.as_ptr()).is_some(), ours, "{len}");
+        }
     }
 
     #[test]

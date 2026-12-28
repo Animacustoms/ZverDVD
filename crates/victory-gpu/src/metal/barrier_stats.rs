@@ -26,6 +26,10 @@
 //!   address range or title resource, the rest unknown), with no barrier
 //!   held back for a resource it names.
 //!
+//!   (An array of descriptors a program indexes in a table is not told: of
+//!   it the first is seen. The counts of 10 December, none left out, had
+//!   every buffer and texture unknown by a mistake in reading the entries.)
+//!
 //!   Two counts, as this translator does not say everything that one's
 //!   does (which domains a program reaches through the heap, whether one
 //!   that binds the page bitmap writes title memory): the cautious one
@@ -204,7 +208,8 @@ pub(crate) mod cause {
     pub(crate) const MEMORY: u32 = 1 << 4;
     /// It marks the pages it writes through buffer views.
     pub(crate) const VIEW_MARKS: u32 = 1 << 5;
-    /// A table range it indexes.
+    /// A table range it indexes. (Set by nothing now: `Recording::wave_dry_dispatch`.)
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const INDEXED_RANGE: u32 = 1 << 6;
     /// A table slot whose view is not known (past the heap, forgotten), or a table not in a bound heap.
     pub(crate) const SLOT: u32 = 1 << 7;

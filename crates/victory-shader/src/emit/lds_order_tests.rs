@@ -28,6 +28,9 @@ const ORDER: Mac = Mac {
     store_guard: false,
     store_guard_all: false,
     plain_legacy_mul: false,
+    legacy_zero: false,
+    native_constants: false,
+    norm_products: false,
     min_legacy_mul: false,
     plain_float: 0,
     early_depth: false,
@@ -37,6 +40,7 @@ const ORDER: Mac = Mac {
     exchange: false,
     uav_level0: false,
     min_gather: false,
+    cube_arrays: false,
     typed_gap: false,
     walk: false,
     across: false,
@@ -57,6 +61,8 @@ const ORDER: Mac = Mac {
     frame_seconds_at: None,
     uniform_strict: false,
     halves_order: false,
+    fenced_counts: false,
+    memory_marks_once: false,
     fast_math: false,
     fast_first: false,
     fast_flush: false,
@@ -70,6 +76,12 @@ const ORDER: Mac = Mac {
     gather_clamp: false,
     med3_nan: false,
     rcp_fast: false,
+    class_bits: false,
+    f16_nearest: false,
+    f16_unbounded: false,
+    contract: false,
+    loose: false,
+    fast_floats: super::FastFloats::Off,
     site_slots: false,
     water_resolve: false,
 };
@@ -782,4 +794,18 @@ mod gpu {
         failed.extend(differences("maximum", &group_maximum(false), 63));
         assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
+}
+
+/// The programs here, by name, with their LDS in bytes, for the tests of lane
+/// pairs (`pairs_tests`).
+pub(super) fn programs() -> Vec<(&'static str, Vec<u32>, u32)> {
+    vec![
+        ("lds_order: writers_then_readers", writers_then_readers(), 512),
+        ("lds_order: flag_loop(false)", flag_loop(false), 512),
+        ("lds_order: flag_loop(true)", flag_loop(true), 512),
+        ("lds_order: group_maximum(false)", group_maximum(false), 512),
+        ("lds_order: group_maximum(true)", group_maximum(true), 512),
+        ("lds_order: all_under_one_branch", all_under_one_branch(), 512),
+        ("lds_order: counted", counted(), 512),
+    ]
 }

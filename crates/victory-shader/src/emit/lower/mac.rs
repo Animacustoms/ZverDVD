@@ -171,6 +171,9 @@ pub(crate) struct Mac {
     pub uav_level0: bool,
     /// `emit::Options::min_gather_samples`.
     pub min_gather: bool,
+    /// Level-0 samples of the 2D array dimension read a cube array
+    /// ([`super::cube_array`], `emit::Options::cube_arrays`).
+    pub cube_arrays: bool,
     /// Typed accesses add the view's gap to their element index
     /// (`emit::Options::typed_gap`).
     pub typed_gap: bool,
@@ -259,6 +262,14 @@ pub(crate) struct Mac {
     /// every lane of the group runs together ([`super::uav_order`],
     /// `emit::Options::halves_order`; from trustno1 #2421).
     pub halves_order: bool,
+    /// Where the halves of a console wave meet, they fence buffers too, and
+    /// they meet before some of the lanes go on alone to write group memory
+    /// ([`super::barriers::before_lone_writes`],
+    /// `emit::Options::fenced_counts`; after larp-macos).
+    pub fenced_counts: bool,
+    /// The marks of a block's reads of missing pages at its end, behind one
+    /// branch (`emit::Options::memory_marks_once`).
+    pub memory_marks_once: bool,
     /// Exact shortcuts in the float lowering where an operand is known: a
     /// minimum or maximum without the signed-zero fix-up (and the flush)
     /// that cannot change it, a legacy multiply without the zero tests
@@ -301,6 +312,15 @@ pub(crate) struct Mac {
     /// A legacy multiply is the plain product (`emit::Options::plain_legacy_mul`,
     /// a measurement: not exact for zero times infinity or NaN).
     pub plain_legacy_mul: bool,
+    /// And 0 all the same beside an infinity the program made
+    /// (`emit::Options::legacy_zero`, [`super::legacy_zero`]).
+    pub legacy_zero: bool,
+    /// Constants of a table or the heap at a fixed offset are read as a
+    /// constant buffer's (`Lower::constant_rows`,
+    /// `emit::Options::native_constants`).
+    pub native_constants: bool,
+    /// Normalized codes by two products (`emit::Options::norm_products`).
+    pub norm_products: bool,
     /// A legacy multiply's zero tests as `min(|a|, |b|) < 2^-126`
     /// (`emit::Options::min_legacy_mul`; exact).
     pub min_legacy_mul: bool,
@@ -348,6 +368,24 @@ pub(crate) struct Mac {
     /// `v_rcp_f32` and `v_rcp_iflag_f32` divide with `arcp`
     /// (`emit::Options::rcp_fast`).
     pub rcp_fast: bool,
+    /// `v_cmp_class` of a constant mask that asks for one run of the numbers'
+    /// sizes is one integer compare of the bits ([`super::class_bits`],
+    /// `emit::Options::class_bits`). Exact.
+    pub class_bits: bool,
+    /// With [`Mac::f16_host`]: an f16 result rounded to nearest even is a
+    /// native narrowing ([`super::host16`], `emit::Options::f16_nearest`).
+    pub f16_nearest: bool,
+    /// With [`Mac::f16_nearest`]: a finite number too large for an f16 becomes
+    /// an infinity, not 65,504 (`emit::Options::f16_unbounded`).
+    pub f16_unbounded: bool,
+    /// The program's own f32 sums and products may be fused by the host
+    /// (`emit::Options::contract`).
+    pub contract: bool,
+    /// And may give a zero of the other sign (`emit::Options::loose`).
+    pub loose: bool,
+    /// Or be joined and replaced by near ones, or more
+    /// (`emit::Options::fast_floats`).
+    pub fast_floats: crate::emit::FastFloats,
     /// A lockstep branch in a block that is on no cycle hands its decision
     /// over through slots of its own, stored once, and so needs no barrier
     /// after its loads ([`Lower::lockstep_stay`],

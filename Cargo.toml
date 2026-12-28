@@ -2,7 +2,10 @@
 resolver = "3"
 members = ["crates/*", "apps/*", "xtask"]
 # Fixtures are standalone crates built on demand by integration tests.
-exclude = ["tests/fixtures"]
+# crates/victory-neon (BLAKE3's NEON code for the native ARM64 build) is not used as things stand (measured slower
+# there: .cargo/config.toml), and is kept out of the workspace so that Cargo.lock is what it was: the shader
+# translator's SOURCE_HASH, which the cache of translations is keyed by, takes the lock file in.
+exclude = ["tests/fixtures", "crates/victory-neon"]
 
 [workspace.package]
 version = "0.1.0"

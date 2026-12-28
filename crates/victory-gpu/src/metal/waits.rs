@@ -20,7 +20,8 @@ pub(crate) enum Wait {
     /// (`queue::present`, at most one pending).
     PresentQueue,
     /// The present that checks the drawable's size (every `REFIT` frames, or
-    /// with no layer yet) draining the submit worker first (`flush_submits`).
+    /// with no layer yet) draining the submit worker first (`flush_submits`);
+    /// with `VICTORY_METAL_REFIT_ASK=1` the question whether it has to, too.
     RefitFlush,
     /// An unmapping waiting for all submitted GPU work (`memory::wait_for_gpu`).
     Drain,

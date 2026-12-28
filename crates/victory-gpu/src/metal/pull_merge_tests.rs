@@ -603,8 +603,10 @@ fn a_mesh_record_of_n_0_0_draws_only_with_the_switch() {
 /// a face, the eight triangles of a group that face away are the group's
 /// first vertex thrice (of a group's 32 the test program's wind eight one
 /// way, eight the other, and sixteen have no area, which are kept), and so
-/// is every triangle of a draw outside the clip volume. Run it with and
-/// without the switch.
+/// is every triangle of a draw outside the clip volume. The counted form
+/// draws that picture too (not with the switch at `1`, where the bridge
+/// keeps no room for its cells). Run it with the switch at `1`, at `count`
+/// and without it.
 #[test]
 fn a_form_that_culls_draws_the_plain_forms_picture() {
     if metal().is_none() || std::env::var_os("VICTORY_MSC_LIB").is_none() {
@@ -617,6 +619,9 @@ fn a_form_that_culls_draws_the_plain_forms_picture() {
     let mut b = Bench::new(m);
     let (cull, stride) = form_with(m, test_programs::mesh, PLAIN_Z, Options { mesh_pull: true, mesh_pull_cull: 1, ..Options::default() });
     let (plain, _) = form_with(m, test_programs::mesh, PLAIN_Z, Options { mesh_pull: true, ..Options::default() });
+    // (With `1` its cells would be past the ring's end.)
+    let counted = (!std::env::var("VICTORY_METAL_PULL_CULL").is_ok_and(|v| v == "1"))
+        .then(|| form_with(m, test_programs::mesh, PLAIN_Z, Options { mesh_pull: true, mesh_pull_cull: 2, ..Options::default() }).0);
     assert_eq!(stride, STRIDE);
     assert_eq!(
         (cull.bytes, cull.user_at, cull.record_at, cull.ring_at, cull.threads, &cull.vertex),
@@ -666,6 +671,10 @@ fn a_form_that_culls_draws_the_plain_forms_picture() {
             seen += drawn;
             if let Some(k) = (0..want.len()).find(|&k| want[k] != got[k]) {
                 panic!("{name}, {what}: texel {k} of {} drawn is {:x?}, not {:x?}", drawn, got[k], want[k]);
+            }
+            if let Some(counted) = &counted {
+                b.run_form_with(data, DRAWS, GROUPS, counted, STRIDE, render, true);
+                assert!(b.texels() == want, "{name}, {what}: the counted form's picture");
             }
             // 2. The indices, in a ring of ours.
             let from = b.run_form_with(data, DRAWS, GROUPS, &plain, STRIDE, render, false);
@@ -847,7 +856,10 @@ fn copies_between_pulled_passes_keep_their_order() {
                 s.barrier();
             }
             for &(from, at, bytes) in &places[if again(p) { p - 1 } else { p }..] {
-                s.copy((b.ring.handle, from), (kept.handle, at), bytes);
+                // (Metal takes no copy of nothing, and the title's never get this far: a pass whose draws all have no groups.)
+                if bytes != 0 {
+                    s.copy((b.ring.handle, from), (kept.handle, at), bytes);
+                }
             }
         }
         assert!(from <= RING && at <= 64 << 20);
@@ -1745,6 +1757,8 @@ fn pulled_draws_are_told_by_what_they_wrote() {
         unsafe { m.bridge.call(Call::Present, &mut shown) };
     };
     let seen = |c: &PullRepeats| c.empty + c.draws.iter().flatten().sum::<u64>();
+    // (The bridge makes its ring at the first pulled draw, and this test may be run alone.)
+    b.run(&[d(1)], 0, true);
     // (What the tests before drew is counted by then.)
     std::thread::sleep(Duration::from_millis(300));
     let before = m.bridge.pull_repeats();

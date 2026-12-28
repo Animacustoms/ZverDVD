@@ -115,6 +115,9 @@ extern "system" fn query(this: This, iid: *const Iid, out: *mut This) -> HRESULT
     )
 }
 extern "system" fn release(this: This) -> u32 {
+    // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`, two loads without it): the calls in the line name their queue.
+    #[cfg(windows)]
+    crate::metal::submit_ahead::drain(crate::metal::submit_ahead::Why::Release);
     object::release_boxed::<Queue>(this)
 }
 
@@ -190,6 +193,11 @@ fn held() -> std::sync::MutexGuard<'static, Holding> {
 
 /// Runs held work that may run now (`why` for the frame line).
 pub(crate) fn pump_held(why: Why) {
+    // mac (`VICTORY_METAL_HELD_POLL=1`): what the Metal queues hold, for a fence's CPU Signal.
+    #[cfg(windows)]
+    if matches!(why, Why::Fence) && crate::metal::on() && crate::metal::queue::held_poll() {
+        return crate::metal::queue::run_ready_at_signal();
+    }
     #[cfg(windows)]
     pump(&mut held(), why);
     #[cfg(not(windows))]
@@ -199,6 +207,11 @@ pub(crate) fn pump_held(why: Why) {
 /// The same unless another thread is at it (calls that poll: a fence's
 /// value, our timer).
 pub(crate) fn pump_held_if_free(why: Why) {
+    // mac (`VICTORY_METAL_HELD_POLL=1`): what the Metal queues hold, for a read of a fence's value.
+    #[cfg(windows)]
+    if matches!(why, Why::Fence) && crate::metal::on() && crate::metal::queue::held_poll() {
+        return crate::metal::queue::run_ready_if_free();
+    }
     #[cfg(windows)]
     if let Ok(mut held) = HELD.try_lock() {
         pump(&mut held, why);
@@ -608,6 +621,8 @@ pub(crate) enum Written {
     GpuTimestamp,
     /// The CPU's performance counter.
     SystemTimestamp,
+    /// mac (`VICTORY_METAL_OCCLUSION_QUERIES`): a step of a visibility query.
+    Query(crate::occlusion::Step),
 }
 
 impl Written {
@@ -621,6 +636,10 @@ impl Written {
                 (elapsed.as_nanos() / (1_000_000_000 / u128::from(TIMESTAMP_FREQUENCY))) as u64
             }
             Written::SystemTimestamp => system_timestamp(),
+            Written::Query(step) => match step.take(at as u64) {
+                Some(answer) => answer,
+                None => return,
+            },
         };
         // SAFETY: the title names writable GPU memory (unified with ours).
         unsafe {
@@ -911,9 +930,15 @@ extern "system" fn present(
     // mac: this thread's time here (`VICTORY_METAL_FRAME_THREAD=1`, log only).
     #[cfg(windows)]
     let _time = crate::metal::frame_thread::presenting();
+    // mac: a slow frame's end (log only): this call, to its return.
+    #[cfg(windows)]
+    let _present_x = crate::metal::on().then(crate::slow_frame::present_x);
     // mac (`VICTORY_HOLE_LISTS=1`, log only; one load without it): and between two of its calls.
     #[cfg(windows)]
     let _ours = crate::metal::hole_lists::inside(crate::metal::hole_lists::Ours::Present);
+    // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`, three loads without it): the frame's submissions are made before it ends.
+    #[cfg(windows)]
+    crate::metal::submit_ahead::drain(crate::metal::submit_ahead::Why::Present);
     // mac (`VICTORY_METAL_DELIVERY_LOG=1`): the frame's thread, for the write faults' waits.
     crate::delivery_log::role(crate::delivery_log::Role::Presents);
     // mac (`VICTORY_THREAD_PRIORITY=record_frame`): the frame's thread is told of; nothing without the switch.
@@ -935,8 +960,11 @@ extern "system" fn present(
         frame,
         if crate::metal::on() { crate::list::title_draws() } else { crate::draw::drawn() },
     );
+    // mac: the world's first frame ends the start (`VICTORY_METAL_COMPILE_MAX`).
+    #[cfg(windows)]
+    crate::pipeline::compile_max::presented(last_presented().1);
     // mac: the auto-exposure's step (`VICTORY_EXPOSURE_REALTIME`).
-    crate::exposure_rate::presented();
+    crate::exposure_rate::presented(frame);
     // mac: the barriers line's time, with `VICTORY_RECORDING_CHEAP=counts` (else every barrier call looks).
     crate::metal::barrier_stats::presented();
     // mac: `VICTORY_RENDER_SIZE_LOG=1` (`crate::render_size`): its 5 s line.
@@ -1151,6 +1179,9 @@ extern "system" fn copy_page_mappings(
     pool_pages: u32,
     flags: u32,
 ) -> HRESULT {
+    // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`, two loads without it): behind the queue's submissions.
+    #[cfg(windows)]
+    crate::metal::submit_ahead::drain(crate::metal::submit_ahead::Why::Mapping);
     if flags & 2 != 0 {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
@@ -1450,10 +1481,17 @@ mod tests {
         );
         let signal = slot::<extern "system" fn(This, This, u64) -> HRESULT>(q, signal_slot(q));
         assert_eq!(signal(q, fence, 7), S_OK);
-        assert_eq!(
-            slot::<extern "system" fn(This) -> u64>(fence, 0x40)(fence),
-            7
-        );
+        let value = || slot::<extern "system" fn(This) -> u64>(fence, 0x40)(fence);
+        // mac: on Metal the submitting thread moves the fence, soon after
+        // the call; elsewhere it has moved when the call returns.
+        #[cfg(windows)]
+        if crate::metal::on() {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while value() != 7 && std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        assert_eq!(value(), 7);
         assert_eq!(slot::<extern "system" fn(This) -> u32>(q, 0x10)(q), 0);
     }
 

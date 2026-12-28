@@ -11,6 +11,27 @@
 //! and a present a frame; a list's time from Reset to Close only with
 //! `VICTORY_METAL_FRAME_THREAD=1`, which is what reads the clock for it),
 //! and handed over at every change of frame, so each frame has its own.
+//!
+//! The end of a frame is told apart, for a long gap after the last execute:
+//! from the last execute's entry to the title's `PresentX`, in it, and from
+//! its return to the next frame's first submission (the title's own time, with
+//! waits in calls of ours that this line does not name); together they are the
+//! time from the last execute's entry to the frame's end. The first is below 0
+//! where an execute came after the Present; then the third is no gap at the
+//! frame's end, for it has the executes after the Present in it. And the round of letting go
+//! (`metal::memory::reap`), which mostly runs on the submit worker beside the
+//! title: that of a frame may come after the change and is then in the next
+//! one's line, if that has one. So a round, or a `PresentX`, that has begun and
+//! not ended when the frame changes is said to be still running, with its time
+//! so far; its whole time is the next frame's. The round is timed itself, so with `VICTORY_METAL_REAP_APART=1` too it
+//! is the round and not its handing over.
+//!
+//! Last, the title's waits for a frame's event (`frame::wait`): on the thread
+//! that presents, before the frame's last `PresentX` returned and after it, and
+//! on other threads. Those before are from the frame's start on, so only what
+//! is said to be since the last execute lies in the first of the three times
+//! above. Those after lie in the third. One that has not ended when the frame
+//! changes is said like a round.
 
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -37,6 +58,11 @@ impl Span {
 
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1e3
+}
+
+/// From `a` to `b`, below 0 if `b` was first.
+fn signed_ms(a: Instant, b: Instant) -> f64 {
+    ms(b.saturating_duration_since(a)) - ms(a.saturating_duration_since(b))
 }
 
 /// A thread's lists of the frame, from Reset to Close by the clock.
@@ -69,6 +95,23 @@ struct Parts {
     /// The mip handles' drain (`metal::mipcard`): operations recorded,
     /// bytes uploaded, textures Metal was asked for there.
     drain: [u64; 3],
+    /// The frame's last `PresentX` of the title's: its entry and its return.
+    present_x: Option<(Instant, Instant)>,
+    /// The rounds of letting go: their time, how many ran on the title's
+    /// thread, and when the last ended.
+    cleanup: Span,
+    cleanup_here: u32,
+    cleaned: Option<Instant>,
+    /// When a `PresentX` and a round of letting go that have not ended began.
+    present_open: Option<Instant>,
+    cleanup_open: Option<Instant>,
+    /// The title's waits for a frame's event: on the thread that presents
+    /// before the last `PresentX` and after it, and on others.
+    frame_waits: [Span; 3],
+    /// Of the first two, what came after the last execute.
+    waits_since_execute: [Duration; 2],
+    /// When the waits that have not ended began, on any thread.
+    waits_open: Vec<Instant>,
 }
 
 /// The counters that only grow, as they stood when the frame began: the
@@ -86,6 +129,7 @@ impl Parts {
         if let Some(before) = self.entered.replace(now) {
             self.gap_to(now, before);
         }
+        self.waits_since_execute = [Duration::ZERO; 2];
         self.executes += 1;
         let at = self.began.map_or(Duration::ZERO, |began| now.saturating_duration_since(began));
         if self.executes == 1 {
@@ -99,6 +143,46 @@ impl Parts {
         if gap > self.gap {
             (self.gap, self.gap_after) = (gap, self.executes);
         }
+    }
+
+    /// The frame after this one, from `now`: what still runs goes on in it.
+    fn next(&self, now: Instant) -> Parts {
+        Parts { began: Some(now), present_open: self.present_open, cleanup_open: self.cleanup_open, waits_open: self.waits_open.clone(), ..Parts::default() }
+    }
+
+    fn presented_by_title(&mut self, entered: Instant, left: Instant) {
+        self.present_open = None;
+        self.present_x = Some((entered, left));
+        // What was after the Present before this one is before this one.
+        let after = std::mem::take(&mut self.frame_waits[1]);
+        self.frame_waits[0].sum += after.sum;
+        self.frame_waits[0].longest = self.frame_waits[0].longest.max(after.longest);
+        let [before, after] = self.waits_since_execute;
+        self.waits_since_execute = [before + after, Duration::ZERO];
+    }
+
+    /// The wait that began at `began` is over.
+    fn frame_wait_over(&mut self, began: Instant, took: Duration, on_the_titles_thread: bool) {
+        if let Some(i) = self.waits_open.iter().position(|&open| open == began) {
+            self.waits_open.swap_remove(i);
+        }
+        self.frame_waited(took, on_the_titles_thread);
+    }
+
+    fn frame_waited(&mut self, took: Duration, on_the_titles_thread: bool) {
+        let which = if !on_the_titles_thread { 2 } else { usize::from(self.present_x.is_some()) };
+        self.frame_waits[which].add(took);
+        if let Some(since) = self.waits_since_execute.get_mut(which) {
+            *since += took;
+        }
+    }
+
+    fn cleaned_up(&mut self, began: Instant, ended: Instant, on_the_titles_thread: bool) {
+        self.cleanup.add(ended.saturating_duration_since(began));
+        self.cleanup_here += u32::from(on_the_titles_thread);
+        self.cleaned = Some(ended);
+        // (Another round may have begun since, on another thread.)
+        self.cleanup_open = self.cleanup_open.filter(|&open| open != began);
     }
 
     fn recorded(&mut self, thread: u32, took: Duration) {
@@ -145,10 +229,37 @@ impl Parts {
         let [ops, bytes, made] = self.drain;
         let drain =
             if ops == 0 { String::new() } else { format!("; mip drain {ops} operations, {:.1} MiB uploaded, {made} textures made", bytes as f64 / (1 << 20) as f64) };
+        // The frame's end, behind all the line had before (scripts parse it).
+        let to_present = |entered: Instant| signed_ms(self.entered.or(self.began).unwrap_or(entered), entered);
+        let title = match (self.present_open, self.present_x) {
+            (Some(entered), _) => {
+                format!("last execute to its Present {:.1} ms, a Present still running, {:.1} ms so far", to_present(entered), signed_ms(entered, now))
+            }
+            (None, None) => "no Present".to_owned(),
+            (None, Some((entered, left))) => format!(
+                "last execute to its Present {:.1} ms, in Present {:.1} ms, from Present to the next frame's first submission {:.1} ms",
+                to_present(entered),
+                signed_ms(entered, left),
+                signed_ms(left, now)
+            ),
+        };
+        let cleaned = self.cleaned.map_or(String::new(), |at| format!(", ended {:.1} ms before that submission", signed_ms(at, now)));
+        let running = self.cleanup_open.map_or(String::new(), |at| format!(", a cleanup still running, {:.1} ms so far", signed_ms(at, now)));
+        let [before, after, elsewhere] = self.frame_waits.map(|w| w.text());
+        let since_execute = ms(self.waits_since_execute[0]);
+        let waiting = self.waits_open.iter().min().map_or(String::new(), |&at| {
+            format!(", {} frame waits still running, the longest {:.1} ms so far", self.waits_open.len(), signed_ms(at, now))
+        });
+        let end = format!(
+            "; title: {title}; cleanup at present {}, {} on the title's thread{cleaned}{running}; \
+             frame waits before Present {before}, {since_execute:.1} ms of it since the last execute, after it {after}, on other threads {elsewhere}{waiting}",
+            self.cleanup.text(),
+            self.cleanup_here
+        );
         format!(
             "slow frame {frame} parts: {:.1} ms; executes {} (first at {:.1} ms, last at {:.1} ms, the longest gap {:.1} ms after execute {}); \
              in execute {}; heap sync {}; upload_viewed {}; waits ms: {}; present {:.1} ms; {recording}; guard lock waits {:.1} ms, the longest {:.1} ms, \
-             write faults {}{drain}",
+             write faults {}{drain}{end}",
             ms(lasted),
             self.executes,
             ms(self.first),
@@ -214,6 +325,66 @@ pub(crate) fn presented(took: Duration) {
     with(|p| p.present += took);
 }
 
+thread_local! {
+    /// The title's thread is in its `PresentX`.
+    static IN_PRESENT_X: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// This thread has presented.
+    static PRESENTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The title's `PresentX`, from here until this is dropped.
+pub(crate) struct PresentX(Instant);
+
+pub(crate) fn present_x() -> PresentX {
+    IN_PRESENT_X.set(true);
+    PRESENTS.set(true);
+    let now = Instant::now();
+    with(|p| p.present_open = Some(now));
+    PresentX(now)
+}
+
+impl Drop for PresentX {
+    fn drop(&mut self) {
+        IN_PRESENT_X.set(false);
+        let left = Instant::now();
+        with(|p| p.presented_by_title(self.0, left));
+    }
+}
+
+/// The title's wait for a frame's event (`frame::wait`), from here until this is dropped.
+pub(crate) struct FrameWait(Instant);
+
+pub(crate) fn frame_wait() -> FrameWait {
+    let now = Instant::now();
+    with(|p| p.waits_open.push(now));
+    FrameWait(now)
+}
+
+impl Drop for FrameWait {
+    fn drop(&mut self) {
+        let took = self.0.elapsed();
+        let here = PRESENTS.get();
+        with(|p| p.frame_wait_over(self.0, took, here));
+    }
+}
+
+/// A round of letting go (`metal::memory::reap`), from here until this is dropped.
+pub(crate) struct Cleanup(Instant);
+
+pub(crate) fn cleanup() -> Cleanup {
+    let now = Instant::now();
+    with(|p| p.cleanup_open = Some(now));
+    Cleanup(now)
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let ended = Instant::now();
+        let here = IN_PRESENT_X.get();
+        with(|p| p.cleaned_up(self.0, ended, here));
+    }
+}
+
 /// The mip handles' drain recorded `ops` operations: `bytes` uploaded,
 /// `made` textures Metal was asked for (the delivery report, instrument 5).
 pub(crate) fn drained(ops: u64, bytes: u64, made: u64) {
@@ -262,7 +433,8 @@ pub(crate) fn changed() -> Ended {
     let now = Instant::now();
     let (marks, guard_longest, recording_timed) = counters();
     let mut frame = FRAME.lock().unwrap_or_else(|e| e.into_inner());
-    let mut parts = frame.0.replace(Parts { began: Some(now), ..Parts::default() }).unwrap_or_default();
+    let mut parts = frame.0.take().unwrap_or_default();
+    frame.0 = Some(parts.next(now));
     // The lists the threads kept in their own cells (`recorded`).
     {
         use crate::thread_counts::{self, RECORDED_SHIFT, cell};
@@ -307,8 +479,98 @@ mod tests {
         let now = Instant::now();
         let mut p = Parts { began: Some(now), drain: [12, 5 << 20, 3], ..Parts::default() };
         let line = p.text(5, Duration::from_millis(120), now + Duration::from_millis(120), Marks::default(), Duration::ZERO, false);
-        assert!(line.ends_with("write faults 0; mip drain 12 operations, 5.0 MiB uploaded, 3 textures made"), "{line}");
-        assert!(Parts::default().text(5, Duration::from_millis(120), now, Marks::default(), Duration::ZERO, false).ends_with("write faults 0"));
+        assert!(line.ends_with(&format!("write faults 0; mip drain 12 operations, 5.0 MiB uploaded, 3 textures made{NO_END}")), "{line}");
+        assert!(Parts::default().text(5, Duration::from_millis(120), now, Marks::default(), Duration::ZERO, false).ends_with(&format!("write faults 0{NO_END}")));
+    }
+
+    /// The end of a frame that nothing of was seen.
+    const NO_END: &str = "; title: no Present; cleanup at present 0.0 ms, the longest 0.0 ms, 0 on the title's thread; \
+                          frame waits before Present 0.0 ms, the longest 0.0 ms, 0.0 ms of it since the last execute, after it 0.0 ms, the longest 0.0 ms, on other threads 0.0 ms, the longest 0.0 ms";
+
+    /// The numbers of a line's end: (to the Present, in it, after it), and the last round's end before the next frame.
+    fn end_of(line: &str) -> ([f64; 3], f64) {
+        let after = |what: &str| -> f64 {
+            let rest = line.split_once(what).unwrap_or_else(|| panic!("no {what:?} in {line}")).1;
+            rest.trim_start().split(' ').next().and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("no number after {what:?} in {line}"))
+        };
+        (["last execute to its Present", "in Present", "from Present to the next frame's first submission"].map(after), after("title's thread, ended"))
+    }
+
+    /// The end comes after all the line had, and its parts make up the gap after the last execute.
+    #[test]
+    fn a_slow_frames_end_is_told_apart() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let line = |p: &mut Parts| p.text(5, Duration::from_millis(150), at(150), Marks::default(), Duration::ZERO, false);
+        let mut p = Parts { began: Some(at(0)), drain: [12, 5 << 20, 3], ..Parts::default() };
+        p.execute_entered(at(0));
+        p.execute_entered(at(28));
+        let bare = line(&mut p);
+        let before = bare.strip_suffix(NO_END).expect("no Present is said").to_owned();
+        assert!(before.ends_with("3 textures made"), "{before}");
+        // Two rounds of letting go, the second beside the title.
+        p.cleaned_up(at(5), at(6), true);
+        p.cleaned_up(at(31), at(35), false);
+        // Waits of 3 ms after an earlier Present, so before the last; one of 90 ms after it; one of 7 ms on another thread.
+        // The first of 1 ms is before the last execute, which is entered at 28 ms.
+        p.frame_waited(Duration::from_millis(1), true);
+        p.waits_since_execute = [Duration::ZERO; 2];
+        p.presented_by_title(at(7), at(8));
+        p.frame_waited(Duration::from_millis(3), true);
+        p.presented_by_title(at(30), at(32));
+        p.frame_waited(Duration::from_millis(90), true);
+        p.frame_waited(Duration::from_millis(7), false);
+        let text = line(&mut p);
+        assert_eq!(
+            text.strip_prefix(&before),
+            Some(
+                "; title: last execute to its Present 2.0 ms, in Present 2.0 ms, from Present to the next frame's first submission 118.0 ms; \
+                 cleanup at present 5.0 ms, the longest 4.0 ms, 1 on the title's thread, ended 115.0 ms before that submission; \
+                 frame waits before Present 4.0 ms, the longest 3.0 ms, 3.0 ms of it since the last execute, after it 90.0 ms, the longest 90.0 ms, on other threads 7.0 ms, the longest 7.0 ms"
+            )
+        );
+        let (title, cleaned) = end_of(&text);
+        assert_eq!((title.iter().sum::<f64>(), cleaned), (122.0, 115.0));
+        assert!(text.contains("the longest gap 122.0 ms after execute 2"), "{text}");
+        assert_eq!(p.waits_since_execute, [Duration::from_millis(3), Duration::from_millis(90)]);
+        // An execute after the Present: the first is below 0, the sum still the time from its entry.
+        p.execute_entered(at(40));
+        assert_eq!(p.waits_since_execute, [Duration::ZERO; 2]);
+        let (title, _) = end_of(&line(&mut p));
+        assert_eq!(title, [-10.0, 2.0, 118.0]);
+    }
+
+    /// What runs over the change of frame is said in the frame that ends, and is whole in the next.
+    #[test]
+    fn what_still_runs_when_the_frame_changes_is_said() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let line = |p: &mut Parts, end: u64| p.text(5, Duration::from_millis(150), at(end), Marks::default(), Duration::ZERO, false);
+        let mut p = Parts { began: Some(at(0)), ..Parts::default() };
+        p.execute_entered(at(28));
+        p.present_open = Some(at(30));
+        p.cleanup_open = Some(at(31));
+        p.waits_open = vec![at(100), at(50)];
+        let mut next = p.next(at(150));
+        let text = line(&mut p, 150);
+        assert!(text.contains("; title: last execute to its Present 2.0 ms, a Present still running, 120.0 ms so far; "), "{text}");
+        assert!(text.contains("0 on the title's thread, a cleanup still running, 119.0 ms so far; frame waits"), "{text}");
+        assert!(text.ends_with(", 2 frame waits still running, the longest 100.0 ms so far"), "{text}");
+        // They end in the next frame, 5 and 10 ms after it began: whole, and no more open.
+        next.execute_entered(at(150));
+        next.presented_by_title(at(30), at(155));
+        next.cleaned_up(at(31), at(160), false);
+        next.frame_wait_over(at(50), Duration::from_millis(105), false);
+        next.frame_wait_over(at(100), Duration::from_millis(60), false);
+        let text = line(&mut next, 300);
+        assert!(text.contains("last execute to its Present -120.0 ms, in Present 125.0 ms, from Present to the next frame's first submission 145.0 ms;"), "{text}");
+        assert!(text.contains("cleanup at present 129.0 ms, the longest 129.0 ms, 0 on the title's thread, ended 140.0 ms before that submission; frame"), "{text}");
+        assert!(text.ends_with("on other threads 165.0 ms, the longest 105.0 ms"), "{text}");
+        assert!(!text.contains("still running"), "{text}");
+        // One that ends leaves open another that began after it.
+        next.cleanup_open = Some(at(200));
+        next.cleaned_up(at(190), at(210), false);
+        assert_eq!(next.cleanup_open, Some(at(200)));
     }
 
     /// Lists a thread kept in its own cells join those counted one by one.
@@ -351,7 +613,7 @@ mod tests {
         let since = Marks { waits: [15_000_000, 0, 0, 200_000, 0, 1_500_000, 0], guard_us: 31_000, faults: 140 };
         let line = p.text(77, took(131), at(131), since, Duration::from_micros(22_400), true);
         assert_eq!(
-            line,
+            line.strip_suffix(NO_END).expect("no end was seen"),
             "slow frame 77 parts: 131.0 ms; executes 3 (first at 3.0 ms, last at 110.0 ms, the longest gap 90.0 ms after execute 2); \
              in execute 24.0 ms, the longest 10.0 ms; heap sync 15.0 ms, the longest 9.0 ms; upload_viewed 2.0 ms, the longest 1.0 ms; \
              waits ms: pipeline_wait 0.0, present_queue 0.0, refit_flush 0.2, drain 0.0, xmem_wait 1.5, drawable_wait 0.0; present 0.3 ms; \

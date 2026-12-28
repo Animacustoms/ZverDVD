@@ -70,6 +70,11 @@ impl Side {
     /// Loads the bridge, checks its ABI, and runs a look's code once with
     /// nothing stopped (`copy`: the sampler's stack copy, `stack` bytes).
     pub(super) fn new(copy: *mut u8, stack: usize) -> Result<Side, String> {
+        // There a Mach thread's registers are ARM64's, not the title's, and
+        // no thread could be paired.
+        if crate::watch::crossarch() {
+            return Err("not in an ARM64 Wine: Mach gives no x86-64 registers there (leave the switch out, or use FORJAVI_WINE=rosetta)".into());
+        }
         let bridge = Bridge::load()?;
         let abi = bridge.library_abi();
         if abi != bridge::ABI {

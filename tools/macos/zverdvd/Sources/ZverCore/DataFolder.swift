@@ -6,6 +6,22 @@ import Foundation
 /// December 2026). So the launcher shows the folder a run would use and how many saves it holds, and warns where
 /// there are none.
 public enum DataFolder {
+    /// The data folder to name for an engine new to this player, so that they find the saves they have: `earlier` is the
+    /// one their runs used until now, `new` the engine's own. nil: nothing to name. The folder is used where it is: nothing
+    /// is copied, moved or written over; one chosen by hand stays chosen, and saves already beside the new engine too.
+    public static func keep(chosen: String, earlier: String?, new: String) -> String? {
+        guard chosen.isEmpty, let earlier, earlier != new, (saves(in: earlier) ?? 0) > 0, (saves(in: new) ?? 0) == 0 else { return nil }
+        return earlier
+    }
+
+    /// Earlier saves that a run would not use, to be told of while they are there: the game saves in its new folder too as
+    /// soon as it has begun anew, and who then heard no more of the old ones would think them gone. nil: none, or a folder was
+    /// chosen by hand.
+    public static func other(chosen: String, earlier: String?, new: String) -> (folder: String, count: Int)? {
+        guard chosen.isEmpty, let earlier, earlier != new, let count = saves(in: earlier), count > 0 else { return nil }
+        return (earlier, count)
+    }
+
     /// The save files in `base`, of all its titles together; nil when no title there has a saves folder (or the
     /// folder is not there at all). Files are counted, at any depth: the game makes `saves/<user id>/` at its
     /// first start, before anything is saved, so the folders alone say nothing.

@@ -1,6 +1,6 @@
 import Foundation
 
-/// A text in the launcher's three languages (`{"ru": …, "pt-BR": …, "en-GB": …}`).
+/// A text in the launcher's four languages (`{"ru": …, "pt-BR": …, "en-GB": …, "uk": …}`).
 public struct LText: Decodable, Hashable, Sendable {
     public let byLang: [String: String]
 
@@ -98,7 +98,7 @@ public struct Catalog: Decodable, Sendable {
         enum CodingKeys: String, CodingKey {
             case name, type, on, off, values, min, max, category, status, group, inherits, requires
             case defaultValue = "default", scriptDefault = "script_default", scriptProfiles = "script_profiles"
-            case ru = "ru", ptBR = "pt-BR", enGB = "en-GB"
+            case ru = "ru", ptBR = "pt-BR", enGB = "en-GB", uk = "uk"
         }
 
         public init(from decoder: Decoder) throws {
@@ -125,7 +125,7 @@ public struct Catalog: Decodable, Sendable {
             inherits = try c.decodeIfPresent(String.self, forKey: .inherits)
             requires = try c.decodeIfPresent([Requirement].self, forKey: .requires) ?? []
             var t: [String: FlagText] = [:]
-            for (lang, key) in [(Lang.ru, CodingKeys.ru), (.ptBR, .ptBR), (.enGB, .enGB)] {
+            for (lang, key) in [(Lang.ru, CodingKeys.ru), (.ptBR, .ptBR), (.enGB, .enGB), (.uk, .uk)] {
                 if let text = try c.decodeIfPresent(FlagText.self, forKey: key) { t[lang.rawValue] = text }
             }
             texts = t

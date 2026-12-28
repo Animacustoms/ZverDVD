@@ -1,21 +1,43 @@
-# PLAYBOOK — what we tested on an M1 Max and what we learned (20 Dec)
+# Playbook: what we tried on an M1 Max and what we learned
 
-[est.] = estimate, [hyp.] = hypothesis.
+As of 28 December 2026, version 0.6.0.
 
-Everything else was measured in a log or read in code. Single-run numbers are marked as such; they are not A/B results.
+[est.] = estimate, [hyp.] = hypothesis. Everything else was measured in a log or read in code. Single-run numbers are marked as such; they are not A/B results.
 
-Field notes from another M1 Max: [docs/M1-MAX-FIELD-NOTES.md](M1-MAX-FIELD-NOTES.md).
+**Contents:** [In short](#in-short) · [1. How we test](#1-how-we-test) · [2. Hypotheses that did not hold](#2-hypotheses-that-did-not-hold) · [3. Mistakes in our process](#3-mistakes-in-our-process-and-the-lesson) · [4. What worked](#4-what-worked) · [5. Where to go next](#5-where-to-go-next)
+
+Field notes from another M1 Max: [M1-MAX-FIELD-NOTES.md](M1-MAX-FIELD-NOTES.md).
+
+---
+
+## In short
+
+- **The GPU holds the frame** in the benchmark: 40.7 of 43.5 ms in Recommended.
+- **What is taken off the GPU reaches the frame again.** From Quality to Speed the GPU takes 7.5 ms less and the frame 7.4. On 24 December only about 0.3 of it arrived.
+- **A smaller picture helps less and less.** About 28 ms of the GPU's 40.7 depend neither on the drawing size nor on the output [est.: a line through three modes, one run each].
+- **The biggest step of 0.6.0** was the translated shaders together with passes and barriers: GPU −2.8 ms, frame −1.2 ms at the same picture.
+- **Most of what we expected from the processor's side gave nothing to be seen** in the frame.
+- **One run proves little.** The same build and switches gave 48.7 and 47.3 ms in two runs one after the other.
 
 ---
 
 ## 1. How we test
 
 ### The machine and the build
-- One Apple M1 Max, macOS 27.3. The title's Windows build runs under CrossOver Wine, x86-64 under Rosetta. The D3D12.X work is translated by our own Metal bridge, not by Apple's D3DMetal.
-- The title renders 1280x720 and outputs 1080p (the console profile we target). The window on the M1 Max's screen is 1720x938, so the 1080p output is fitted into it, about 3 % too wide (see §5).
+- One Apple M1 Max, macOS 27.3. Since 26 December the title's Windows build runs in an ARM64 Wine 11.23, and since 27 December our own program is ARM64 code too; only the title's code goes through Apple's translator. Before that, and on macOS 15 to 26 still: CrossOver Wine, x86-64 under Rosetta. The D3D12.X work is translated by our own Metal bridge, not by Apple's D3DMetal.
+- Comparisons are made in Quality: the title renders 1280x720 and outputs 1080p. The other modes are smaller.
 - Game time step: the title's own 1/15 s; launchers do not override it. Runs before that change used 0.25 s and cannot be mixed with later ones.
 
-### Two kinds of runs
+### The standard since 23 December: Rush Hour
+- The benchmark of the VODKA project, adapted there from PengVIn: a drive, a shooting and the motorway, 156 s counted, the same each time.
+- **The scenario fails now and then** (30 of 140 runs from 22 to 27 December: the car is missed, an accident). Such a run is not counted and is run again. A crash, a hang or a GPU error stops the series.
+- **A cold run is not counted:** 15 or more misses of the pipeline archive, or 0.2 ms more waiting for pipelines than the base of the day.
+- **The base goes in the same series,** at its beginning and end. Bases of another hour are no measure.
+- **A steadier yardstick for the GPU:** its time by the scenario's clock without the fire (0–47 and 100–149 s). It spreads by 0.22 ms from run to run, so one run against one shows 0.63 ms and two against two 0.45.
+- Three runs in a row, then two minutes of rest. No builds, tests or network requests meanwhile.
+- Numbers for the README come from runs after a restart of the Mac, without instruments; A/B runs do not go there.
+
+### Two kinds of runs before that
 1. **Autoruns of the prologue cutscenes** (our autorun script). They are repeatable and need nobody at the keyboard.
    - The profile presses Enter on a timer (`VICTORY_KEYS`, at 20, 30 and 40 s).
    - A hang watch stops a run that is stuck (limit 900 s). It does not catch every GPU hang: we also stop a run by hand when gpu_errors pass 1000 or a frame stays above 2 s for over a minute.
@@ -65,6 +87,26 @@ Field notes from another M1 Max: [docs/M1-MAX-FIELD-NOTES.md](M1-MAX-FIELD-NOTES
 
 ## 2. Hypotheses that did not hold
 
+### 21 to 28 December
+
+Rush Hour in Quality. Frame / GPU in ms. The two bases of the evening of 27 December: 48.67 / 44.88 and 47.26 / 43.67.
+
+| idea | how we tested | number | why it did not work |
+|---|---|---|---|
+| **A lighter processor makes the frame shorter** (17 switches: hot code of the title, tables, the heap, the order of threads, sending) | the whole set, then in four parts, one run each | the set −0.26 / −0.16; the parts from −0.26 to +1.64 (that one half warm) | The GPU held the frame. The waits for the heap fell by about 1.5 ms and the frame stayed. Off. |
+| **Sweeping and letting go in small portions gives smoothness** | twice against the base, then in halves | +1.74 / +1.18 and +1.71 / +1.22; the halves 48.34 / 44.62 and 48.16 / 44.09 | It looked like a loss twice, then the bases themselves moved apart by as much. Not proven either way. Off. |
+| **Texture records reused, finer guards of memory** (`SLOT_TEXTURES`, `SLOT_CACHE`, `GUARD_SHARDS`, `WATCH_SUBPAGES`) | a check run, then one run | 48.79 / 43.81 | Within the spread; the picture was clean. Off. |
+| **The title leaves out what is hidden** (`OCCLUSION_QUERIES=1`, with sending ahead and a stricter barrier filter) | one run | 48.93 / 44.22; 28 queries a frame visible, 48 hidden, but 5,922 draws against 5,658 and 5,708 | The title does not draw less for our answers. Off. |
+| **Memory of the GPU let go apart** (`REAP_APART`) | one run | 47.92 / 43.97 | Within the spread. Off. |
+| **Shaders that skip work no pixel needs** (958 programs, three rules) | a pair in one series, without and with | GPU by the yardstick 43.15 and 43.52, frame +0.54 | No gain to be seen, and more branches. Off. |
+| **Wine's thread priorities; a shorter yield** | one run; two runs | +0.02 / −0.03; the yield +0.01 and +0.29 | Hitches 9 in the first run of the yield, against 14–19 in the bases, and 21 in the second. |
+| **Compute beside rendering, everything let go** | 23 December, one run | the model said −3.9 ms, the run gave −0.35 ± 0.47, with artefacts | What overlapped slowed down by almost as much: chains of many small dispatches most of all. A short list of long ones is still open (§5). |
+| **"The new program is slower in the shooting"** | the two programs in turns, two runs each | 50.3 and 51.1 against 51.1 and 52.8 | Not the program. The difference seen between night and day has no proven cause. |
+| **"The cores hold the frame"** | an instrument in five runs of 28 December | the Mac 9.3–9.65 cores of 10 busy; the process waits for a core 353–464 ms a frame, summed over threads; its correlation with the rest of the frame 0.18 to 0.73 | Not confirmed: the queue is as long where the GPU holds the frame. |
+| **"Stops of 100 ms are the game's"** | 21 runs, 80 frames of 100 ms or more | 21 of them were our own limit for a compute pipeline, and all 41 late pipelines were missing from the list the bench starts with | Partly the bench's own doing: at a player's the list grows. The others stand after the frame is shown, and their cause is open. |
+
+### Until 20 December
+
 | idea | how we tested | number | why it did not work |
 |---|---|---|---|
 | **More parallel heap sync** (`HEAP_SYNC_PAR_MIN=512`; the default threshold is 4096 slots) | two owner drives against three base drives; compared at equal load (equal "told" slots) | "compare and write" 14.2 / 11.3 ms vs 6.7 / 7.2 / 5.5; at equal load ×1.8–2.3; heap-sync wait in the frame 15.0 / 12.0 vs 6.4–7.9 ms (owner's drives of 23 and 13 min, 14 Dec, against three base drives of 13 Dec) | Each share was about 20 µs, shorter than waking a worker [hyp.], and the workers are busy recording the title's lists. The submit thread waited for them. `HEAP_SYNC_REPORT=1` was on in the same drives; its share is not separated [est. ≤ 1 ms]. It did not work; the default stays 4096. |
@@ -74,7 +116,7 @@ Field notes from another M1 Max: [docs/M1-MAX-FIELD-NOTES.md](M1-MAX-FIELD-NOTES
 | **`RR_FRAG_WAIT=3`, `CLAMP_NO_SPLIT=1`** | bench, then owner A/B ×3 | `RR_FRAG_WAIT`: bench −3.6 ms GPU, in play ≈ 0 on average (−4.3, +1.1, +3.2); `CLAMP_NO_SPLIT`: frame +0.4, GPU −2.1 without it — noise | Neutral in play. They stay in the base and may only be removed together. |
 | **Unmapping on placeholder `VirtualFree` as the cause of the memory leak** (`XMEM_UNMAP_PLACEHOLDER`) | code review, a fix behind a switch, counters of free paths and buffer sources in a drive | the game's sections were 4 buffers, 4679 MiB, outside the pool; the pool grew from typed shadow buffers: 2737 → 15243 (171 → 953 MiB) in 15 min of one drive (14 Dec); 17 159 (1073 MiB) at 23 min | Placeholder reservations are rare with Metal. The leak is elsewhere and is fixed (see §4). |
 | **Write-order barriers from a sibling fork** (`uav_order`, upstream 254ad95) | code reading | 0 ms: our write-order barriers exist only under `VICTORY_HALVES_ORDER=1`, off in the base; among the top-20 shaders there is only one barrier without a UAV fence | Nothing to remove. Closed without code. |
-| **Fewer barriers between dispatches** (a "ComputeWave"-style barrier pass) | trial run, 10 Dec | removable barriers 0 of 32 558; the trial cost +2.75 ms and failures | Every dispatch reads and writes "unknown" resources, so no barrier can be proven safe. Not ported. |
+| **Fewer barriers between dispatches** (a "ComputeWave"-style barrier pass) | trial run, 10 Dec | the trial cost +2.75 ms and failures; how many barriers could go is not known | Not ported. The count of that day, 0 of 32 558 removable, was wrong: it took the element stride of a buffer for a range reached by an index, so nearly every dispatch passed for one that touches "unknown" resources. The counter is corrected (26 Dec) and has to be run again. |
 | **"MetalFX frame interpolation does not work on M1"** | direct call to `MTLFXFrameInterpolator` outside the game, then in the game | outside: `supportsDevice` = 1, created for 4 colour formats × depth, 0 failures in 18 calls per set, native and under Rosetta (stand outside the game); in the game: 3.74 ms GPU per generated frame, run reached the end (one prologue autorun) | What failed was another port's path through D3DMetal (error `0xbad00000`). MetalFX interpolation itself works on M1 Max. |
 | **Prototype: fewer repeated loads in a heavy compute shader** | shader override in the bridge, equal work | +3.4 % (control), +5.5 %, +15.2 % per call | Slower. Spill rose in the same order (304 → 1008 B) [hyp.: longer value lifetimes]. |
 | **Writer threads off the submit path** | owner A/B drives, 12 Dec | frame −6.0 ms (76.4 → 70.4), but streaming p95 ×≈ 2 and heap sync +5.8 | Faster frames, worse streaming. Not accepted: the owner ranks streaming above fps. |
@@ -150,10 +192,44 @@ Field notes from another M1 Max: [docs/M1-MAX-FIELD-NOTES.md](M1-MAX-FIELD-NOTES
    **Lesson:** find the window and the second of an outlier and look for the same event in the base before comparing extremes.
 21. **A pattern that silently found nothing.** A check for one kind of log line reported zero lines at first: the line was there, with a colour code inside the matched text.
    **Lesson:** a count of zero from a pattern is checked once by eye against the raw log.
+22. **A switch that could not work in the new Wine.** Game Mode was asked for in the runs, and none of them had it. The script looked for a folder only the older Wine has, went the usual way and said so in one line nobody read.
+   **Lesson:** as in 8 and 18; after a change of Wine or of the program every switch is looked up again.
+23. **Switches that did nothing in the ARM64 program.** The density of people and traffic was asked for and stayed at the full. The owner saw it, not we.
+   **Lesson:** when the program is built for another target, go through the whole list and find each switch's own line in the log.
+24. **Shaders judged in another form than the game's.** 958 programs passed our judge, but without a group of the profile's switches: at least 666 of them are translated differently in the game.
+   **Lesson:** before the first verdict the judge's plain translation has to equal the game's cache byte for byte.
+25. **One symptom, two causes.** Concrete went on flashing white after a fix that worked on the stand: a second, coarser grid of the same light did it too.
+   **Lesson:** a picture bug is closed by the eyes that found it, in the game, not by the stand.
+26. **One good run called a gain.** See the shorter yield in §2.
+   **Lesson:** a surprise is run again before anybody builds on it.
+27. **A request to the network during a run.** macOS put a window asking for permission over the game.
+   **Lesson:** quiet means no network either.
+28. **Finished changes that nobody ran.** On 28 December we compared the switches in the code with the logs: several dozen had never been in the game, and their reasons lay in different notes.
+   **Lesson:** before each release one list of what is written and was never run, made from the code and the logs, not from memory.
 
 ---
 
 ## 4. What worked
+
+### 21 to 28 December
+
+Rush Hour. Frame / GPU in ms where two numbers stand.
+
+| change | number | switch | source |
+|---|---|---|---|
+| **Cleaner shaders, then fewer passes and barriers** | six bases 48.65 / 46.57; with the shaders 48.14 / 45.11; with both 47.02 / 43.45. Later, four runs of the new base: 47.35 / 43.72 | lines of the profile | A/B runs, 27 Dec |
+| **An ARM64 Wine** | 19.7 → 20.7 fps, the processor's load a frame −11 %, one run each | — | A/B runs, 26 Dec |
+| **Our program as ARM64 code** | recording threads −7 % in all five runs with it (74–77 ms against 80–81); frame −0.5 ms, within the spread | — | A/B runs, 27 Dec |
+| **Textures unpacked with wide lanes** (HybridMac's decoder) | in the ARM64 program BC1 110 MB/s against 53, BC7 85 against 26, BC5 89 against 45; 0 differences | `VICTORY_BCPACK_FAST=wide` | comparison in the game, 27 Dec |
+| **Less memory held** | the process 14.6 GiB in two runs against 15.0–15.3 in the four beside them; the frame within the spread | seven lines of the profile, `VICTORY_SPILL_SHADERS` among them | A/B runs, 27 Dec |
+| **Short pipelines first, at the first start** | the world is black for 50 and 47 s, not 79 and 63; half as many draws left out | `VICTORY_SHORT_FIRST=1` | four cold runs, 27 Dec |
+| **An arena for the title's streaming pool** (from WinMac) | no pause of the world on the motorway in five runs | `VICTORY_PAGER_ARENA=1` | 22 Dec |
+| **Recording threads above our own pools** | frame 59.0 → 53.2 | `VICTORY_THREAD_PRIORITY` | A/B inside one run, 22 Dec |
+| **Typed views kept between frames** | frame −1.1, 95 % between −2.3 and 0 | `VICTORY_HEAP_SYNC_TYPED=1` | A/B inside one run, 23 Dec |
+| **Steady light on thin concrete, rails and wires** | points whose light jumps by more than a fifth, at 1152x648: wires 35 → 11 %, a grille 48 → 9 %, a beam 16 → 8 %; 0.01–0.02 ms | `VICTORY_AMBIENT_LAYERS=1`, `VICTORY_AMBIENT_POINTS=1` | stand, 27 Dec |
+| **Four modes** | Recommended 23.0 fps, Quality 21.4, Balanced 24.4, Speed 25.4 | see the [README](../README.md#modes) | clean runs, 28 Dec |
+
+### Until 20 December
 
 | change | number | switch | source |
 |---|---|---|---|
@@ -168,12 +244,12 @@ Field notes from another M1 Max: [docs/M1-MAX-FIELD-NOTES.md](M1-MAX-FIELD-NOTES
 | **Frame generation, our own port of a motion-vector generator** | 0.94 ms GPU per generated frame in the prologue, 0.97–0.98 in driving; runs to the end with shader build on its own thread (1214 ms); about 29–30 fps on screen in driving (title + generated frames per second, three drives 13 Dec) | `VICTORY_FRAMEGEN=mvfg` | prologue autoruns, one run each; owner's drive, 13 Dec |
 | **Frame generation with MetalFX interpolation** | 3.74 ms GPU per generated frame (one run) | `VICTORY_FRAMEGEN=metalfx` | prologue autorun, one run, 13 Dec |
 | **DualSense** (triggers, rumble, haptics) | Wine exposes a 4-channel output of the pad (float32, 48 kHz); haptics over USB only | `VICTORY_DUALSENSE`, `_DS_TRIGGERS`, `_DS_RUMBLE`, `_DS_HAPTICS` | stand tests; full-build prologue autorun, 13 Dec |
-| **Memory leak fixed by evicting typed shadow buffers** (in the current build; both switches are in the recommended command of the README) | before: live = made, 2737 → 15243 typed shadows (171 → 953 MiB) in 15 min of one drive (14 Dec), 17 159 (1073 MiB) at 23 min; code 8 (out of memory) after 26–28 min (owner's drives, 13 Dec); one code 8 at 11 min in a drive of 14 Dec (cause not established). After: two prologue autoruns (≈ 7 min each): 1261 of 1361 and 1321 of 1415 evicted, 94–100 live (6.1–6.5 MiB), sweep ≤ 53 ms on its own thread; 0 and 1 GPU errors (an early code 9 at load, seen in runs without eviction too); confirmed in play: 28 minutes on 17 Dec without out-of-memory, peak 15.3 GiB | `VICTORY_SHADOW_TYPED_EVICT=120`, `VICTORY_SHADOW_TYPED_REFILL=1` | before: owner's drives, 13–14 Dec; after: two prologue autoruns with eviction |
+| **Memory leak fixed by evicting typed shadow buffers** (in the current build; both switches are in the profile) | before: live = made, 2737 → 15243 typed shadows (171 → 953 MiB) in 15 min of one drive (14 Dec), 17 159 (1073 MiB) at 23 min; code 8 (out of memory) after 26–28 min (owner's drives, 13 Dec); one code 8 at 11 min in a drive of 14 Dec (cause not established). After: two prologue autoruns (≈ 7 min each): 1261 of 1361 and 1321 of 1415 evicted, 94–100 live (6.1–6.5 MiB), sweep ≤ 53 ms on its own thread; 0 and 1 GPU errors (an early code 9 at load, seen in runs without eviction too); confirmed in play: 28 minutes on 17 Dec without out-of-memory, peak 15.3 GiB | `VICTORY_SHADOW_TYPED_EVICT=120`, `VICTORY_SHADOW_TYPED_REFILL=1` | before: owner's drives, 13–14 Dec; after: two prologue autoruns with eviction |
 | **Mip streaming on the GPU** (from WinMac) | pair of drives, 17 Dec: frame 66.8 → 64.2 ms, frames of 90 ms or more 11.4 → 6.0 %, inspect + wait in heavy windows 4.2 → 1.1 ms, peak 16.0 → 15.0 GiB, 0 out-of-memory; owner: smoother, the world loads in better. With it every texture level is kept (`MIP_DROP=0`): sharp loading-screen art | `VICTORY_MIPS_ON_CARD=1` with `VICTORY_METAL_TEX_MIP_DROP=0` | owner's drives, 17 Dec |
 | **Bounds checks off in four shadow programs** | GPU −1.17 ± 0.21 ms (A/B inside one run, 12 of 12 programs built both ways); the volumetric-light list gave −0.09 ± 0.14 and was not taken | `VICTORY_METAL_NOBOUNDS=<4 hashes>`, `VICTORY_METAL_NULL_GUARD=1` | owner's drive, 17 Dec |
 | **Fast reciprocals** | GPU −1.0 ms in a direct pair (90 %: −2.2…0.0), −1.5 ms against four base runs (−2.3…−0.7); both runs with it faster than every base run; no GPU errors, no visible change | `VICTORY_RCP_FAST=1` | owner's drives, 17 Dec |
 | **Streaming batches in WinMac's order** | owner: the world fills in sooner, fps higher; large batches' status latency p50/p95 18/114 vs 22/121 ms; the frame gain is within noise | `VICTORY_DSTORAGE_BATCH=1` | owner's drives, 17 Dec |
-| **The 17 Dec base in a long session** | 28 minutes of classic title gameplay: 19.5 fps, median frame 50.1 ms, 1% low 10.5 fps, GPU 47.8 ms, 0.7 % of frames at 100 ms or more, peak 15.3 GiB, no crash, no out-of-memory, one GPU error without effect | the README's command | owner's session, 17 Dec |
+| **The 17 Dec base in a long session** | 28 minutes of classic title gameplay: 19.5 fps, median frame 50.1 ms, 1% low 10.5 fps, GPU 47.8 ms, 0.7 % of frames at 100 ms or more, peak 15.3 GiB, no crash, no out-of-memory, one GPU error without effect | the switches of that day | owner's session, 17 Dec |
 | **The ray chain's empty dispatches left out** (61 compute programs) | GPU −1.7 to −2.2 ms a frame, frame −1.9 ± 0.8 ms, hitches 10.9 → 5.7 in 1,000 frames (A/B inside one run): the GPU time taken off came back to the frame almost whole | `VICTORY_METAL_SKIP_DISPATCH=<61 hashes>`; the profile has 40 of them since 24 Dec (the phone's screen was dark with the 61: `docs/macos.md`) | owner's drive, 18 Dec |
 | **Rectangles completed by their vertex programs** (no mesh emulation) | GPU −1.7 ± 0.3 ms (A/B inside one run); the 17 Dec estimate was −0.8 | `VICTORY_METAL_RECT_VERTEX=1` | owner's drive, night of 17 Dec |
 | **Every compute program without bounds checks; 71 pixel programs too** | compute: GPU −0.8 to −1.0 ± 0.2 ms, all of it in compute; pixel: −0.15 ± 0.08 ms (A/B inside one run each) | `VICTORY_METAL_NOBOUNDS_ALL=1`, `VICTORY_METAL_NOBOUNDS_PS=<71 hashes>` | owner's drives, 18–19 Dec |
@@ -184,12 +260,29 @@ Field notes from another M1 Max: [docs/M1-MAX-FIELD-NOTES.md](M1-MAX-FIELD-NOTES
 | **Lazy memory** (after WinMac's levers) | wired memory while driving 18.9 vs 20.7 GiB (four drives against four, frame +0.84 ± 1.65 ms: noise); peak 18.2 GiB with `ALIAS_SHARE` (three drives); no out-of-memory or page-fault error in nine drives | `VICTORY_METAL_PHYS_LAZY=map`, `VICTORY_METAL_LAZY_WRAPS=cpu,large`, `VICTORY_METAL_ALIAS_LAZY=1`, `VICTORY_METAL_ALIAS_SHARE=1` | owner's drives, 20 Dec |
 | **Six recording threads** | recording 2.5 ms shorter, frame the same (see §2); no cost | `VICTORY_RECORD_THREADS=6` | owner's drives, 20 Dec |
 | **Frame pacing by whole refreshes** | the title's frame 5.8–6.5 ms off the middle of its pair against 15.4–16.0; the pair as long as the frame; 2–4 % of frames late | `VICTORY_FRAMEGEN_PACE=1` (second version) | owner's drives, 20 Dec |
-| **The 20 Dec base in a long session** | 26 minutes of ordinary play, no diagnostic switches: 23.6 fps after loading (22.6 in the world), median frame 40.7 ms, 1% low 13.4 fps, best 5 s 28.9 fps, worst 10 % of windows 18.2 fps, GPU 38.5 ms, 0.09 % of frames at 100 ms or more, peak 16.1 GiB, no crash, no GPU error, no swap growth | the README's command | owner's session, 20 Dec |
+| **The 20 Dec base in a long session** | 26 minutes of ordinary play, no diagnostic switches: 23.6 fps after loading (22.6 in the world), median frame 40.7 ms, 1% low 13.4 fps, best 5 s 28.9 fps, worst 10 % of windows 18.2 fps, GPU 38.5 ms, 0.09 % of frames at 100 ms or more, peak 16.1 GiB, no crash, no GPU error, no swap growth | the switches of that day | owner's session, 20 Dec |
 | **CPU I/O: libdeflate + inflate cache** | libdeflate 2.23× faster than miniz under Rosetta, byte-identical; frame not measured (one run with all switches; no A/B); inflate cache 11 % hits, 2049 MiB reused in one run | libdeflate, `INFLATE_CACHE`, `BCPACK_DIRECT`, `QOS`; in the current build and on GitHub (`arch/ports`), all off by default | decompression stand outside the game; full-build prologue autorun, one run |
 
 ---
 
-## 5. Where to go next (20 Dec)
+## 5. Where to go next
+
+### After 0.6.0
+
+For 25 fps on average, Recommended needs 3.5 ms less; for 25 fps in the worst tenth of its windows, 9.4 ms less. What we know of now adds up to a part of that. The worst seconds are the fire: more things are drawn there, not more pixels.
+
+| idea | why | expected on the GPU [est.] | status |
+|---|---|---|---|
+| **Faster maths in shaders; cheaper far shadows of the sun** | written, never run | not estimated | first series after the release |
+| **No vertices for parts of a mesh none of whose triangles are left** | helps most where much is drawn | 0.3–1.5 ms [hyp.] | needs a counter |
+| **Compute beside rendering, a short list** | two programs with long dispatches seem to wait for nothing they need | 0.3–0.5 ms | needs a counter of what they read; a wrong guess shows in the picture |
+| **Cheaper frame generation** | 1.5 ms now, 1.0 on 20 December | 0.3–0.5 ms | open |
+| **Compute whose inputs have not changed left out** | the colour table; the small mips are most likely made from the frame's own picture | about 0.1 ms, at most 0.3 | a log-only instrument is there, one run is needed |
+| **Sun shadows for every pixel** (after WinMac) | smoother edges | costs up to 0.3 ms; picture | open |
+| **Stops of 100 to 300 ms** | one thread waited 208 ms for a lock, and nothing said who held it | — | the instrument is written, not run |
+| **The sound breaks up** | the title's mixer is too slow: in a bad run it made 69 % of its blocks | — | a decoder on threads of its own is written, not built |
+
+### As it stood on 20 December
 
 Where the frame goes in the 20 Dec base (a GPU trace of one drive and the logs of the base drives). In the faster half of the frames the GPU holds the frame: 47.0 ms = 40.4 ms of GPU work + 5.2 ms in about 330 idles shorter than 50 µs + 1.4 ms. The work: the title's compute 22.8 ms, drawing 10.7 (fragments 6.8, vertices 3.9), mesh pull 6.05, MetalFX 1.13, blits 0.33. In the worst tenth the GPU's work is the same (42.1 ms) and it waits for the processor (the trace itself slows the processor, so the length of those waits is overstated). The title's busiest thread is on a core for 29 of the 47 ms [hyp.: it is the frame thread; its name and stack are not checked].
 

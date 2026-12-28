@@ -40,7 +40,6 @@
 #![allow(non_snake_case)]
 
 use std::collections::VecDeque;
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -239,22 +238,20 @@ mod host {
     use super::*;
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::core::BOOL;
-    use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
     use windows_sys::Win32::System::Threading::{GetCurrentThreadId, INFINITE};
 
     /// The callers of this thread that lie in the title's image, nearest
     /// first, as offsets from the image's base; 0 where there are no more.
     pub(in crate::modules) fn title_callers() -> [usize; CALLERS] {
-        let mut frames = [std::ptr::null_mut::<c_void>(); 24];
-        // SAFETY: a buffer of ours of the length given; no hash asked for.
-        let n = unsafe { RtlCaptureStackBackTrace(0, frames.len() as u32, frames.as_mut_ptr(), std::ptr::null_mut()) } as usize;
+        let mut frames = [0; 24];
+        let n = victory_gpu::stack::callers(0, &mut frames);
         let mut callers = [0usize; CALLERS];
         let mut k = 0;
-        for &frame in &frames[..n.min(frames.len())] {
+        for &frame in &frames[..n] {
             if k == CALLERS {
                 break;
             }
-            if let Some(offset) = victory_loader::title_offset(frame as usize) {
+            if let Some(offset) = victory_loader::title_offset(frame) {
                 callers[k] = offset;
                 k += 1;
             }
@@ -360,6 +357,7 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::c_void;
 
     /// The line: the sleeps cut at the pause's ends, the one going on at
     /// its end counted, the wakes and their frames, and the sets by thread

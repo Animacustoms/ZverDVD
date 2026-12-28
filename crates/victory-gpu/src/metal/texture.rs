@@ -31,6 +31,9 @@ use super::{Handle, Object, Stream, TextureArgs, ViewArgs};
 use crate::object::This;
 use crate::resource::{MemoryKey, ResourceDesc};
 
+// mac (`VICTORY_METAL_TARGET_EVICT`; after WinMac 3b1ecba, d662b0c): the targets the title has done with.
+pub(crate) mod dead_targets;
+
 /// `D3D12_RESOURCE_FLAGS` the texture's uses come from.
 const RENDER_TARGET: u32 = 1;
 const DEPTH_FLAG: u32 = 2;
@@ -116,6 +119,12 @@ pub(crate) struct MetalTexture {
     /// other slots that name it do not queue it again.
     queued_untried: AtomicBool,
     live_slots: AtomicUsize,
+    /// mac (`VICTORY_METAL_VIEWED_MIPS=1`, log only).
+    viewed: super::viewed_mips::Viewed,
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): the levels its slots show now,
+    /// which its uploads go by; none without the switch, and for a texture
+    /// they do not apply to.
+    follow: Option<super::follow_mips::Follow>,
     /// Last frame this texture was looked up or bound (`evict_unused` LRU).
     last_used: AtomicU64,
     /// Estimated GPU memory footprint in bytes (for cache budgeting).
@@ -163,6 +172,10 @@ pub(crate) struct MetalTexture {
     lazy: Option<Lazy>,
     /// The texture it was promoted to: its views are that one's from then on.
     successor: OnceLock<Arc<MetalTexture>>,
+    /// mac (`VICTORY_SLOT_TEXTURES`): it left [`TEXTURES`], or another took
+    /// its place there; set under its map's lock, taken back only by
+    /// [`MetalTexture::leave`] ([`MetalTexture::still_found`]).
+    left: AtomicBool,
     /// `VICTORY_MIPS_ON_CARD`: a mip handle's texture ([`for_handle`]), fed by
     /// the handles' uploads alone.
     pub(crate) card: bool,
@@ -170,6 +183,11 @@ pub(crate) struct MetalTexture {
     /// pool it is placed in, which it holds, and which placement of the
     /// pool that was (`super::poolheap`).
     pool: Option<(Arc<super::poolheap::PoolHeap>, u64)>,
+    /// mac (`VICTORY_METAL_ATOMIC_ROOM`): outside the pool, the heap it lies
+    /// in alone, with room behind it. Let go after the texture's handle (the
+    /// fields go after [`Drop`]).
+    #[cfg_attr(not(test), allow(dead_code))]
+    apart: Option<super::atomic_room::Apart>,
 }
 
 #[cfg(test)]
@@ -178,6 +196,16 @@ thread_local! {
     static TEST_LAZY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests leave out mip levels on their own thread without `VICTORY_METAL_TEX_MIP_DROP`.
     static TEST_DROP: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Tests: what `f` makes on this thread is made as with
+/// `VICTORY_METAL_RT_LAZY_USAGE=1`.
+#[cfg(test)]
+pub(crate) fn lazily<T>(f: impl FnOnce() -> T) -> T {
+    TEST_LAZY.with(|c| c.set(true));
+    let made = f();
+    TEST_LAZY.with(|c| c.set(false));
+    made
 }
 
 /// Whether candidates are made lazily (`super::rt_usage::lazy`).
@@ -203,6 +231,9 @@ struct RefreshState {
     /// 1: all zeros / unmapped, >= 4: non-zero `hash_bytes`).
     page_hashes: Vec<u64>,
     unmapped: BTreeSet<usize>,
+    /// mac (`VICTORY_METAL_EMPTY_LEVELS`; empty without it): the levels'
+    /// subresources passed over since their memory was filled.
+    emptied: Vec<usize>,
 }
 
 // SAFETY: the texture's memory address is only read; the handles are
@@ -288,6 +319,36 @@ type TextureMap = HashMap<(MemoryKey, u64), Arc<MetalTexture>, crate::fast_keys:
 /// Secondary index from base memory address to `TEXTURES` keys for O(1) eviction.
 static BY_MEMORY: Mutex<Option<HashMap<usize, Vec<(MemoryKey, u64)>>>> = Mutex::new(None);
 
+/// mac (`VICTORY_RECORD_PASS`): what has the view of a resource id ([`viewed_as`]).
+pub(crate) enum Viewed {
+    Texture(Arc<MetalTexture>, ViewKey),
+    /// One of the colour planes a depth texture is written through ([`DepthTwin`]): which of the two holds the newer
+    /// values is the depth texture's to say, so a plane by itself is not a texture a record can have.
+    Plane,
+}
+
+/// mac (`VICTORY_RECORD_PASS`): which texture has the view of resource id `id`, among them all. Slow, and asked only for a
+/// dispatch that is recorded. A view heap keeps the texture of a slot only when the CPU feeds it (`descriptor::metal`,
+/// `texture_entry_of`): the views of targets, of depth textures and of textures shaders write are found here, whatever
+/// the switches. One lock at a time: a map's textures are taken out of it before they are asked. (No twin is made for
+/// the asking.)
+pub(crate) fn viewed_as(id: u64) -> Option<Viewed> {
+    for shard in &TEXTURES {
+        let all: Vec<Arc<MetalTexture>> = shard.read().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|m| m.values()).cloned().collect();
+        for t in all {
+            let t = t.promoted().unwrap_or(t);
+            if let Some(key) = t.key_of(id) {
+                return Some(Viewed::Texture(t, key));
+            }
+            let twin = t.twin.get().and_then(Option::as_ref);
+            if twin.is_some_and(|twin| twin.planes.iter().any(|p| p.key_of(id).is_some())) {
+                return Some(Viewed::Plane);
+            }
+        }
+    }
+    None
+}
+
 /// mac (`VICTORY_MEMORY_LEDGER`, `super::ledger`): the textures in the maps.
 pub(crate) fn map_len() -> usize {
     TEXTURES.iter().map(|m| m.read().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, HashMap::len)).sum()
@@ -321,6 +382,7 @@ pub(crate) fn forget_at(memory: u64) {
                 if m.get(&k).is_some_and(|t| t.target) {
                     kept.push(k);
                 } else if let Some(t) = m.remove(&k) {
+                    t.left.store(true, Ordering::Release);
                     evicted.push(t);
                 }
             }
@@ -364,85 +426,277 @@ fn say_held(frame: u64, all_n: u64, target_n: u64, target_b: u64, live_b: u64, u
     );
 }
 
+/// The textures are looked through once in so many frames.
+pub(crate) const SWEEP: u64 = 15;
+
+/// mac (`VICTORY_METAL_SWEEP_SPREAD=1`, off by default; from WinMac's pull
+/// request 620 by 2vv22mchg6-star, its `WINMAC_METAL_SWEEP_SPREAD`,
+/// GPL-3.0-or-later): the look through the textures for [`evict_unused`] is
+/// spread over [`SWEEP`] frames, a part of [`TEXTURES`]' maps in each, in
+/// place of all of them in one frame, on the submitting thread.
+pub(crate) fn sweep_spread_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_METAL_SWEEP_SPREAD");
+        if on {
+            tracing::info!("VICTORY_METAL_SWEEP_SPREAD=1: the textures are looked through a part a frame");
+        }
+        on
+    })
+}
+
+/// The part to look through now: each in its turn, whatever the frame's
+/// number, so that none is left out where numbers are.
+pub(crate) fn next_sweep_part() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed) % SWEEP
+}
+
+/// The maps of [`TEXTURES`] a call of [`evict_unused`] looks through.
+fn sweep_maps(part: Option<u64>) -> impl Iterator<Item = usize> {
+    (0..TEXTURE_SHARDS).filter(move |&i| part.is_none_or(|p| i as u64 % SWEEP == p))
+}
+
+/// What the look through the textures has found so far.
+#[derive(Default)]
+struct Sweep {
+    /// Whether any map was there.
+    any: bool,
+    /// The textures, and of them the targets with their bytes, for the
+    /// "metal textures held" line.
+    all_n: u64,
+    target_n: u64,
+    target_b: u64,
+    /// The bytes of the others with live slots, and without.
+    live_b: u64,
+    unused_b: u64,
+    /// Those unused for long.
+    cands: Vec<Cold>,
+    /// How long all its parts took, in microseconds (log only).
+    look_us: u64,
+}
+
+/// mac (log only): the longest a look took in one frame, all the parts of
+/// one together, and a letting go, since the last line, in microseconds.
+/// Without the switch the first two are the same.
+static SWEEP_US: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+
+/// Every 40 rounds of [`SWEEP`] frames, the line of [`SWEEP_US`], with the
+/// switch or without it.
+fn say_sweep(frame: u64, spread: bool, textures: u64) {
+    static ROUNDS: AtomicU64 = AtomicU64::new(0);
+    if !(ROUNDS.fetch_add(1, Ordering::Relaxed) + 1).is_multiple_of(40) {
+        return;
+    }
+    let [look, whole, go] = SWEEP_US.each_ref().map(|us| us.swap(0, Ordering::Relaxed) as f64 / 1000.0);
+    tracing::info!(
+        "texture sweep (frame {frame}, {}): {textures} textures; the longest of the last 40 rounds: \
+         looking through them {look:.2} ms in one frame, {whole:.2} ms all of them, letting go {go:.2} ms",
+        if spread { "a part a frame" } else { "all in one frame" }
+    );
+}
+
 /// Evicts cold, unreferenced non-target `MetalTexture`s (`live_slots == 0`) from
 /// `TEXTURES`, releasing their backing slots in `tex_heaps` back to Metal.
-pub(crate) fn evict_unused(frame: u64) {
+///
+/// `part` ([`next_sweep_part`]): only this one of [`SWEEP`] parts of the maps
+/// is looked through, and what to let go is decided with the last, by the
+/// same rules; each texture is asked again before it goes, so one used since
+/// its part was looked at stays. `None`: all of it now.
+pub(crate) fn evict_unused(frame: u64, part: Option<u64>) {
+    let last = part.is_none_or(|p| p + 1 == SWEEP);
     // mac: 256/64 MiB unused, 3 GiB in all, 30 frames, unless `VICTORY_TEX_EVICT_*` say otherwise.
     let super::evict_limits::Limits {
         unused_high,
-        unused_low,
         total_high,
         min_age,
+        ..
     } = super::evict_limits::get();
     let watch = super::evict_watch::on();
-    if watch {
-        super::evict_watch::report();
+    // (Spread, this has a frame of its own, away from the letting go.)
+    if part.is_none_or(|p| p == SWEEP / 2) {
+        if watch {
+            super::evict_watch::report();
+        }
+        // mac (`VICTORY_METAL_ALIAS_SHARE`; one load each without it): the
+        // textures of a placement of the pool the title gave back, and the line.
+        evict_stale_pool(frame, min_age);
+        // mac (`VICTORY_METAL_TARGET_EVICT`; one load without it).
+        dead_targets::look(frame);
     }
-    // mac (`VICTORY_METAL_ALIAS_SHARE`; one load each without it): the
-    // textures of a placement of the pool the title gave back, and the line.
-    evict_stale_pool(frame, min_age);
+    // (In every frame when spread: it goes by the frame's number.)
     super::poolheap::frame(frame);
-    // mac: the targets' count and bytes, for the "metal textures held" line.
-    let (mut target_n, mut target_b, mut all_n) = (0u64, 0u64, 0u64);
-    let (live_b, unused_b, mut cands) = {
-        let (mut lb, mut ub) = (0u64, 0u64);
-        let mut cands: Vec<(u64, (MemoryKey, u64), usize, u64)> = Vec::new();
-        // Map by map: a texture made or dropped meanwhile is counted in the next call.
-        let mut any = false;
-        for shard in &TEXTURES {
-            let map = shard.read().unwrap_or_else(|e| e.into_inner());
-            let Some(m) = map.as_ref() else { continue };
-            any = true;
-            for (&k, t) in m {
-                all_n += 1;
-                if t.target {
-                    target_n += 1;
-                    target_b += t.bytes_guess();
-                    continue;
-                }
-                if t.live_slots.load(Ordering::Acquire) > 0 {
-                    lb += t.est_bytes;
-                } else {
-                    ub += t.est_bytes;
-                    let lu = t.last_used.load(Ordering::Relaxed);
-                    if frame.saturating_sub(lu) >= min_age {
-                        cands.push((lu, k, t.memory, t.est_bytes));
-                    }
+    // What was found by the parts before.
+    static FOUND: Mutex<Option<Sweep>> = Mutex::new(None);
+    let began = std::time::Instant::now();
+    let mut found = match part {
+        Some(p) if p != 0 => FOUND.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default(),
+        _ => Sweep::default(),
+    };
+    // Map by map: a texture made or dropped meanwhile is counted in the next round.
+    for i in sweep_maps(part) {
+        let map = TEXTURES[i].read().unwrap_or_else(|e| e.into_inner());
+        let Some(m) = map.as_ref() else { continue };
+        found.any = true;
+        for (&k, t) in m {
+            found.all_n += 1;
+            if t.target {
+                found.target_n += 1;
+                found.target_b += t.bytes_guess();
+                continue;
+            }
+            if t.live_slots.load(Ordering::Acquire) > 0 {
+                found.live_b += t.est_bytes;
+            } else {
+                found.unused_b += t.est_bytes;
+                let lu = t.last_used.load(Ordering::Relaxed);
+                if frame.saturating_sub(lu) >= min_age {
+                    found.cands.push((lu, k, t.memory, t.est_bytes));
                 }
             }
         }
-        if !any {
-            return;
-        }
-        (lb, ub, cands)
-    };
-    if std::env::var_os("VICTORY_METAL_MEMLOG").is_some() && frame.is_multiple_of(60) {
+    }
+    let took = began.elapsed().as_micros() as u64;
+    found.look_us += took;
+    SWEEP_US[0].fetch_max(took, Ordering::Relaxed);
+    if !last {
+        *FOUND.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+        return;
+    }
+    let Sweep { any, all_n, target_n, target_b, live_b, unused_b, mut cands, look_us } = found;
+    if !any {
+        return;
+    }
+    SWEEP_US[1].fetch_max(look_us, Ordering::Relaxed);
+    let began = std::time::Instant::now();
+    if std::env::var_os("VICTORY_METAL_MEMLOG").is_some() && (part.is_some() || frame.is_multiple_of(60)) {
         tracing::info!(frame, live_mb = live_b >> 20, unused_mb = unused_b >> 20, cold = cands.len(), "metal textures: live slots / unused (evict_unused)");
     }
     super::memory_count::textures_in_the_map(all_n);
     say_held(frame, all_n, target_n, target_b, live_b, unused_b, cands.len());
-    if (unused_b > unused_high || live_b + unused_b > total_high) && !cands.is_empty() {
-        cands.sort_unstable_by_key(|&(lu, _, _, _)| lu);
-        let mut rem_unused = unused_b;
+    // (While a letting go in portions is under way, what it goes by is what was decided when it began.)
+    let under_way = GOING.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    let usual = unused_b > unused_high || live_b + unused_b > total_high;
+    if !under_way && !cands.is_empty() {
+        // (mac, `VICTORY_METAL_GOVERNOR`: or the device's use is past its target; one load without it, and then 0.)
+        let cold = || (cands.len() as u64, cands.iter().map(|&(_, _, _, bytes)| bytes).sum());
+        let need = super::governor::wanted(frame, usual, cold);
+        if usual || need > 0 {
+            cands.sort_unstable_by_key(|&(lu, _, _, _)| lu);
+            // (For the target always in portions: it may be all the cold ones, some 37,000 in a run of 26 December.)
+            let mut going = LettingGo::new(cands, unused_b, live_b, let_go_spread() || need > 0).and_for_target(usual, need);
+            if going.spread {
+                *GOING.lock().unwrap_or_else(|e| e.into_inner()) = Some(going);
+            } else {
+                going.portion(frame, usize::MAX, super::evict_limits::get());
+                going.say(frame);
+            }
+        }
+    }
+    SWEEP_US[2].fetch_max(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+    say_sweep(frame, part.is_some(), all_n);
+}
+
+/// mac: `VICTORY_METAL_LET_GO_SPREAD=1` (off by default): the textures
+/// [`evict_unused`] has decided to let go of go [`PORTION`] a frame, from the
+/// next frame on, in place of all of them in one frame (some 16,000 took 35
+/// to 42 ms of the submitting thread). Which, in what order and down to what
+/// is as without it; each is asked again in the frame it goes, so one used
+/// meanwhile stays, and nothing new is decided until they are through.
+fn let_go_spread() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_METAL_LET_GO_SPREAD");
+        if on {
+            tracing::info!("VICTORY_METAL_LET_GO_SPREAD=1: textures unused for long are let go {PORTION} a frame at most");
+        }
+        on
+    })
+}
+
+/// The textures looked at for letting go in one frame, with the switch.
+const PORTION: usize = 512;
+
+/// A letting go in portions under way ([`let_go_portion`]).
+static GOING: Mutex<Option<LettingGo>> = Mutex::new(None);
+
+/// A texture unused for long: last use, key, memory, bytes.
+type Cold = (u64, (MemoryKey, u64), usize, u64);
+
+/// What one decision of [`evict_unused`] lets go of.
+struct LettingGo {
+    /// Those not looked at yet, the longest unused first.
+    cold: std::vec::IntoIter<Cold>,
+    /// The bytes of unused textures left, and of those with live slots.
+    rem_unused: u64,
+    live_b: u64,
+    spread: bool,
+    /// Whether the marks are what it goes down to, and the bytes that are to
+    /// go whatever they say (`VICTORY_METAL_GOVERNOR`; without it true and 0).
+    usual: bool,
+    need: u64,
+    /// For the line: textures and bytes gone, the frames it took, and its
+    /// longest and whole time in microseconds.
+    gone: (u64, u64),
+    frames: u64,
+    longest_us: u64,
+    all_us: u64,
+}
+
+impl LettingGo {
+    fn new(cold: Vec<Cold>, unused_b: u64, live_b: u64, spread: bool) -> Self {
+        Self { cold: cold.into_iter(), rem_unused: unused_b, live_b, spread, usual: true, need: 0, gone: (0, 0), frames: 0, longest_us: 0, all_us: 0 }
+    }
+
+    /// mac (`super::governor`): `need` bytes at least are to go, and down to
+    /// the marks only where `usual`.
+    fn and_for_target(self, usual: bool, need: u64) -> Self {
+        Self { usual, need, ..self }
+    }
+
+    /// Lets go of the next, `most` looked at; whether it is through.
+    fn portion(&mut self, frame: u64, most: usize, limits: super::evict_limits::Limits) -> bool {
+        let began = std::time::Instant::now();
+        let watch = super::evict_watch::on();
         let mut evicted = Vec::new();
         let mut by_remove: Vec<(usize, (MemoryKey, u64))> = Vec::new();
+        let mut through = false;
+        // Gone for the target alone (`super::governor`).
+        let mut for_target = (0, 0);
         // In the order of their last use, each under the lock of its memory's map.
-        for (_, k, mem, sz) in cands {
-            if rem_unused <= unused_low && live_b + rem_unused <= total_high {
+        for _ in 0..most {
+            let marks = !self.usual || (self.rem_unused <= limits.unused_low && self.live_b + self.rem_unused <= limits.total_high);
+            if marks && self.need == 0 {
+                through = true;
                 break;
             }
+            let Some((_, k, mem, sz)) = self.cold.next() else {
+                through = true;
+                break;
+            };
             let mut map = texture_shard(mem).write().unwrap_or_else(|e| e.into_inner());
             let Some(m) = map.as_mut() else { continue };
-            let ok = m.get(&k).is_some_and(|t| {
-                !t.target
-                    && t.live_slots.load(Ordering::Acquire) == 0
-                    && frame.saturating_sub(t.last_used.load(Ordering::Relaxed)) >= min_age
-            });
+            let Some(t) = m.get(&k) else {
+                // (Forgotten since the decision, its memory given back: its bytes are not there to let go.)
+                if self.spread {
+                    self.rem_unused = self.rem_unused.saturating_sub(sz);
+                }
+                continue;
+            };
+            let ok = !t.target
+                && t.live_slots.load(Ordering::Acquire) == 0
+                && frame.saturating_sub(t.last_used.load(Ordering::Relaxed)) >= limits.min_age
+                && t.leave(frame, limits.min_age);
             if ok && let Some(t) = m.remove(&k) {
                 if watch {
                     super::evict_watch::evicted(k, t.gpu_written.load(Ordering::Relaxed), t.watch_info(frame));
                 }
-                rem_unused = rem_unused.saturating_sub(sz);
+                self.rem_unused = self.rem_unused.saturating_sub(sz);
+                self.need = self.need.saturating_sub(sz);
+                self.gone = (self.gone.0 + 1, self.gone.1 + sz);
+                if marks {
+                    for_target = (for_target.0 + 1, for_target.1 + sz);
+                }
                 by_remove.push((mem, k));
                 evicted.push(t);
             }
@@ -461,8 +715,49 @@ pub(crate) fn evict_unused(frame: u64) {
             }
         }
         drop(evicted);
+        super::governor::gone(frame, for_target.0, for_target.1);
+        let us = began.elapsed().as_micros() as u64;
+        self.frames += 1;
+        self.longest_us = self.longest_us.max(us);
+        self.all_us += us;
+        through
+    }
+
+    /// Log only: the line of one that let go of a portion or more, with the
+    /// switch or without it.
+    fn say(&self, frame: u64) {
+        let (n, bytes) = self.gone;
+        if n < PORTION as u64 {
+            return;
+        }
+        tracing::info!(
+            "textures let go (frame {frame}, {}): {n} textures, {:.0} MiB, in {} frames; {:.2} ms at most in one frame, {:.2} ms all of them",
+            if self.spread { "a portion a frame" } else { "all in one frame" },
+            bytes as f64 / 1048576.0,
+            self.frames,
+            self.longest_us as f64 / 1000.0,
+            self.all_us as f64 / 1000.0
+        );
     }
 }
+
+/// mac (`VICTORY_METAL_LET_GO_SPREAD=1`): once a frame, the next portion of
+/// what [`evict_unused`] decided to let go of; nothing without the switch.
+/// (With `VICTORY_METAL_GOVERNOR=1` too: what goes for the target.)
+pub(crate) fn let_go_portion(frame: u64) {
+    if !let_go_spread() && !super::governor::lets_go() {
+        return;
+    }
+    let Some(mut going) = GOING.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    let began = std::time::Instant::now();
+    if going.portion(frame, PORTION, super::evict_limits::get()) {
+        going.say(frame);
+    } else {
+        *GOING.lock().unwrap_or_else(|e| e.into_inner()) = Some(going);
+    }
+    SWEEP_US[2].fetch_max(began.elapsed().as_micros() as u64, Ordering::Relaxed);
+}
+
 /// A viewed texture's place in [`VIEWED`].
 ///
 /// mac (`VICTORY_METAL_VIEWED_FAST=1`, from macbox-gdk 9344fd0): with a copy
@@ -607,10 +902,38 @@ pub(crate) fn note_viewed_mip(t: &Arc<MetalTexture>, level: u32) {
     }
     let lvl = level.min(255) as u8;
     let prev = t.min_viewed_mip.fetch_min(lvl, Ordering::AcqRel);
-    if prev != u8::MAX && lvl < prev && t.tried.load(Ordering::Acquire) {
+    let asks = prev != u8::MAX && lvl < prev && t.tried.load(Ordering::Acquire);
+    super::viewed_mips::view_made(&t.viewed, lvl, t.live_slots.load(Ordering::Relaxed), asks);
+    if asks {
         t.needs_mip_upload.store(true, Ordering::Release);
         t.checked.store(u64::MAX, Ordering::Relaxed);
         queue_untried(t);
+    }
+}
+
+/// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): a level the slots showed no more and
+/// whose memory changed since its upload, in [`RefreshState::hashes`]: the
+/// next look that begins there uploads it whole.
+const BEHIND: u64 = 3;
+
+/// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): a slot shows a view of `t` that begins
+/// with `level`. If the last look left that level out, the texture is looked
+/// at before the next submission, as for a view finer than any before
+/// ([`note_viewed_mip`]).
+pub(crate) fn enter_level(t: &Arc<MetalTexture>, level: u8) {
+    let Some(follow) = &t.follow else { return };
+    if follow.enter(level) && !t.gpu_written.load(Ordering::Relaxed) {
+        t.needs_mip_upload.store(true, Ordering::Release);
+        t.checked.store(u64::MAX, Ordering::Relaxed);
+        queue_untried(t);
+    }
+}
+
+/// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): a slot that showed `t` from `level` on
+/// does so no more.
+pub(crate) fn leave_level(t: &MetalTexture, level: u8) {
+    if let Some(follow) = &t.follow {
+        follow.leave(level);
     }
 }
 
@@ -623,6 +946,7 @@ pub(crate) fn add_slot(t: &Arc<MetalTexture>) {
             t.last_used.store(f, Ordering::Relaxed);
         }
         t.live_slots.fetch_add(1, Ordering::Relaxed);
+        super::viewed_mips::named(&t.viewed);
         // mac (`VICTORY_METAL_UPLOAD_QUEUE=1`): a listed texture's flag is only
         // read, and one newly viewed waits for the next look in `NEW_VIEWED`.
         let later = super::streaming::on(super::streaming::Switch::UploadQueue);
@@ -653,7 +977,9 @@ pub(crate) fn remove_slot(t: &MetalTexture) {
         if t.last_used.load(Ordering::Relaxed) != f {
             t.last_used.store(f, Ordering::Relaxed);
         }
-        t.live_slots.fetch_sub(1, Ordering::Relaxed);
+        if t.live_slots.fetch_sub(1, Ordering::Relaxed) == 1 {
+            super::viewed_mips::unnamed(&t.viewed);
+        }
     }
 }
 
@@ -1735,7 +2061,7 @@ fn made_of_keyed(memory: usize, desc: &ResourceDesc, key: crate::resource::Memor
     // mac (`VICTORY_METAL_ALIAS_SHARE`): one placed for a placement of the
     // pool the title gave back is not this resource's ([`texture_of`]'s
     // write path takes it out and makes this placement's).
-    if needed & !t.usage & if t.lazy.is_some() { !0x10 } else { !0 } != 0 || of_old_pool(t) {
+    if needed & !t.usage & !t.may_lack() != 0 || of_old_pool(t) {
         return None;
     }
     if desc.flags & (RENDER_TARGET | DEPTH_FLAG | UNORDERED) != 0 {
@@ -1771,7 +2097,7 @@ fn texture_of_keyed(memory: usize, desc: &ResourceDesc, key: crate::resource::Me
     let needed = usage_for(desc);
     // What `t` lacks of it: a lazily made texture gets pixel format views
     // only when a view needs them (`MetalTexture::view`).
-    let missing = |t: &MetalTexture| needed & !t.usage & if t.lazy.is_some() { !0x10 } else { !0 };
+    let missing = |t: &MetalTexture| needed & !t.usage & !t.may_lack();
     // The key's memory is `memory`: its map.
     let shard = texture_shard(memory);
     // Read-only fast path: parallel heap-sync threads avoid serializing on TEXTURES.
@@ -1806,6 +2132,7 @@ fn texture_of_keyed(memory: usize, desc: &ResourceDesc, key: crate::resource::Me
     if map.get(&key).is_some_and(|t| of_old_pool(t))
         && let Some(old) = map.remove(&key)
     {
+        old.left.store(true, Ordering::Release);
         super::poolheap::count(super::poolheap::REPLACED, 1);
         STALE.lock().unwrap_or_else(|e| e.into_inner()).push((old, crate::frame::current()));
     }
@@ -1850,6 +2177,7 @@ fn texture_of_keyed(memory: usize, desc: &ResourceDesc, key: crate::resource::Me
         super::evict_watch::made(key, t.handle, frame, t.watch_info(frame));
     }
     if let Some(old) = inserted_new {
+        old.left.store(true, Ordering::Release);
         static LOG_REMAKE: AtomicU64 = AtomicU64::new(0);
         if LOG_REMAKE.fetch_add(1, Ordering::Relaxed) < 5 {
             tracing::warn!(
@@ -1962,6 +2290,12 @@ impl MetalTexture {
         self.pool.is_some()
     }
 
+    /// The room behind it in a heap of its own (`super::atomic_room`), if it has one.
+    #[cfg(test)]
+    pub(crate) fn room_apart(&self) -> Option<u64> {
+        self.apart.as_ref().map(super::atomic_room::Apart::room)
+    }
+
     /// mac (`VICTORY_METAL_R8_ATOMICS`): whether it is the title's R8Uint
     /// texture kept as R32Uint (`super::wide_r8`; none without the switch).
     pub(crate) fn wide_r8(&self) -> bool {
@@ -2035,6 +2369,7 @@ fn evict_stale_pool(frame: u64, min_age: u64) {
                 if m.get(&k).is_some_and(|t| of_old_pool(t))
                     && let Some(t) = m.remove(&k)
                 {
+                    t.left.store(true, Ordering::Release);
                     newly.push((t, frame));
                 }
             }
@@ -2135,7 +2470,11 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, key: Option<(MemoryKey
         usage &= !2;
     }
     let candidate = super::rt_usage::candidate(desc.flags, samples, raw_format, more);
-    let lazy = key.filter(|_| candidate && lazy_on()).map(|key| Lazy { key, desc: *desc });
+    // mac (`VICTORY_METAL_RT_LAZY_UNORDERED`): one the title may write from a shader, of a shape it was never seen to.
+    let unordered = card.is_none()
+        && desc.dimension == TEXTURE_2D
+        && super::rt_unordered::wanted(desc.flags, samples, layers, (desc.width as u32, desc.height.max(1), format), more);
+    let lazy = key.filter(|_| candidate && lazy_on() || unordered).map(|key| Lazy { key, desc: *desc });
     if lazy.is_some() {
         usage &= !(2 | 0x10);
     }
@@ -2210,9 +2549,10 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, key: Option<(MemoryKey
         format = mtl::R32_UINT;
         args.format = format;
     }
-    let (made, pool) = match placed {
-        Some((made, pool)) => (made, Some(pool)),
-        None => (m.texture(args)?, None),
+    let (made, pool, apart) = match placed {
+        Some((made, pool)) => (made, Some(pool), None),
+        // mac (`VICTORY_METAL_ATOMIC_ROOM`, off unless set): with room behind it, if it needs any.
+        None => super::atomic_room::texture(m, args).map(|(made, apart)| (made, None, apart))?,
     };
     if super::wide_r8::is(format, desc.format) {
         super::wide_r8::made(desc);
@@ -2227,7 +2567,9 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, key: Option<(MemoryKey
             super::ledger::TexKind::Title
         },
     );
-    if lazy.is_some() {
+    if lazy.is_some() && unordered {
+        super::rt_unordered::made((desc.width as u32, desc.height.max(1), format));
+    } else if lazy.is_some() {
         let width = (desc.width >> drop).max(1) as u32;
         super::rt_usage::note_lazy(super::rt_usage::bytes_of(width, desc.height.max(1), layers, format));
     }
@@ -2238,6 +2580,10 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, key: Option<(MemoryKey
     } else {
         0
     };
+    // mac (`VICTORY_METAL_FOLLOW_MIPS=1`): one the title alone writes, whose
+    // levels lie at known places in its memory.
+    let follow = (super::follow_mips::on() && !target && card.is_none() && usage & 2 == 0 && mips > 1 && !spans.is_empty())
+        .then(super::follow_mips::Follow::new);
     Some(MetalTexture {
         handle: made.handle,
         resource_id: made.resource_id,
@@ -2269,6 +2615,8 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, key: Option<(MemoryKey
         listed: AtomicBool::new(false),
         queued_untried: AtomicBool::new(false),
         live_slots: AtomicUsize::new(0),
+        viewed: super::viewed_mips::Viewed::new(),
+        follow,
         last_used: AtomicU64::new(crate::frame::current()),
         est_bytes,
         full_bytes,
@@ -2280,8 +2628,10 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, key: Option<(MemoryKey
         census: AtomicU8::new(census),
         lazy,
         successor: OnceLock::new(),
+        left: AtomicBool::new(false),
         card: card.is_some(),
         pool,
+        apart,
     })
 }
 
@@ -2703,6 +3053,37 @@ fn subresource_spans(layout: &victory_formats::texture::Layout, slices: u32, mip
 /// Fast content hash of a subresource's tiled bytes: `1` if every byte is 0,
 /// else `(hash | 2)` (never 0 or 1).
 fn hash_bytes(bytes: &[u8]) -> u64 {
+    if hash_mix() { hash_bytes_as::<true>(bytes) } else { hash_bytes_as::<false>(bytes) }
+}
+
+/// mac: `VICTORY_METAL_HASH_MIX=1` (off by default): [`hash_bytes`] turns the bytes of a lane round after each of its
+/// words. Without it a change of a word's highest byte alone (the alpha of every other RGBA8 texel) stays in the lane's
+/// highest byte, since a product carries upwards only, and the next such change in the lane can undo it: the highest bit
+/// of two words 32 bytes apart always does. The memory then passes for unchanged and the picture stays the old one.
+/// Read once: a hash is compared with one made before.
+///
+/// From Florida v0.10.2 (crates/fds-gpu/src/metal/texture.rs, `hash_bytes`, GPL-3.0-or-later); theirs has eight lanes,
+/// ours keeps its four, and the tail's words as well.
+#[inline]
+fn hash_mix() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_METAL_HASH_MIX");
+        if on {
+            tracing::info!("VICTORY_METAL_HASH_MIX=1: the hashes that tell a texture's changed memory see changes of high bytes alone");
+        }
+        on
+    })
+}
+
+/// A lane of [`hash_bytes`] after the word `w`; `MIX`: [`hash_mix`].
+#[inline]
+fn hash_step<const MIX: bool>(h: u64, w: u64) -> u64 {
+    let h = (h ^ w).wrapping_mul(0x0100_0000_01b3);
+    if MIX { h.swap_bytes() } else { h }
+}
+
+fn hash_bytes_as<const MIX: bool>(bytes: &[u8]) -> u64 {
     const PRIME: u64 = 0x0100_0000_01b3;
     let mut h0 = 0xcbf2_9ce4_8422_2325u64;
     let mut h1 = 0xaf63_dc4c_8601_ec8cu64;
@@ -2716,33 +3097,33 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
         let w2 = u64::from_le_bytes(b[16..24].try_into().unwrap());
         let w3 = u64::from_le_bytes(b[24..32].try_into().unwrap());
         nz |= w0 | w1 | w2 | w3;
-        h0 = (h0 ^ w0).wrapping_mul(PRIME);
-        h1 = (h1 ^ w1).wrapping_mul(PRIME);
-        h2 = (h2 ^ w2).wrapping_mul(PRIME);
-        h3 = (h3 ^ w3).wrapping_mul(PRIME);
+        h0 = hash_step::<MIX>(h0, w0);
+        h1 = hash_step::<MIX>(h1, w1);
+        h2 = hash_step::<MIX>(h2, w2);
+        h3 = hash_step::<MIX>(h3, w3);
     }
     let mut h = ((h0 ^ h1.rotate_left(17)).wrapping_mul(PRIME) ^ h2.rotate_left(31)).wrapping_mul(PRIME) ^ h3.rotate_left(47);
     let mut tail = blocks.remainder().chunks_exact(8);
     for c in &mut tail {
         let w = u64::from_le_bytes(c.try_into().unwrap());
         nz |= w;
-        h = (h ^ w).wrapping_mul(PRIME);
+        h = hash_step::<MIX>(h, w);
     }
     for &b in tail.remainder() {
         nz |= u64::from(b);
-        h = (h ^ u64::from(b)).wrapping_mul(PRIME);
+        h = hash_step::<MIX>(h, u64::from(b));
     }
     if nz == 0 { 1 } else { h | 4 }
 }
 
 /// [`hash_bytes`]' four lanes over whole 32-byte blocks.
 #[derive(Clone, Copy)]
-struct HashLanes {
+struct HashLanes<const MIX: bool> {
     h: [u64; 4],
     nz: u64,
 }
 
-impl HashLanes {
+impl<const MIX: bool> HashLanes<MIX> {
     const PRIME: u64 = 0x0100_0000_01b3;
     const NEW: Self =
         Self { h: [0xcbf2_9ce4_8422_2325, 0xaf63_dc4c_8601_ec8c, 0x9e37_79b9_7f4a_7c15, 0x517c_c1b7_2722_0a95], nz: 0 };
@@ -2751,7 +3132,7 @@ impl HashLanes {
     fn block(&mut self, w: [u64; 4]) {
         self.nz |= w[0] | w[1] | w[2] | w[3];
         for (h, w) in self.h.iter_mut().zip(w) {
-            *h = (*h ^ w).wrapping_mul(Self::PRIME);
+            *h = hash_step::<MIX>(*h, w);
         }
     }
 
@@ -2776,20 +3157,24 @@ fn hash_words(b: &[u8; 32]) -> [u64; 4] {
 /// index. The same values as a call per range gives, without reading the
 /// subresource twice; ranges that do not fit the blocks are hashed apart.
 fn hash_sub_and_pages(sub: &[u8], pages: &[(usize, usize, usize)], out: &mut Vec<(usize, u64)>) -> u64 {
+    if hash_mix() { hash_sub_and_pages_as::<true>(sub, pages, out) } else { hash_sub_and_pages_as::<false>(sub, pages, out) }
+}
+
+fn hash_sub_and_pages_as<const MIX: bool>(sub: &[u8], pages: &[(usize, usize, usize)], out: &mut Vec<(usize, u64)>) -> u64 {
     let fits = pages.iter().all(|&(_, lo, hi)| lo % 32 == 0 && hi % 32 == 0 && lo <= hi && hi <= sub.len())
         && pages.windows(2).all(|w| w[0].2 <= w[1].1);
     if !fits {
-        let whole = hash_bytes(sub);
-        out.extend(pages.iter().map(|&(index, lo, hi)| (index, if whole == 1 { 1 } else { hash_bytes(&sub[lo..hi]) })));
+        let whole = hash_bytes_as::<MIX>(sub);
+        out.extend(pages.iter().map(|&(index, lo, hi)| (index, if whole == 1 { 1 } else { hash_bytes_as::<MIX>(&sub[lo..hi]) })));
         return whole;
     }
-    let mut whole = HashLanes::NEW;
+    let mut whole = HashLanes::<MIX>::NEW;
     let mut at = 0;
     for &(index, lo, hi) in pages {
         for b in sub[at..lo].as_chunks::<32>().0 {
             whole.block(hash_words(b));
         }
-        let mut page = HashLanes::NEW;
+        let mut page = HashLanes::<MIX>::NEW;
         for b in sub[lo..hi].as_chunks::<32>().0 {
             let w = hash_words(b);
             whole.block(w);
@@ -2807,11 +3192,11 @@ fn hash_sub_and_pages(sub: &[u8], pages: &[(usize, usize, usize)], out: &mut Vec
     for &c in words {
         let w = u64::from_le_bytes(c);
         nz |= w;
-        h = (h ^ w).wrapping_mul(HashLanes::PRIME);
+        h = hash_step::<MIX>(h, w);
     }
     for &b in bytes {
         nz |= u64::from(b);
-        h = (h ^ u64::from(b)).wrapping_mul(HashLanes::PRIME);
+        h = hash_step::<MIX>(h, u64::from(b));
     }
     if nz == 0 { 1 } else { h | 4 }
 }
@@ -3062,7 +3447,11 @@ fn promote_in(
     }
     let width = (old.width >> old.drop).max(1);
     let layers = if old.kind == kind::THREE { 1 } else { old.depth_or_layers };
-    super::rt_usage::note_promoted(need, super::rt_usage::bytes_of(width, old.height, layers, old.format));
+    if lazy.desc.flags & UNORDERED != 0 {
+        super::rt_unordered::promoted((old.width, old.height, old.format), need);
+    } else {
+        super::rt_usage::note_promoted(need, super::rt_usage::bytes_of(width, old.height, layers, old.format));
+    }
     static SAID: AtomicU64 = AtomicU64::new(0);
     if SAID.fetch_add(1, Ordering::Relaxed) < 5 {
         tracing::info!(memory = format_args!("{:#x}", old.memory), w = old.width, h = old.height, format = old.format, views = handles.len() - 1, ?need, serial, "metal: render target promoted to shader write and pixel format views");
@@ -3175,6 +3564,73 @@ impl MetalTexture {
         Some(v)
     }
 
+    /// The usage a look-up by a resource that names it does not promote for:
+    /// a lazily made texture gets pixel format views when a view needs them
+    /// (`MetalTexture::view`), and one whose own resource has unordered access
+    /// (`VICTORY_METAL_RT_LAZY_UNORDERED`) shader write when an unordered view
+    /// or a write of ours does ([`note_unordered`], [`with_shader_write`]).
+    fn may_lack(&self) -> u64 {
+        match &self.lazy {
+            None => 0,
+            Some(lazy) if lazy.desc.flags & UNORDERED != 0 => 0x10 | 2,
+            Some(_) => 0x10,
+        }
+    }
+
+    /// mac (`VICTORY_METAL_RT_LAZY_UNORDERED`): whether it is one of those the switch makes without shader write, and
+    /// still is without.
+    pub(crate) fn compressed_unordered(&self) -> bool {
+        self.lazy.as_ref().is_some_and(|lazy| lazy.desc.flags & UNORDERED != 0) && self.successor.get().is_none()
+    }
+
+    /// mac (`VICTORY_RECORD_PASS`): the view that has this resource id, over
+    /// the levels Metal has (none left out counted).
+    pub(crate) fn key_of(&self, id: u64) -> Option<ViewKey> {
+        if id == self.resource_id {
+            let slices = if self.kind == kind::THREE { 1 } else { self.depth_or_layers };
+            return Some((self.format, self.kind, 0, self.mips - self.drop, 0, slices, 0));
+        }
+        self.views.read().unwrap_or_else(|e| e.into_inner()).iter().find(|(_, v)| v.resource_id == id).map(|(k, _)| *k)
+    }
+
+    /// Whether [`with_shader_write`] can give a texture shaders write: it is
+    /// one, or was made lazily in a format they write.
+    pub(crate) fn shader_write_possible(&self) -> bool {
+        self.usage & 2 != 0 || (self.lazy.is_some() && format::shader_writable(self.format))
+    }
+
+    /// mac (`VICTORY_SLOT_TEXTURES`, `crate::descriptor::metal::textures`):
+    /// whether a lookup that gave this texture before ([`texture`],
+    /// [`texture_as`]) would give it now: it is where it was in [`TEXTURES`],
+    /// was not promoted, and is of the render targets' pool as it is now.
+    /// Marks it used this frame first, as the lookup does.
+    ///
+    /// The lookup marks it under the lock of its map, so one looked up is not
+    /// let go for its age. This takes no lock: it marks, then asks whether it
+    /// left, and who lets go says that it leaves, then asks for the mark once
+    /// more ([`Self::leave`]); in one order for all threads one of the two
+    /// sees the other.
+    pub(crate) fn still_found(&self) -> bool {
+        let f = crate::frame::current();
+        if self.last_used.load(Ordering::SeqCst) != f {
+            self.last_used.store(f, Ordering::SeqCst);
+        }
+        !self.left.load(Ordering::SeqCst) && self.successor.get().is_none() && !of_old_pool(self)
+    }
+
+    /// Says that it leaves [`TEXTURES`] for its age, under its map's lock;
+    /// `false`, and it stays, if it was marked used meanwhile
+    /// ([`Self::still_found`]). Whoever asked in between was told no, and
+    /// looks it up.
+    fn leave(&self, frame: u64, min_age: u64) -> bool {
+        self.left.store(true, Ordering::SeqCst);
+        let leaves = frame.saturating_sub(self.last_used.load(Ordering::SeqCst)) >= min_age;
+        if !leaves {
+            self.left.store(false, Ordering::SeqCst);
+        }
+        leaves
+    }
+
     /// The texture it was promoted to, if it was (`VICTORY_METAL_RT_LAZY_USAGE`).
     pub(crate) fn promoted(&self) -> Option<Arc<MetalTexture>> {
         self.successor.get().cloned()
@@ -3202,7 +3658,7 @@ impl MetalTexture {
                 let m = super::metal()?;
                 let mut planes = Vec::with_capacity(formats.len());
                 for &fmt in formats {
-                    let made = m.texture(TextureArgs {
+                    let args = TextureArgs {
                         kind: self.kind,
                         format: fmt,
                         width: u64::from(self.width),
@@ -3214,7 +3670,8 @@ impl MetalTexture {
                         usage: 1 | 2 | 0x10,
                         storage: 2,
                         ..Default::default()
-                    })?;
+                    };
+                    let (made, apart) = super::atomic_room::plane(m, args)?;
                     super::ledger::texture_kind(made.handle, super::ledger::TexKind::DepthTwin);
                     planes.push(Arc::new(MetalTexture {
                         handle: made.handle,
@@ -3247,6 +3704,8 @@ impl MetalTexture {
                         listed: AtomicBool::new(false),
                         queued_untried: AtomicBool::new(false),
                         live_slots: AtomicUsize::new(0),
+                        viewed: super::viewed_mips::Viewed::new(),
+                        follow: None,
                         last_used: AtomicU64::new(0),
                         est_bytes: 0,
                         full_bytes: 0,
@@ -3258,8 +3717,10 @@ impl MetalTexture {
                         census: AtomicU8::new(0),
                         lazy: None,
                         successor: OnceLock::new(),
+                        left: AtomicBool::new(false),
                         card: false,
                         pool: None,
+                        apart,
                     }));
                 }
                 tracing::info!(
@@ -3379,9 +3840,52 @@ impl MetalTexture {
         g.take()
     }
 
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): whether a level was left out that
+    /// would have been uploaded without the switch: behind its memory, or
+    /// viewed before and never uploaded. False once the GPU has written the
+    /// texture: nothing is uploaded from then on.
+    fn levels_behind(&self) -> bool {
+        let Some(follow) = &self.follow else { return false };
+        if self.gpu_written.load(Ordering::Relaxed) || !self.tried.load(Ordering::Relaxed) {
+            return false;
+        }
+        // (Memory with no write watch keeps no hash by level, and leaves none out.)
+        let left_out = follow.left_out();
+        let mips = self.mips.min(self.layout.as_ref().map_or(0, |l| l.mips.len() as u32)).max(1);
+        let viewed = match self.min_viewed_mip.load(Ordering::Acquire) {
+            u8::MAX => 0,
+            v if u32::from(v) >= mips => 0,
+            v => u32::from(v),
+        };
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.hashes.iter().enumerate().any(|(sub, &hash)| {
+            let mip = sub as u32 % mips;
+            mip >= self.drop && (hash == BEHIND || (left_out && hash == 0 && mip >= viewed))
+        })
+    }
+
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): before the GPU writes a part of
+    /// the texture (a copy into it), after which nothing is uploaded any more:
+    /// the levels left out, with a barrier on each side. Nothing without the
+    /// switch or with none left out.
+    pub(crate) fn catch_up(&self, frame: u64, stream: &mut Stream) -> Option<Staging> {
+        if !self.levels_behind() {
+            return None;
+        }
+        self.needs_mip_upload.store(true, Ordering::Release);
+        stream.barrier();
+        let staging = self.refresh_now(frame, stream);
+        stream.barrier();
+        staging
+    }
+
     /// The GPU wrote the texture (a copy into it): mark it GPU-written so
     /// stale CPU memory is never uploaded over it (matching D3D12's `host_written`).
     pub(crate) fn gpu_wrote(&self) {
+        // mac (`VICTORY_METAL_FOLLOW_MIPS=1`, log only): `catch_up` came before.
+        if self.levels_behind() {
+            super::follow_mips::gpu_written();
+        }
         self.written.store(crate::frame::current(), Ordering::Relaxed);
         self.gpu_written.store(true, Ordering::Relaxed);
         self.tried.store(true, Ordering::Relaxed);
@@ -3407,15 +3911,20 @@ impl MetalTexture {
     /// for copy sources (`CopyTextureRegion`) whose memory may have been
     /// written again later in the same frame.
     pub(crate) fn refresh_now(&self, frame: u64, stream: &mut Stream) -> Option<Staging> {
-        let prev = self.min_viewed_mip.swap(0, Ordering::AcqRel);
-        if prev != 0 {
+        let finer = match &self.follow {
+            // mac (`VICTORY_METAL_FOLLOW_MIPS=1`): every level for this copy
+            // (`for_copy` below), and by what the slots show again after it.
+            Some(follow) => follow.left_out(),
+            None => self.min_viewed_mip.swap(0, Ordering::AcqRel) != 0,
+        };
+        if finer {
             self.needs_mip_upload.store(true, Ordering::Release);
         }
         let (tracked, tried, copy, zero, sum) = self.take_dirty_inner(frame, true)?;
         let mut cmds = Vec::new();
         let mut batch = StagingBatch::default();
         // (Read through the kernel, with `VICTORY_METAL_DIRECT_READ=1` too: one texture, on a recording thread.)
-        self.detile_dirty_inner(tracked, tried, &copy, &zero, sum, &mut cmds, &mut batch, None);
+        super::viewed_mips::for_copy(|| self.detile_dirty_inner(tracked, tried, &copy, &zero, sum, &mut cmds, &mut batch, None));
         for c in cmds {
             stream.upload(c.buf, c.offset, c.row, c.image, c.tex, c.mip, c.slice, c.origin, c.size);
         }
@@ -3593,6 +4102,9 @@ impl MetalTexture {
             if !tried && copy.is_empty() {
                 st.hashes.fill(1);
                 st.page_hashes.fill(1);
+                if let Some(follow) = &self.follow {
+                    follow.whole();
+                }
                 self.tried.store(true, Ordering::Relaxed);
                 self.uploading.store(false, Ordering::Release);
                 tiled_back(tiled_vec);
@@ -3602,6 +4114,26 @@ impl MetalTexture {
                 let v = self.min_viewed_mip.load(Ordering::Acquire);
                 if v == u8::MAX || u32::from(v) >= mips { 0 } else { u32::from(v) }
             };
+            // mac (`VICTORY_METAL_FOLLOW_MIPS=1`): not from the finest level ever
+            // viewed (`viewed_mip`), but from the finest a slot shows now.
+            let viewed_mip = min_mip;
+            let min_mip = match &self.follow {
+                Some(follow) => follow.look(viewed_mip, super::viewed_mips::copying()).min(mips - 1),
+                None => viewed_mip,
+            };
+            super::viewed_mips::brought(&self.viewed, min_mip);
+            // mac (`VICTORY_METAL_EMPTY_LEVELS=1|count`): of the levels passed
+            // over, those this look begins at or above.
+            if !st.emptied.is_empty() {
+                let (shown, still): (Vec<usize>, Vec<usize>) =
+                    std::mem::take(&mut st.emptied).into_iter().partition(|&sub| sub as u32 % mips >= min_mip);
+                st.emptied = still;
+                for (a, b) in shown.into_iter().map(span) {
+                    if !all_pages_unmapped(&st.unmapped, memory + a, memory + b) {
+                        super::empty_levels::viewed(b - a);
+                    }
+                }
+            }
             // On re-uploads, hash each touched 64 KiB page slice belonging to this
             // texture first so false-dirty, shared-page and unchanged re-faults
             // skip detiling and GPU blits altogether.
@@ -3684,7 +4216,7 @@ impl MetalTexture {
             let nothing_to_plan = fast
                 && tried
                 && changed_pages.is_empty()
-                && (0..sub_count).all(|sub| sub as u32 % mips < min_mip.max(self.drop) || st.hashes[sub] != 0);
+                && (0..sub_count).all(|sub| sub as u32 % mips < min_mip.max(self.drop) || !matches!(st.hashes[sub], 0 | BEHIND));
             if nothing_to_plan {
                 super::streaming::add(super::streaming::C::CleanLooks, 1);
             }
@@ -3695,9 +4227,52 @@ impl MetalTexture {
             for sub in 0..walked {
                 let (slice, mip) = (sub as u32 / mips, sub as u32 % mips);
                 if mip < min_mip {
+                    // mac (`VICTORY_METAL_FOLLOW_MIPS=1`): left out as no slot
+                    // shows it, and behind its memory if that changed: finer
+                    // than any view too (a copy uploaded it, or its memory
+                    // was empty at the first look). Counted only where the
+                    // look without the switch would have uploaded it.
+                    if self.follow.is_some() && mip >= self.drop {
+                        let (a, b) = span(sub);
+                        let counted = mip >= viewed_mip;
+                        if !tried {
+                            if counted {
+                                super::follow_mips::left(true, b - a);
+                            }
+                        } else if overlaps(&real_changed, a, b) {
+                            if counted {
+                                super::follow_mips::left(false, b - a);
+                            }
+                            if st.hashes[sub] != 0 {
+                                st.hashes[sub] = BEHIND;
+                            }
+                        }
+                    } else if tried && mip >= self.drop && st.hashes[sub] == 1 {
+                        // mac (`VICTORY_METAL_EMPTY_LEVELS=1|count`): marked
+                        // uploaded by a first look that found nothing mapped,
+                        // and filled since.
+                        use super::empty_levels::{Mode, mode, passed};
+                        let (a, b) = span(sub);
+                        if mode() != Mode::Off && overlaps(&real_changed, a, b) {
+                            if !st.emptied.contains(&sub) {
+                                st.emptied.push(sub);
+                                passed(b - a);
+                            }
+                            if mode() == Mode::On {
+                                st.hashes[sub] = 0;
+                            }
+                        }
+                    }
                     continue;
                 }
                 let (a, b) = span(sub);
+                if st.hashes[sub] == BEHIND && tried {
+                    // Whole, whatever this look found changed; zeros too: the
+                    // texture still holds what was there before.
+                    super::follow_mips::brought(b - a);
+                    plan.push((sub, None));
+                    continue;
+                }
                 let unmapped_all = all_pages_unmapped(&st.unmapped, memory + a, memory + b);
                 if !tried || st.hashes[sub] == 0 {
                     if unmapped_all {
@@ -3743,6 +4318,10 @@ impl MetalTexture {
                 plan.push((sub, None));
             }
         } else {
+            // (Every level each time, `VICTORY_METAL_FOLLOW_MIPS=1` or not.)
+            if let Some(follow) = &self.follow {
+                follow.whole();
+            }
             // (The memory the sum was taken of.)
             if sum == 1 && !crate::texture::committed(self.watched.0 as *const u8, self.watched.1) {
                 self.sum.store(1, Ordering::Relaxed);
@@ -3849,6 +4428,8 @@ impl MetalTexture {
                             origin: [0, y_px, 0],
                             size: [mip_w, h_px, 1],
                         });
+                        let live = self.live_slots.load(Ordering::Relaxed);
+                        super::viewed_mips::uploaded(&self.viewed, live, mip, band_bytes as u64, false);
                         // Sentinel 2: uploaded via partial rows, so `st.hashes[sub] == 0`
                         // ("never uploaded") does not re-upload clean subresources, while
                         // a later full-subresource touch still re-uploads rather than hash-skipping.
@@ -3957,6 +4538,7 @@ impl MetalTexture {
                     origin: [0; 3],
                     size: [mip_w, mip_h, depth],
                 });
+                super::viewed_mips::uploaded(&self.viewed, self.live_slots.load(Ordering::Relaxed), mip, sub_bytes as u64, first_sub || !tried);
                 st.hashes[sub] = hash;
                 uploaded_any = true;
                 if repeats && first_sub {
@@ -4253,6 +4835,107 @@ mod tests {
         }
     }
 
+    /// `VICTORY_METAL_HASH_MIX=1`: a page whose high bytes alone changed has another hash; without the switch some of those
+    /// changes pass for none, which is what the switch is for. Either way zeros are 1 and one pass gives the same values.
+    #[test]
+    fn changes_of_high_bytes_alone_are_told_with_the_mix_and_missed_without() {
+        let page = crate::watch::PAGE;
+        let mut noise = 0x1234_5678_9abc_def1u64;
+        let mut next = || {
+            noise = noise.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            noise >> 32
+        };
+        let base: Vec<u8> = (0..page).map(|_| next() as u8).collect();
+        let was = (hash_bytes_as::<false>(&base), hash_bytes_as::<true>(&base));
+        // The highest bit of two words that follow each other in a lane: never told without the mix.
+        for lane in 0..4 {
+            for block in [0, 7, page / 32 - 2] {
+                let mut changed = base.clone();
+                (0..2).for_each(|k| changed[(block + k) * 32 + lane * 8 + 7] ^= 0x80);
+                assert_eq!(hash_bytes_as::<false>(&changed), was.0, "lane {lane}, block {block}: told without the mix");
+                assert_ne!(hash_bytes_as::<true>(&changed), was.1, "lane {lane}, block {block}: missed with the mix");
+            }
+        }
+        // The alpha of the odd RGBA8 texels of one lane, from what it was to opaque or clear, in a few blocks.
+        let mut missed = (0, 0);
+        for _ in 0..3000 {
+            let (mut changed, lane) = (base[..4096].to_vec(), next() as usize % 4);
+            for _ in 0..2 + next() % 6 {
+                changed[next() as usize % 128 * 32 + lane * 8 + 7] = if next() & 1 == 0 { 0 } else { 255 };
+            }
+            if changed[..] != base[..4096] {
+                missed.0 += u32::from(hash_bytes_as::<false>(&changed) == hash_bytes_as::<false>(&base[..4096]));
+                missed.1 += u32::from(hash_bytes_as::<true>(&changed) == hash_bytes_as::<true>(&base[..4096]));
+            }
+        }
+        println!("of 3000 changes of high bytes: {} missed without the mix, {} with it", missed.0, missed.1);
+        assert!(missed.0 > 0 && missed.1 == 0, "{missed:?}");
+        // One byte anywhere, in the blocks and in the tail behind them.
+        let short = &base[..137];
+        for at in 0..short.len() {
+            let mut changed = short.to_vec();
+            changed[at] ^= 0x80;
+            assert_ne!(hash_bytes_as::<true>(&changed), hash_bytes_as::<true>(short), "byte {at}");
+        }
+        // Zeros, and one pass over a subresource and its pages.
+        assert_eq!(hash_bytes_as::<true>(&base[..0]), 1);
+        assert_eq!(hash_bytes_as::<true>(&vec![0; page + 13]), 1);
+        let sub: Vec<u8> = [&base[..96], &base, &vec![0; page], &base[..45]].concat();
+        let mut out = Vec::new();
+        assert_eq!(hash_sub_and_pages_as::<true>(&sub, &[(3, 96, 96 + page), (4, 96 + page, 96 + 2 * page)], &mut out), hash_bytes_as::<true>(&sub));
+        assert_eq!(out, [(3, was.1), (4, 1)]);
+    }
+
+    /// `VICTORY_SLOT_TEXTURES`: a texture leaves for its age or is found by who kept it, never both, whichever is first.
+    #[test]
+    fn a_texture_found_is_not_let_go_meanwhile() {
+        const AGE: u64 = 30;
+        let t = bare_texture();
+        // (In frame 0 a texture last used in frame 0 is not marked by the asking.)
+        crate::frame::one_begun();
+        // (Other tests may move the frame on: the texture's age is reckoned from one far ahead of all of them.)
+        let old = || t.last_used.store(0, Ordering::SeqCst);
+        let ahead = crate::frame::current() + 1000;
+        old();
+        assert!(t.leave(ahead, AGE) && !t.still_found());
+        t.left.store(false, Ordering::SeqCst);
+        t.last_used.store(ahead - AGE + 1, Ordering::SeqCst);
+        assert!(!t.leave(ahead, AGE), "used {} frames ago", AGE - 1);
+        assert!(t.still_found(), "it stayed, and is found");
+
+        let gate = std::sync::Barrier::new(2);
+        let (mut left, mut found) = (0, 0);
+        std::thread::scope(|s| {
+            let finder = s.spawn(|| {
+                (0..20_000)
+                    .map(|_| {
+                        gate.wait();
+                        let found = t.still_found();
+                        gate.wait();
+                        found
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let leaves: Vec<bool> = (0..20_000)
+                .map(|_| {
+                    t.left.store(false, Ordering::SeqCst);
+                    old();
+                    gate.wait();
+                    // Last used in frame 0 it is old enough, in any later one it is not, wherever other tests' frames are.
+                    let leaves = t.leave(ahead, ahead);
+                    gate.wait();
+                    leaves
+                })
+                .collect();
+            for (k, (leaves, is_found)) in leaves.into_iter().zip(finder.join().expect("the finder")).enumerate() {
+                assert!(!(leaves && is_found), "round {k}: found and let go");
+                left += u32::from(leaves);
+                found += u32::from(is_found);
+            }
+        });
+        println!("{left} times let go, {found} times found, of 20000");
+    }
+
     /// A texture of the tests' own, with no Metal object behind it.
     fn bare_texture() -> Arc<MetalTexture> {
         Arc::new(MetalTexture {
@@ -4280,6 +4963,8 @@ mod tests {
             listed: AtomicBool::new(false),
             queued_untried: AtomicBool::new(false),
             live_slots: AtomicUsize::new(0),
+            viewed: crate::metal::viewed_mips::Viewed::new(),
+            follow: None,
             last_used: AtomicU64::new(0),
             est_bytes: 0,
             full_bytes: 0,
@@ -4297,9 +4982,19 @@ mod tests {
             census: AtomicU8::new(0),
             lazy: None,
             successor: OnceLock::new(),
+            left: AtomicBool::new(false),
             card: false,
             pool: None,
+            apart: None,
         })
+    }
+
+    /// The same at `memory`; `target`: one the GPU writes ([`dead_targets`]).
+    pub(super) fn bare_target(memory: usize, target: bool) -> Arc<MetalTexture> {
+        let mut t = bare_texture();
+        let bare = Arc::get_mut(&mut t).expect("held once");
+        (bare.memory, bare.target) = (memory, target);
+        t
     }
 
     /// mac (`VICTORY_METAL_UPLOAD_QUEUE=1`, from macbox-gdk 960466e): a texture
@@ -4528,6 +5223,92 @@ mod tests {
         assert_eq!(detile_weight(&work(false, true, vec![(0, page)]), true), tex.est_bytes.max(4096));
     }
 
+    /// mac (`VICTORY_METAL_SWEEP_SPREAD=1`): [`SWEEP`] parts, from any one
+    /// on, look through every map once; without parts all of them at once.
+    #[test]
+    fn a_spread_look_goes_through_every_map_once_a_round() {
+        assert!(sweep_maps(None).eq(0..TEXTURE_SHARDS));
+        for start in [0, 7, SWEEP - 1] {
+            let mut seen = vec![0; TEXTURE_SHARDS];
+            (start..start + SWEEP).flat_map(|n| sweep_maps(Some(n % SWEEP))).for_each(|i| seen[i] += 1);
+            assert!(seen.iter().all(|&n| n == 1), "{seen:?}");
+        }
+        // (No part has more than one map over its share.)
+        let most = (0..SWEEP).map(|p| sweep_maps(Some(p)).count()).max();
+        assert_eq!(most, Some(TEXTURE_SHARDS.div_ceil(SWEEP as usize)));
+        // The parts come in turn.
+        let first = next_sweep_part();
+        assert!((1..2 * SWEEP).all(|n| next_sweep_part() == (first + n) % SWEEP));
+    }
+
+    /// mac (`VICTORY_METAL_LET_GO_SPREAD=1`): in portions the same textures go
+    /// as all at once, the longest unused first and down to the same mark; one
+    /// used since the decision stays, and one forgotten since counts as gone.
+    #[test]
+    fn a_letting_go_in_portions_lets_go_of_what_one_at_once_does() {
+        let (_, desc) = crate::resource::texture_memory(crate::resource::test_texture(4, 4, 28, 0)).expect("desc");
+        const FRAME: u64 = 1000;
+        let limits = super::super::evict_limits::Limits { unused_high: 0, unused_low: 2, total_high: 100, min_age: 30 };
+        // Six textures of a byte in six maps, the first unused the longest (nothing reads their memory).
+        let six = |base: usize| -> Vec<Cold> {
+            (0..6)
+                .map(|i| {
+                    let memory = base + (i << 16);
+                    let key = (crate::resource::memory_key(memory as u64, &desc).expect("a key"), 0);
+                    let t = bare_texture();
+                    t.last_used.store(i as u64 + 1, Ordering::Relaxed);
+                    texture_shard(memory).write().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(key, t);
+                    BY_MEMORY.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).entry(memory).or_default().push(key);
+                    (i as u64 + 1, key, memory, 1)
+                })
+                .collect()
+        };
+        let find = |c: &Cold| texture_shard(c.2).read().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&c.1).cloned());
+        let left = |cold: &[Cold]| -> Vec<usize> {
+            let by = BY_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+            let known = |c: &Cold| by.as_ref().is_some_and(|b| b.contains_key(&c.2));
+            assert!(cold.iter().all(|c| known(c) == find(c).is_some()), "the index and the maps differ");
+            (0..cold.len()).filter(|&i| find(&cold[i]).is_some()).collect()
+        };
+        let used = |c: &Cold| find(c).expect("there").live_slots.store(1, Ordering::Release);
+
+        let cold = six(0x7e_0000_0000);
+        used(&cold[1]);
+        let mut at_once = LettingGo::new(cold.clone(), 6, 0, false);
+        assert!(at_once.portion(FRAME, usize::MAX, limits));
+        assert_eq!((left(&cold), at_once.gone, at_once.frames), (vec![1, 5], (4, 4), 1));
+        cold.iter().for_each(|c| forget_at(c.2 as u64));
+
+        // mac (`VICTORY_METAL_GOVERNOR=1`): under the marks what is asked for goes and no more; over them the greater of the two.
+        let cold = six(0x7e_2000_0000);
+        let mut asked = LettingGo::new(cold.clone(), 6, 0, false).and_for_target(false, 2);
+        assert!(asked.portion(FRAME, usize::MAX, limits));
+        assert_eq!((left(&cold), asked.gone), (vec![2, 3, 4, 5], (2, 2)));
+        let mut marks = LettingGo::new(cold[2..].to_vec(), 4, 0, false).and_for_target(true, 1);
+        assert!(marks.portion(FRAME, usize::MAX, limits));
+        assert_eq!((left(&cold), marks.gone), (vec![4, 5], (2, 2)));
+        let mut all = LettingGo::new(cold[4..].to_vec(), 2, 0, false).and_for_target(true, 100);
+        assert!(all.portion(FRAME, usize::MAX, limits));
+        assert_eq!((left(&cold), all.gone), (vec![], (2, 2)));
+
+        let cold = six(0x7e_1000_0000);
+        let mut going = LettingGo::new(cold.clone(), 6, 0, true);
+        used(&cold[1]);
+        assert!(!going.portion(FRAME, 2, limits));
+        assert_eq!(left(&cold), [1, 2, 3, 4, 5]);
+        forget_at(cold[2].2 as u64);
+        assert!(!going.portion(FRAME + 1, 2, limits));
+        assert_eq!(left(&cold), [1, 4, 5]);
+        // (Down to the mark in the middle of a portion.)
+        assert!(going.portion(FRAME + 2, 2, limits));
+        assert_eq!((left(&cold), going.gone, going.frames), (vec![1, 5], (3, 3), 3));
+        // One used less than `min_age` frames ago stays; the end of the list is an end too.
+        let mut young = LettingGo::new(vec![cold[5]], 6, 0, true);
+        assert!(young.portion(6 + 29, 2, limits));
+        assert_eq!((left(&cold), young.gone), (vec![1, 5], (0, 0)));
+        cold.iter().for_each(|c| forget_at(c.2 as u64));
+    }
+
     /// mac (from macbox-gdk 68188b2): a texture is in the map of its memory's
     /// 64 KiB page and no other, is found there again, and is forgotten there
     /// with the textures of other memory left.
@@ -4568,7 +5349,12 @@ mod tests {
         assert!(!Arc::ptr_eq(&again, &ta), "the forgotten texture was found");
         assert_eq!(held(&again), [index(a)]);
         // The look for cold textures goes through every map (nothing is cold or over the marks here).
-        evict_unused(crate::frame::current());
+        evict_unused(crate::frame::current(), None);
+        assert_eq!((held(&again), held(&tb)), (vec![index(a)], vec![index(b)]));
+        // Nor does it let them go by parts.
+        for part in 0..SWEEP {
+            evict_unused(crate::frame::current(), Some(part));
+        }
         assert_eq!((held(&again), held(&tb)), (vec![index(a)], vec![index(b)]));
         forget_at(a as u64);
         forget_at(b as u64);
@@ -4817,6 +5603,65 @@ mod tests {
         m.release(w.handle);
     }
 
+    /// mac (`VICTORY_METAL_RT_LAZY_UNORDERED`): a target whose resource has unordered access is made without shader
+    /// write, stays so for each look-up by that resource and each view in its own format, and is promoted, its texels
+    /// kept, by an unordered use; the next of its shape is made as without the switch.
+    #[test]
+    fn a_target_with_unordered_access_is_promoted_by_a_write_and_not_by_a_look_up() {
+        let name = "a_target_with_unordered_access_is_promoted_by_a_write_and_not_by_a_look_up";
+        let Some(m) = super::super::metal() else {
+            println!("SKIPPED {name}: no Metal bridge");
+            return;
+        };
+        let alloc = || {
+            // SAFETY: a fresh allocation of ours (left to the process: the textures keep its address).
+            let at = unsafe { VirtualAlloc(std::ptr::null(), 1 << 17, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+            assert!(!at.is_null());
+            at as usize
+        };
+        // R8G8B8A8_UNORM, 72x64 (a shape of this test's own), a render target with unordered access.
+        let (_, mut desc) = crate::resource::texture_memory(crate::resource::test_texture(72, 64, 28, 0)).expect("desc");
+        desc.flags = RENDER_TARGET | UNORDERED;
+        let format = pixel(&desc);
+        let usual = texture_of(alloc(), &desc).expect("target");
+        assert!(usual.lazy.is_none() && usual.usage & 2 != 0, "without the switch it has shader write");
+        super::super::rt_unordered::ASKED.with(|a| a.set(Some((72, 64, format))));
+        let mem = alloc();
+        let t = texture_of(mem, &desc).expect("target");
+        assert_eq!(t.usage & (2 | 0x10), 0, "made with shader write or pixel format views");
+        assert!(t.compressed_unordered() && would_promote(&t));
+        for _ in 0..2 {
+            assert!(Arc::ptr_eq(&texture_of(mem, &desc).expect("target"), &t), "a look-up made another");
+        }
+        assert!(t.view((t.format, kind::TWO, 0, 1, 0, 1, 0)).is_some() && t.promoted().is_none(), "promoted by a view in its own format");
+        let mut s = Stream::default();
+        let clear = super::super::stream::Attachment { texture: t.handle, load: 1, ..Default::default() };
+        s.pass(&[(clear, [0.25, 0.5, 0.75, 1.0])], None, None, (72, 64), 1, 1);
+        s.end_pass();
+        m.submit(&mut s).expect("submit");
+        note_unordered(&t);
+        let n = t.promoted().expect("an unordered use did not promote it");
+        assert_eq!(n.usage & (2 | 0x10), 2 | 0x10, "promoted without both flags");
+        assert!(!t.compressed_unordered() && !n.compressed_unordered());
+        assert!(Arc::ptr_eq(&texture_of(mem, &desc).expect("target"), &n), "TEXTURES still has the old texture");
+        let out = alloc();
+        let w = m.wrap(out as *const u8, 1 << 16).expect("wrap");
+        let mut s = Stream::default();
+        s.download(n.handle, 0, 0, [0; 3], [72, 64, 1], w.handle, 0, 512, 512 * 64);
+        let serial = m.submit(&mut s).expect("submit");
+        assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "the download timed out");
+        // SAFETY: the GPU is done with it.
+        let texels = unsafe { std::slice::from_raw_parts(out as *const u8, 512 * 64) };
+        for px in texels.chunks(512).flat_map(|row| row[..72 * 4].chunks(4)) {
+            assert!(px[0].abs_diff(64) <= 1 && px[1].abs_diff(128) <= 1 && px[2].abs_diff(191) <= 1 && px[3] == 255, "texels lost: {px:?}");
+        }
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        let next = texture_of(alloc(), &desc).expect("target");
+        super::super::rt_unordered::ASKED.with(|a| a.set(None));
+        assert!(next.lazy.is_none() && next.usage & 2 != 0, "one of a shape that was written is made without shader write again");
+        m.release(w.handle);
+    }
+
     /// mac (`VICTORY_METAL_ALIAS_SHARE=1` in the shell's environment: the
     /// switch is read once; skipped without it; the review of c83590db,
     /// Z1, Z2 and Z6). The title gives its pool of render targets back and
@@ -4837,6 +5682,7 @@ mod tests {
             println!("SKIPPED {name}: VICTORY_METAL_ALIAS_SHARE=1 is not set");
             return;
         }
+        let _turn = poolheap::test_turn();
         const PAGE: usize = 1 << 16;
         const LEN: usize = 64 * PAGE;
         // SAFETY: a fresh allocation of ours (left to the process: the textures keep its address).
@@ -4895,6 +5741,168 @@ mod tests {
         assert_eq!(heaps, heaps_before + 1, "the heap of the placement before went with its last texture");
         assert_eq!(now_bytes, bytes - old_bytes);
         assert_eq!(super::super::metal().expect("the bridge").errors(), 0);
+    }
+
+    /// mac (`VICTORY_METAL_ATOMIC_ROOM=1`; `VICTORY_METAL_ALIAS_SHARE=1` in the
+    /// shell's environment, skipped without it): in the title's pool nothing
+    /// that shares no memory with an 8-bit target programs write lies in the
+    /// three times its size behind it, where the next one does without the
+    /// switch; the next pool's layout is as before again.
+    #[test]
+    fn a_small_target_programs_write_has_room_behind_it_in_the_pool() {
+        use super::super::{atomic_room, poolheap};
+        let name = "a_small_target_programs_write_has_room_behind_it_in_the_pool";
+        if super::super::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        }
+        if !poolheap::share() {
+            println!("SKIPPED {name}: VICTORY_METAL_ALIAS_SHARE=1 is not set");
+            return;
+        }
+        let _turn = poolheap::test_turn();
+        const PAGE: usize = 1 << 16;
+        const LEN: usize = 64 * PAGE;
+        // SAFETY: a fresh allocation of ours (left to the process: the textures keep its address).
+        let base = unsafe { VirtualAlloc(std::ptr::null(), LEN, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert_ne!(base, 0);
+        let target = |w: u64, h: u32, format: u32, flags: u32| {
+            let (_, mut desc) = crate::resource::texture_memory(crate::resource::test_texture(w, h, format, 0)).expect("desc");
+            desc.flags = flags;
+            desc
+        };
+        // R8_UINT, written by programs, and RGBA8_UNORM: a page each, none in common.
+        let (small, other) = (target(320, 180, 62, RENDER_TARGET | UNORDERED), target(64, 64, 28, RENDER_TARGET));
+        let (first, second) = (base, base + PAGE);
+        for (round, room) in [0, 1, 0].into_iter().enumerate() {
+            atomic_room::FORCED.set(Some(room));
+            poolheap::test_pages(vec![(first, [2 * round + 1, 0]), (second, [2 * round + 2, 0])]);
+            poolheap::test_reservation(base, LEN);
+            poolheap::member(2 * round + 1, first, first + PAGE, small);
+            poolheap::member(2 * round + 2, second, second + PAGE, other);
+            let [a, b] = [(first, &small), (second, &other)].map(|(at, desc)| texture_of(at, desc).expect("a target"));
+            assert!(a.in_pool() && b.in_pool() && a.room_apart().is_none(), "{name}: round {round}");
+            let behind = poolheap::behind(first).expect("laid out");
+            assert_eq!(behind.is_empty(), room == 1, "{name}: round {round}: {behind:?}");
+            drop((a, b));
+        }
+        atomic_room::FORCED.set(None);
+        assert_eq!(super::super::metal().expect("the bridge").errors(), 0);
+    }
+
+    /// mac (`VICTORY_METAL_SMALL_PASSES=1` with `VICTORY_METAL_ALIAS_SHARE=1`
+    /// and `VICTORY_METAL_RT_LAZY_USAGE=1`, by which the pool is laid out, in the
+    /// shell's environment; skipped without the last two): a target
+    /// that shares memory with another in the title's pool gets shader write in
+    /// memory of its own, with its texels, and keeps them when the other is
+    /// written. Without the first the bridge refuses it and it stays as it is.
+    /// Both without room behind a small texture that shaders write and with it
+    /// (`super::atomic_room`): then the new one lies in a heap of its own.
+    #[test]
+    fn a_target_that_shares_memory_gets_shader_write_in_memory_of_its_own() {
+        use super::super::poolheap;
+        let name = "a_target_that_shares_memory_gets_shader_write_in_memory_of_its_own";
+        if super::super::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        }
+        if !poolheap::share() || !super::super::rt_usage::lazy() {
+            println!("SKIPPED {name}: VICTORY_METAL_ALIAS_SHARE=1 and VICTORY_METAL_RT_LAZY_USAGE=1 are not set");
+            return;
+        }
+        for (round, room) in [0, 1].into_iter().enumerate() {
+            small_target_gets_shader_write(name, room, Some(round));
+        }
+    }
+
+    /// mac (`VICTORY_METAL_ATOMIC_ROOM=1`): a small target outside the title's
+    /// pool, made without shader write, gets it with its texels, and room
+    /// behind it, in a heap of its own.
+    #[test]
+    fn a_small_target_gets_shader_write_with_its_texels_and_room_behind_it() {
+        let name = "a_small_target_gets_shader_write_with_its_texels_and_room_behind_it";
+        if super::super::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        }
+        small_target_gets_shader_write(name, 1, None);
+    }
+
+    /// An R16_FLOAT target made without shader write and cleared to a half is
+    /// made one with it, `VICTORY_METAL_ATOMIC_ROOM` being `room`: in the
+    /// title's pool over another one (`shared`: which such call this is), or
+    /// outside it.
+    fn small_target_gets_shader_write(name: &str, room: u8, shared: Option<usize>) {
+        use super::super::{atomic_room, poolheap};
+        let m = super::super::metal().expect("the bridge");
+        let _turn = poolheap::test_turn();
+        const PAGE: usize = 1 << 16;
+        // SAFETY: a fresh allocation of ours (left to the process: the textures keep its address).
+        let base = unsafe { VirtualAlloc(std::ptr::null(), 4 * PAGE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as usize;
+        assert_ne!(base, 0);
+        atomic_room::FORCED.set(Some(room));
+        // R16_FLOAT, 240x135; in the pool two of them on one physical page.
+        let (_, mut desc) = crate::resource::texture_memory(crate::resource::test_texture(240, 135, 54, 0)).expect("desc");
+        desc.flags = RENDER_TARGET;
+        let (first, second) = (base, base + PAGE);
+        if let Some(round) = shared {
+            poolheap::test_pages(vec![(first, [round + 1, 0]), (second, [round + 1, 0])]);
+            poolheap::test_reservation(base, 4 * PAGE);
+            poolheap::member(2 * round + 1, first, first + PAGE, desc);
+            poolheap::member(2 * round + 2, second, second + PAGE, desc);
+        }
+        let target = |at: usize| lazily(|| texture_of(at, &desc)).expect("a target");
+        let (t, other) = (target(first), shared.map(|_| target(second)));
+        assert!(t.lazy.is_some() && t.shader_write_possible() && t.usage & 2 == 0 && t.room_apart().is_none());
+        assert_eq!((t.in_pool(), other.as_ref().is_some_and(|o| o.in_pool())), (shared.is_some(), shared.is_some()));
+        let out = m.new_buffer(1 << 17).expect("readback");
+        let run = |s: &mut Stream| {
+            let serial = m.submit(s).expect("submit");
+            assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        };
+        let clear = |t: &MetalTexture, red: f32| {
+            let mut s = Stream::default();
+            let a = super::super::stream::Attachment { texture: t.handle, load: 1, ..Default::default() };
+            s.pass(&[(a, [red, 0.0, 0.0, 1.0])], None, None, (240, 135), 1, 1);
+            s.end_pass();
+            run(&mut s);
+        };
+        let reads = |t: &MetalTexture, half: u16| {
+            let mut s = Stream::default();
+            s.download(t.handle, 0, 0, [0; 3], [240, 135, 1], out.handle, 0, 512, 512 * 135);
+            run(&mut s);
+            // SAFETY: the GPU is done with it; 135 rows of 512 bytes.
+            let rows = unsafe { std::slice::from_raw_parts(out.cpu as *const u16, 256 * 135) };
+            rows.chunks(256).all(|row| row[..240].iter().all(|&v| v == half))
+        };
+        const HALF: u16 = 0x3800;
+        const ONE: u16 = 0x3c00;
+        clear(&t, 0.5);
+        assert!(reads(&t, HALF));
+        let own = with_shader_write(t.clone());
+        if shared.is_none() || std::env::var("VICTORY_METAL_SMALL_PASSES").is_ok_and(|v| v == "1") {
+            assert!(own.usage & 2 != 0 && !own.in_pool(), "{name}: room {room}: not made again with shader write");
+            assert!(Arc::ptr_eq(&texture_of(first, &desc).expect("target"), &own), "the table still has the old one");
+            assert_eq!(own.room_apart().is_some_and(|bytes| bytes > 0), room != 0, "{name}: room {room}: {:?} behind it", own.room_apart());
+            if let Some(other) = &other {
+                clear(other, 1.0);
+                assert!(reads(other, ONE), "{name}: room {room}: the other one is not written");
+            }
+            assert!(reads(&own, HALF), "{name}: room {room}: its texels are not its own");
+        } else {
+            assert!(Arc::ptr_eq(&own, &t) && t.usage & 2 == 0, "without the switch it stays as it is");
+            clear(other.as_ref().expect("in the pool"), 1.0);
+            assert!(reads(&t, ONE), "{name}: the two do not share memory");
+        }
+        assert_eq!(m.errors(), 0);
+        m.release(out.handle);
+        atomic_room::FORCED.set(None);
+        // The pool given back: nothing of this one is left for the next test's count of heaps.
+        drop((t, other, own));
+        if shared.is_some() {
+            poolheap::test_reservation(base, 4 * PAGE);
+            evict_stale_pool(crate::frame::current(), 0);
+        }
     }
 
     /// mac (`VICTORY_METAL_DIRECT_READ=1`, from macbox-gdk 60c3ac4): title
@@ -5311,5 +6319,261 @@ mod tests {
         drop((first, second, third));
         drop(t);
         crate::watch::tests::free(pool);
+    }
+
+    /// The tests of levels left out: a texture of three levels in a pool of
+    /// its own, whose first two share no page.
+    struct Leveled {
+        t: Arc<MetalTexture>,
+        pool: usize,
+        fine: (usize, usize),
+        coarse: (usize, usize),
+    }
+
+    impl Leveled {
+        /// None, said, with no Metal bridge.
+        fn new(name: &str, follows: bool) -> Option<Self> {
+            if super::super::metal().is_none() {
+                println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+                return None;
+            }
+            let (_, mut desc) = crate::resource::texture_memory(crate::resource::test_texture(512, 512, 28, 1)).expect("desc");
+            desc.mip_levels = 3;
+            let size = crate::resource::texture_layout(&desc).expect("layout").planes[0].layout.size as usize;
+            let page = crate::watch::PAGE;
+            let pool = crate::watch::tests::pool(size.div_ceil(page));
+            // SAFETY: the pool, which nothing guards yet.
+            let bytes = unsafe { std::slice::from_raw_parts_mut(pool as *mut u8, size) };
+            for (i, b) in bytes.iter_mut().enumerate() {
+                *b = ((i.wrapping_mul(37) ^ (i >> 5)) | 1) as u8;
+            }
+            let make = || Arc::new(make(pool, &desc, 0, None).expect("a texture in the pool"));
+            let t = if follows { crate::metal::follow_mips::following(make) } else { make() };
+            assert_eq!(t.follow.is_some(), follows || crate::metal::follow_mips::on(), "which textures follow their slots");
+            let (fine, coarse) = (t.spans[0], t.spans[1]);
+            assert!(fine.1 / page <= coarse.0 / page || coarse.1 / page <= fine.0 / page, "levels 0 and 1 share a page: {fine:?}, {coarse:?}");
+            Some(Self { t, pool, fine, coarse })
+        }
+
+        fn hash_of(&self, sub: usize) -> u64 {
+            self.t.state.lock().unwrap_or_else(|e| e.into_inner()).hashes[sub]
+        }
+
+        fn write(&self, at: usize, v: u8) {
+            // SAFETY: inside the pool; a guarded page faults, and the handler opens it.
+            unsafe { ((self.pool + at) as *mut u8).write_volatile(v) }
+        }
+
+        /// What a level's hash is once it is uploaded whole.
+        fn now(&self, (a, b): (usize, usize)) -> u64 {
+            // SAFETY: inside the pool.
+            hash_bytes(unsafe { std::slice::from_raw_parts((self.pool + a) as *const u8, b - a) })
+        }
+
+        /// A slot of the test's own shows `level`: the texture is in no list
+        /// that another test's look goes through.
+        fn show(&self, level: u8) {
+            if self.t.follow.as_ref().expect("follows its slots").enter(level) {
+                self.t.needs_mip_upload.store(true, Ordering::Release);
+            }
+        }
+
+        /// A first look that finds nothing mapped, as before the title
+        /// commits the memory. What the pool holds is new to the next look.
+        fn empty_first_look(&self) {
+            assert!(!self.t.tried.load(Ordering::Relaxed) && !self.t.uploading.swap(true, Ordering::Acquire));
+            let (mut cmds, mut batch) = (Vec::new(), StagingBatch::default());
+            let all = [(self.pool, self.pool + self.t.watched.1)];
+            self.t.detile_dirty_inner(true, false, &[], &all, 0, &mut cmds, &mut batch, None);
+            assert!(cmds.is_empty() && self.t.tried.load(Ordering::Relaxed));
+            assert_eq!([self.hash_of(0), self.hash_of(1), self.hash_of(2)], [1; 3]);
+        }
+
+        fn done(self, kept: Vec<Staging>) {
+            drop(kept);
+            drop(self.t);
+            crate::watch::tests::free(self.pool);
+        }
+    }
+
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): a level finer than any view of
+    /// the texture is uploaded for a copy all the same; what is written to it
+    /// later is uploaded for the next copy (it stayed as the first copy read
+    /// it: the look between them took the change and left no mark).
+    #[test]
+    fn a_level_only_copies_read_is_brought_up_to_date_for_each() {
+        let Some(l) = Leveled::new("a_level_only_copies_read_is_brought_up_to_date_for_each", true) else { return };
+        let mut stream = Stream::default();
+        let mut kept = Vec::new();
+        note_viewed_mip(&l.t, 1);
+        l.show(1);
+        kept.push(l.t.refresh(1, &mut stream).expect("a first upload"));
+        assert_eq!(l.hash_of(0), 0, "level 0 was never viewed");
+        kept.push(l.t.refresh_now(1, &mut stream).expect("a copy reads every level"));
+        assert_eq!(l.hash_of(0), l.now(l.fine));
+        l.write(l.fine.0 + 100, 0xa4);
+        assert!(l.t.refresh(2, &mut stream).is_none(), "uploaded a level no slot shows");
+        assert_eq!(l.hash_of(0), BEHIND);
+        kept.push(l.t.refresh_now(2, &mut stream).expect("the second copy reads what was written"));
+        assert_eq!(l.hash_of(0), l.now(l.fine));
+        l.done(kept);
+    }
+
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): the first look found the memory
+    /// empty; level 0, written while only level 1 was shown, is uploaded when
+    /// a slot shows it.
+    #[test]
+    fn a_level_filled_after_an_empty_first_look_is_uploaded_when_shown() {
+        let Some(l) = Leveled::new("a_level_filled_after_an_empty_first_look_is_uploaded_when_shown", true) else { return };
+        let mut stream = Stream::default();
+        let mut kept = Vec::new();
+        note_viewed_mip(&l.t, 1);
+        l.show(1);
+        l.empty_first_look();
+        kept.push(l.t.refresh(2, &mut stream).expect("level 1 is shown and was written"));
+        assert_eq!(l.hash_of(0), BEHIND);
+        l.show(0);
+        l.t.min_viewed_mip.store(0, Ordering::Release);
+        l.t.needs_mip_upload.store(true, Ordering::Release);
+        kept.push(l.t.refresh(3, &mut stream).expect("level 0 is shown"));
+        assert_eq!(l.hash_of(0), l.now(l.fine));
+        l.done(kept);
+    }
+
+    /// mac (`VICTORY_METAL_EMPTY_LEVELS=1|count`): the same order without
+    /// `VICTORY_METAL_FOLLOW_MIPS`: level 0 is uploaded when it is viewed
+    /// with `1`, and noted alone with `count`, which leaves it as it was.
+    #[test]
+    fn a_level_filled_after_an_empty_first_look_is_counted_or_uploaded() {
+        use crate::metal::empty_levels::{FORCED, Mode};
+        let name = "a_level_filled_after_an_empty_first_look_is_counted_or_uploaded";
+        if crate::metal::follow_mips::on() {
+            println!("SKIPPED {name}: VICTORY_METAL_FOLLOW_MIPS=1 marks such levels itself");
+            return;
+        }
+        for mode in [Mode::Off, Mode::Count, Mode::On] {
+            let Some(l) = Leveled::new(name, false) else { return };
+            FORCED.set(Some(mode));
+            let noted = || l.t.state.lock().unwrap_or_else(|e| e.into_inner()).emptied.clone();
+            let mut stream = Stream::default();
+            let mut kept = Vec::new();
+            l.t.min_viewed_mip.store(1, Ordering::Release);
+            l.empty_first_look();
+            kept.push(l.t.refresh(2, &mut stream).expect("level 1 is viewed and was written"));
+            assert_eq!(noted(), if mode == Mode::Off { vec![] } else { vec![0] }, "{mode:?}");
+            assert_eq!(l.hash_of(0), u64::from(mode != Mode::On), "{mode:?}");
+            // A view of level 0, as `note_viewed_mip` says it, but in no queue of the process's.
+            l.t.min_viewed_mip.store(0, Ordering::Release);
+            l.t.needs_mip_upload.store(true, Ordering::Release);
+            let staging = l.t.refresh(3, &mut stream);
+            assert_eq!(staging.is_some(), mode == Mode::On, "{mode:?}");
+            kept.extend(staging);
+            assert_eq!(l.hash_of(0), if mode == Mode::On { l.now(l.fine) } else { 1 }, "{mode:?}");
+            assert!(noted().is_empty(), "{mode:?}");
+            FORCED.set(None);
+            l.done(kept);
+        }
+    }
+
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): a copy into the texture, after
+    /// which nothing is uploaded, has the levels left out uploaded first:
+    /// those whose memory changed and those never uploaded.
+    #[test]
+    fn levels_left_out_are_uploaded_before_a_copy_into_the_texture() {
+        let name = "levels_left_out_are_uploaded_before_a_copy_into_the_texture";
+        for changed in [false, true] {
+            let Some(l) = Leveled::new(name, true) else { return };
+            let mut stream = Stream::default();
+            let mut kept = Vec::new();
+            note_viewed_mip(&l.t, 0);
+            l.show(if changed { 0 } else { 1 });
+            kept.push(l.t.refresh(1, &mut stream).expect("a first upload"));
+            if changed {
+                assert!(!l.t.levels_behind() && l.t.catch_up(1, &mut stream).is_none(), "nothing was left out");
+                l.show(1);
+                l.t.follow.as_ref().expect("follows").leave(0);
+                l.write(l.fine.0 + 100, 0xa4);
+                assert!(l.t.refresh(2, &mut stream).is_none());
+            }
+            assert_eq!(l.hash_of(0), if changed { BEHIND } else { 0 });
+            assert!(l.t.levels_behind());
+            kept.push(l.t.catch_up(2, &mut stream).expect("level 0 was left out"));
+            assert_eq!(l.hash_of(0), l.now(l.fine));
+            assert!(!l.t.levels_behind());
+            l.t.gpu_wrote();
+            assert!(l.t.catch_up(3, &mut stream).is_none(), "the texture is the GPU's");
+            l.done(kept);
+        }
+    }
+
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): what is written to a level no slot
+    /// shows any more is not uploaded, and is once a slot shows it again or a
+    /// copy reads it, though nothing was written meanwhile.
+    #[test]
+    fn a_level_no_slot_shows_is_left_behind_until_one_does() {
+        // (`enter_level` puts the texture in the queue the other test's look takes from.)
+        let _alone = PENDING_DETACH_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(l) = Leveled::new("a_level_no_slot_shows_is_left_behind_until_one_does", true) else { return };
+        let (t, fine, coarse) = (l.t.clone(), l.fine, l.coarse);
+        let follow = t.follow.as_ref().expect("a texture of three levels follows its slots");
+        let hash_of = |sub: usize| l.hash_of(sub);
+        let write = |at: usize, v: u8| l.write(at, v);
+        let now = |span: (usize, usize)| l.now(span);
+        let show = |level: u8| l.show(level);
+        let mut stream = Stream::default();
+        let mut kept = Vec::new();
+
+        // Level 0 is shown: all three uploaded.
+        note_viewed_mip(&t, 0);
+        show(0);
+        kept.push(t.refresh(1, &mut stream).expect("a first upload"));
+        assert_eq!(hash_of(0), now(fine));
+
+        // Its slot shows level 1 now. A write to level 0 is seen and left; one to level 1 is uploaded.
+        show(1);
+        follow.leave(0);
+        write(fine.0 + 100, 0xa4);
+        assert!(t.refresh(2, &mut stream).is_none(), "uploaded a level no slot shows");
+        assert_eq!(hash_of(0), BEHIND);
+        write(coarse.0 + 100, 0xa4);
+        kept.push(t.refresh(3, &mut stream).expect("level 1 is shown"));
+        assert_eq!(hash_of(0), BEHIND);
+        assert!(t.refresh(4, &mut stream).is_none(), "nothing was written");
+
+        // Level 0 is shown again: uploaded, though nothing was written since the last look.
+        show(0);
+        assert!(t.needs_mip_upload.load(Ordering::Acquire), "level 0 shown while behind asks for a look");
+        kept.push(t.refresh(5, &mut stream).expect("level 0 was behind"));
+        assert_eq!(hash_of(0), now(fine));
+        // Shown no more and not written: nothing to bring when it is shown the next time.
+        follow.leave(0);
+        write(coarse.0 + 100, 0xa6);
+        kept.push(t.refresh(6, &mut stream).expect("level 1 is shown"));
+        assert_eq!(hash_of(0), now(fine));
+        show(0);
+        assert!(t.refresh(7, &mut stream).is_none(), "level 0 is as its memory");
+
+        // Behind once more, all zeros this time, and a copy reads it.
+        follow.leave(0);
+        write(coarse.0 + 100, 0xa8);
+        kept.push(t.refresh(8, &mut stream).expect("level 1 is shown"));
+        for at in fine.0..fine.1 {
+            write(at, 0);
+        }
+        assert!(t.refresh(9, &mut stream).is_none());
+        assert_eq!(hash_of(0), BEHIND);
+        kept.push(t.refresh_now(9, &mut stream).expect("a copy reads every level"));
+        assert_eq!(hash_of(0), 1, "zeros are uploaded over what the texture held");
+        // And after the copy the slots' levels count again.
+        write(fine.0 + 100, 0xa4);
+        assert!(t.refresh(10, &mut stream).is_none());
+        assert_eq!(hash_of(0), BEHIND);
+
+        // The way the heaps take: a slot that shows it asks for the look itself.
+        enter_level(&t, 0);
+        assert!(t.needs_mip_upload.load(Ordering::Acquire));
+        UNTRIED.lock().unwrap_or_else(|e| e.into_inner()).retain(|x| !Arc::ptr_eq(x, &t));
+        drop(t);
+        l.done(kept);
     }
 }

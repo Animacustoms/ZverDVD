@@ -51,7 +51,7 @@ About **334,000 lines of Rust** in 422 files, plus Objective-C test probes, shel
 | Tool | Version / notes |
 |---|---|
 | Rust | 1.98.1, pinned in `rust-toolchain.toml` |
-| Build target | `x86_64-pc-windows-gnullvm`, linked with the llvm-mingw clang (`tools/macos/gnullvm-cc.sh`) |
+| Build target | For the Wine under Rosetta 2 `x86_64-pc-windows-gnullvm` (`tools/macos/gnullvm-cc.sh`); for the ARM64 Wine on macOS 27 and newer that one and `arm64ec-pc-windows-msvc`, with llvm-mingw (`tools/macos/get-llvm-mingw.sh`) |
 | Apple toolchain | Xcode Command Line Tools: `clang` for the Objective-C bridge |
 | Homebrew | MinGW-w64, SDL2 and the libraries Wine needs |
 | Apple Game Porting Toolkit | Source of the Metal Shader Converter and D3DMetal |

@@ -26,6 +26,9 @@ pub(super) mod effects;
 // `VICTORY_DS_HAPTICS=1`: the PS5 build's haptic sounds on the pad's actuators.
 #[path = "gameinput_ds_haptics.rs"]
 mod haptics;
+// `VICTORY_DS_RESEND=1`: a report that did not go out is sent again.
+#[path = "gameinput_ds_resend.rs"]
+mod resend;
 
 use super::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PADS, PadState, RIGHT, RIGHT_SHOULDER,
@@ -313,7 +316,7 @@ pub(super) use host::Hid;
 mod host {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{LazyLock, Mutex, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
         DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
@@ -340,6 +343,7 @@ mod host {
 
     use super::super::{KeyState, PADS, PadState, Source};
     use super::effects::{self, Triggers};
+    use super::resend::{self, Owed};
     use super::{Sony, dongle_empty, in_path, mac, parse, serial_mac, slots};
 
     /// The longest a reader waits for an output report to go out before it
@@ -451,6 +455,9 @@ mod host {
         fn mouse(&mut self) -> PadState {
             self.inner.mouse()
         }
+        fn direct(&mut self, pad: bool, keys: &[KeyState]) -> Option<super::super::pointer::Direct> {
+            self.inner.direct(pad, keys)
+        }
     }
 
     /// Report buffers sized for the device's top-level collection; an output
@@ -509,11 +516,11 @@ mod host {
         }
         // SAFETY: cancel the write and wait for it to end, so nothing reads
         // the report once we return.
+        // The cancel can lose to the write: that report went out.
         unsafe {
             CancelIoEx(handle, &overlapped);
-            GetOverlappedResult(handle, &overlapped, &mut put, 1);
+            GetOverlappedResult(handle, &overlapped, &mut put, 1) != 0
         }
-        false
     }
 
     /// What the reader sent its pad last.
@@ -522,6 +529,9 @@ mod host {
         triggers: Triggers,
         lightbar: Option<[u8; 3]>,
         failed: bool,
+        /// `VICTORY_DS_RESEND=1`: what the pad was sent and is still owed,
+        /// instead of the state above.
+        owed: Option<Owed>,
     }
 
     /// Sends the pad what the title wants now when it differs from what was
@@ -538,27 +548,39 @@ mod host {
         } else {
             (Triggers::default(), None)
         };
-        let new_lightbar = lightbar.is_some() && lightbar != sent.lightbar;
-        if motors == sent.motors && triggers == sent.triggers && !new_lightbar {
-            return;
-        }
-        let outgoing = effects::transition(sent.triggers, triggers);
-        let report = effects::output_report(kind, bluetooth, output, motors, outgoing, lightbar);
-        *sent = Sent { motors, triggers, lightbar, failed: sent.failed };
-        if !write(handle, event, &report) && !sent.failed {
+        let out = if let Some(owed) = &mut sent.owed {
+            let wanted = (motors, triggers, lightbar);
+            let late = owed.late;
+            let out = owed.sync(wanted, Instant::now, |report| write(handle, event, report));
+            // (Said at the 1st, 2nd, 4th, 8th...)
+            if owed.late != late && owed.late.is_power_of_two() {
+                tracing::info!(pad = kind.name(), sent_again = owed.late, lost = owed.lost, "a PlayStation pad output report went out at a later try (VICTORY_DS_RESEND=1)");
+            }
+            out
+        } else {
+            let new_lightbar = lightbar.is_some() && lightbar != sent.lightbar;
+            if motors == sent.motors && triggers == sent.triggers && !new_lightbar {
+                return;
+            }
+            let outgoing = effects::transition(sent.triggers, triggers);
+            let report = effects::output_report(kind, bluetooth, output, motors, outgoing, lightbar);
+            (sent.motors, sent.triggers, sent.lightbar) = (motors, triggers, lightbar);
+            Some(write(handle, event, &report))
+        };
+        if out == Some(false) && !sent.failed {
             sent.failed = true;
             tracing::info!(pad = kind.name(), bluetooth, "a PlayStation pad output report did not go out");
         }
     }
 
     /// Releases both triggers (the pad keeps the last effect it was sent,
-    /// even from an earlier run) and stops the motors.
-    fn release(handle: HANDLE, event: HANDLE, kind: Sony, bluetooth: bool, output: usize) {
+    /// even from an earlier run) and stops the motors. Whether that went out.
+    fn release(handle: HANDLE, event: HANDLE, kind: Sony, bluetooth: bool, output: usize) -> bool {
         if output == 0 || event.is_null() || !(effects::wanted() || super::rumble_wanted()) {
-            return;
+            return false;
         }
         let off = Triggers { left: effects::effect_off(), right: effects::effect_off() };
-        let _ = write(handle, event, &effects::output_report(kind, bluetooth, output, (0, 0), off, None));
+        write(handle, event, &effects::output_report(kind, bluetooth, output, (0, 0), off, None))
     }
 
     /// Feature report `id` into `buffer`, `false` when the pad did not
@@ -691,8 +713,9 @@ mod host {
         let output = reports.output;
         // A pad keeps the last trigger effect it was sent, even from a run
         // that ended with one set: release both first.
-        release(handle, wrote, kind, bluetooth, output);
-        let mut sent = Sent { motors: (0, 0), triggers: Triggers::default(), lightbar: None, failed: false };
+        let released = release(handle, wrote, kind, bluetooth, output);
+        let owed = resend::wanted().then(|| Owed::new(kind, bluetooth, output, released));
+        let mut sent = Sent { motors: (0, 0), triggers: Triggers::default(), lightbar: None, failed: false, owed };
         let why = 'pad: loop {
             if event.is_null() {
                 break 'pad "no event";

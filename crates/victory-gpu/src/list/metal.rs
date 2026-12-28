@@ -39,7 +39,18 @@ use crate::queue::Written;
 use victory_shader::emit::root::{ParamKind, Visibility};
 use victory_shader::native::RootType;
 
+pub(crate) mod draw_lean;
+/// mac (`VICTORY_METAL_INT_CLEARS`): integer targets cleared with integers.
+mod int_clears;
 pub(crate) mod plan;
+/// mac (`VICTORY_METAL_BARRIER_REACH`): what a dispatch reaches.
+mod reach;
+pub(crate) mod slot_run;
+pub(crate) mod small_passes;
+/// mac (`VICTORY_METAL_OCCLUSION_QUERIES`): the title's visibility queries.
+mod visibility;
+/// mac: `VICTORY_RECORD_PASS`.
+pub(crate) mod pass_record;
 
 /// Expanded vertex buffer for a rectangle-list draw with an input layout:
 /// filled at submission time via `crate::primitive::expand_rects` so updates
@@ -157,6 +168,8 @@ pub(crate) struct Segment {
     pub(crate) stream: Stream,
     /// The waits at its start.
     pub(crate) waits: Vec<ValueWait>,
+    /// mac (`VICTORY_METAL_CUT_BEFORE`): a command buffer begins with it.
+    pub(crate) cut: bool,
     /// Bottom-of-pipe writes and query values, stored once the GPU has run it.
     pub(crate) after: Vec<(u64, Written, usize)>,
     /// Depth/stencil textures used in this segment, synced at submission in order.
@@ -177,6 +190,13 @@ pub(crate) struct Segment {
     /// Title memory ranges written directly on the GPU (`copy_memory`, `t2b`),
     /// notified to `crate::watch` once the segment finishes.
     gpu_writes: Vec<(usize, usize)>,
+    /// mac (`VICTORY_METAL_OCCLUSION_QUERIES`; both empty without it): the
+    /// counts its passes make, and the query heaps' answers that the steps
+    /// in `after` name.
+    query_counts: Vec<visibility::Counts>,
+    /// Whether it was sent with them ([`Segment::counts_sent`]).
+    query_counts_sent: std::sync::atomic::AtomicBool,
+    query_answers: Vec<Arc<crate::occlusion::Answers>>,
     /// Temporary GPU buffers (e.g. uncompressed <-> BC texture copies).
     temp_buffers: Vec<TempBuffer>,
     /// List upload allocations (0x4a0) kept alive until this segment finishes on the GPU.
@@ -187,6 +207,8 @@ pub(crate) struct Segment {
     /// was recorded (0: no commands yet). When unchanged at submission and
     /// `!pins.had_miss`, no title address in `stream` could have moved.
     pub(crate) move_epoch: u64,
+    /// mac (`VICTORY_SLOT_LATE=close`): `memory::wrap_epoch()` then.
+    pub(crate) added_epoch: u64,
     /// mac (`VICTORY_WIRE_OVERLAY`, `crate::metal::wire_overlay`): the wire draws it recorded, drawn again
     /// after the next upscale in submission order (`metal::queue`).
     pub(crate) wire_captures: Vec<Arc<crate::metal::wire_overlay::Capture>>,
@@ -201,6 +223,9 @@ pub(crate) struct Segment {
     /// list was written (with the list's last segment), and the call that
     /// submitted it last.
     written: Option<crate::metal::hole_lists::Written>,
+    /// mac (`VICTORY_RECORD_PASS`; empty without it): the dispatches it
+    /// records whole, written to files once it has run.
+    pub(crate) records: Vec<Arc<pass_record::Record>>,
     sent_by: std::sync::Mutex<Option<Arc<crate::metal::hole_lists::Call>>>,
 }
 
@@ -405,6 +430,8 @@ pub(crate) struct Recording {
     stencil: u32,
     index: Option<(u64, u32, u32)>,
     pass: Option<PassKey>,
+    /// mac (`VICTORY_DRAW_LEAN`): whether it is known to be the targets'.
+    stands: draw_lean::Stands,
     /// Thread counts of the dispatch being bound (`DispatchX` counted in threads).
     thread_counts: [u32; 3],
     /// The title's vertex buffers by slot (pipelines with input layouts).
@@ -440,12 +467,18 @@ pub(crate) struct Recording {
     /// `VICTORY_METAL_WAVE_DRY_RUN=1` (log only): the compute waves a planner
     /// would form ([`Recording::wave_dry_dispatch`]).
     wave_dry: crate::metal::barrier_stats::DryRun,
+    /// `VICTORY_METAL_BARRIER_REACH`: the dispatches since the last point of
+    /// order, by what they reach.
+    reach: crate::barrier_reach::Reach,
     /// `VICTORY_METAL_FENCE_DEPS=check` (log only): the list's runs of
     /// compute dispatches between passes (`crate::metal::fence_deps`).
     fence_runs: crate::metal::fence_deps::Runs,
     /// `VICTORY_METAL_FENCE_DEPS=causes` (log only): what stands between the
     /// list's passes and its dispatches (`crate::metal::fence_causes`).
     fence_causes: crate::metal::fence_causes::Causes,
+    /// mac (`VICTORY_METAL_GEOMETRY_WAIT`): the title's barriers since the
+    /// last pass that geometry waits for, and the programs around them.
+    geometry: crate::metal::geometry_wait::Seen,
     /// mac (`VICTORY_LIGHT_SETS`, log only): the chain of the light's dispatches under way.
     light: super::light_sets::Chain,
     /// mac (`VICTORY_CHAIN_PLACES`, log only): the list's dispatches, place by place, in a frame that is read.
@@ -467,6 +500,9 @@ pub(crate) struct Recording {
     /// it; any other work emits them, then the barrier, as without the
     /// switch ([`Recording::settle_owed`]).
     clears_owed: bool,
+    /// mac (`VICTORY_METAL_BARRIER_FILTER=2`): the hints of the title's
+    /// barrier recorded next ([`Recording::barrier_recorded`]; 0: none).
+    barrier_hints: u64,
     /// mac (`VICTORY_METAL_CLEAR_PAST_PASS=1`): whether this list's clears
     /// wait past other passes, the same from its first command to its last
     /// ([`Recording::clears_past_passes`]).
@@ -489,9 +525,24 @@ pub(crate) struct Recording {
     /// mac (`VICTORY_HOLE_LISTS=1`): the list's Reset, by the clock and in
     /// its thread's processor time.
     began: Option<crate::metal::hole_lists::Began>,
+    /// mac (`VICTORY_ASKED_COUNT=1`, log only; `None` without it): the draws under a coarse shading rate
+    /// and in visibility queries.
+    asked: Option<Box<crate::asked::List>>,
+    /// mac (`VICTORY_METAL_OCCLUSION_QUERIES`; empty without it): the queries open now.
+    queries: visibility::Queries,
+    /// mac (`VICTORY_RECORD_COUNT=1`, log only; `None` without it): the title's calls of this list.
+    calls: Option<Box<crate::record_count::Calls>>,
+    /// mac (`VICTORY_SLOT_LATE`): the changed heap slots its draws met.
+    late: crate::descriptor::slot_late::Seen,
+    /// mac (`VICTORY_METAL_ROOM=1`): its streams begin with room ([`Recording::give_room`]), and for how many
+    /// words the current one did.
+    roomy: bool,
+    began_with: usize,
     /// Tests: the switch for this recording alone.
     #[cfg(test)]
     past_barrier_test: Option<bool>,
+    #[cfg(test)]
+    read_depth_test: Option<ReadDepth>,
 }
 
 /// mac: `VICTORY_METAL_CLEAR_PAST_BARRIER=1` (off by default; R2 of the
@@ -522,6 +573,53 @@ fn clear_past_barrier() -> bool {
             );
         }
         on
+    })
+}
+
+/// How `VICTORY_METAL_CLEAR_READ_DEPTH` is set ([`clear_read_depth`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadDepth {
+    Off,
+    On,
+    /// Counted alone, and taken by the pass as without the switch.
+    Count,
+}
+
+impl ReadDepth {
+    fn of(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("1") => Self::On,
+            Some("count") => Self::Count,
+            _ => Self::Off,
+        }
+    }
+}
+
+/// mac: `VICTORY_METAL_CLEAR_READ_DEPTH=1` (off by default; `count` only
+/// counts): a depth clear that waited past a barrier
+/// (`VICTORY_METAL_CLEAR_PAST_BARRIER`) is not taken as its load action by a
+/// pass whose depth view is read-only.
+///
+/// The title clears its depth, has a barrier, and draws with a read-only
+/// view so that the same pass may read the depth as a texture. Cleared at
+/// that pass's load, the texture has the depth of before until the pass
+/// ends, and that is what its shaders read. With the switch the clear goes
+/// into a pass of its own before the barrier, as it does without
+/// `CLEAR_PAST_BARRIER`. Whether the pass does read it is not known where the
+/// pass begins, so every such pass is taken for one that does: at worst a
+/// pass more. The stencil is looked at in the same way by its own flag.
+fn clear_read_depth() -> ReadDepth {
+    static HOW: std::sync::OnceLock<ReadDepth> = std::sync::OnceLock::new();
+    *HOW.get_or_init(|| {
+        let how = ReadDepth::of(std::env::var("VICTORY_METAL_CLEAR_READ_DEPTH").ok().as_deref());
+        match how {
+            ReadDepth::Off => {}
+            ReadDepth::On => tracing::info!(
+                "VICTORY_METAL_CLEAR_READ_DEPTH=1: a depth clear behind a barrier has a pass of its own where the next pass may read that depth"
+            ),
+            ReadDepth::Count => tracing::info!("VICTORY_METAL_CLEAR_READ_DEPTH=count: such clears are counted, nothing changes"),
+        }
+        how
     })
 }
 
@@ -635,7 +733,19 @@ impl Recording {
     /// A new or reset list's recording: `Default`, but for the blend factor
     /// with `VICTORY_METAL_BLEND_ONES=1`.
     fn new_list() -> Recording {
-        Recording { blend: first_blend(blend_ones()), plan_now: plan::now(), ..Recording::default() }
+        let mut new = Recording {
+            blend: first_blend(blend_ones()),
+            plan_now: plan::now(),
+            asked: crate::asked::new_list(),
+            calls: crate::record_count::new_list(),
+            roomy: crate::metal::room::on(),
+            late: crate::descriptor::slot_late::Seen::begin(),
+            ..Recording::default()
+        };
+        if new.roomy {
+            new.give_room();
+        }
+        new
     }
 }
 
@@ -659,6 +769,7 @@ fn with_state(this: This, f: impl FnOnce(&mut Recording)) {
     let list = unsafe { &*this.cast::<List>() };
     let mut r = list.metal.lock().unwrap_or_else(|e| e.into_inner());
     let r = r.get_or_insert_with(Recording::new_list);
+    r.count_call(false);
     r.mark_half();
     f(&mut *r);
 }
@@ -670,10 +781,12 @@ fn with(this: This, f: impl FnOnce(&mut Recording)) {
     let list = unsafe { &*this.cast::<List>() };
     let mut r = list.metal.lock().unwrap_or_else(|e| e.into_inner());
     let r = r.get_or_insert_with(Recording::new_list);
+    r.count_call(true);
     r.mark_half();
     let epoch = crate::metal::memory::move_epoch();
     if r.current.move_epoch == 0 {
         r.current.move_epoch = epoch;
+        r.current.added_epoch = crate::metal::memory::wrap_epoch();
         r.cache_epoch = epoch;
     } else if r.cache_epoch != epoch {
         r.wrap_cache = [None; 8];
@@ -786,7 +899,11 @@ impl Recording {
                 }
                 return Err(missing[i]);
             }
-            let t = texture(resource).ok_or(missing[i])?;
+            let mut t = texture(resource).ok_or(missing[i])?;
+            // mac (`VICTORY_METAL_RT_LAZY_UNORDERED`): the bridge writes the output from its programs.
+            if i == 4 && crate::metal::rt_unordered::on() {
+                t = crate::metal::texture::with_shader_write(t);
+            }
             if t.kind != kind::TWO && t.kind != kind::TWO_ARRAY {
                 return Err("one of its textures is not a 2D texture");
             }
@@ -934,6 +1051,7 @@ impl Recording {
     ) {
         // mac (`VICTORY_CHAIN_PLACES`, log only): whose the next barrier is.
         self.chain_places.title_barrier();
+        let hints = std::mem::take(&mut self.barrier_hints);
         for c in &mut self.pending_clears {
             c.barrier = true;
         }
@@ -985,7 +1103,7 @@ impl Recording {
             }
         }
         if need_barrier {
-            self.current.stream.barrier();
+            self.current.stream.barrier_scoped(hints);
         }
         for (t, to_depth) in syncs {
             let side = if to_depth { crate::metal::texture::DEPTH } else { crate::metal::texture::TWIN };
@@ -1009,14 +1127,22 @@ impl Recording {
                     && rects[0].right >= size.0 as i32
                     && rects[0].bottom >= size.1 as i32);
             let first = a.slice;
+            // mac (`VICTORY_METAL_INT_CLEARS=1`): integers for an integer target; a whole clear a pass'
+            // colour is not trusted with is written as a rectangle is. (Not a volume's slices from
+            // another than the first: the clear programs write a volume from its slice 0.)
+            let numbers = if int_clears::on() { int_clears::Numbers::of(view_format) } else { int_clears::Numbers::Float };
+            let from_its_start = first == 0 || t.kind != crate::metal::texture::kind::THREE;
+            let written = full_clear && from_its_start && numbers.past_a_pass(colour);
+            let whole = [super::Rect { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 }];
+            let rects = if written { &whole[..] } else { rects };
             // mac: a target made without shader write is promoted for it
             // (`VICTORY_METAL_RT_LAZY_USAGE`).
-            let t = if !full_clear && format::shader_writable(view_format) {
+            let t = if (!full_clear || written) && format::shader_writable(view_format) {
                 crate::metal::texture::with_shader_write(t)
             } else {
                 t
             };
-            if !full_clear && format::shader_writable(view_format) && t.usage & 2 != 0 {
+            if (!full_clear || written) && format::shader_writable(view_format) && t.usage & 2 != 0 {
                 self.flush_clears_for(record.resource, ClearWhy::PartialClear);
                 let kind = if slice_count > 1 && t.kind != crate::metal::texture::kind::THREE {
                     crate::metal::texture::kind::TWO_ARRAY
@@ -1032,7 +1158,14 @@ impl Recording {
                         crate::metal::texture::kind::THREE => 7,
                         _ => 1,
                     };
-                    let vals = colour.map(f32::to_bits);
+                    let vals = numbers.words(colour);
+                    if numbers != int_clears::Numbers::Float {
+                        int_clears::said(full_clear, view_format, size, colour, vals);
+                    }
+                    // (As a pass' own clear it stood after what drew there before and before what draws next.)
+                    if written {
+                        self.current.stream.barrier();
+                    }
                     for rc in rects {
                         let x0 = rc.left.max(0) as u32;
                         let y0 = rc.top.max(0) as u32;
@@ -1040,7 +1173,7 @@ impl Recording {
                         let y1 = (rc.bottom.max(0) as u32).min(size.1);
                         if x1 > x0 && y1 > y0 {
                             self.current.stream.clear_uav(
-                                base,
+                                base + numbers.program(),
                                 v.handle,
                                 u64::from(x0) | (u64::from(y0) << 32),
                                 u64::from(x1 - x0) | (u64::from(y1 - y0) << 32),
@@ -1048,6 +1181,11 @@ impl Recording {
                                 vals,
                             );
                         }
+                    }
+                    // (The title's own barrier behind a part says "from a pass": `VICTORY_METAL_BARRIER_FILTER=2` would
+                    // leave it out of the encoder this clear is in.)
+                    if written || crate::barrier_filter::after_a_part() {
+                        self.current.stream.barrier();
                     }
                     self.current.keep.push(t);
                     return;
@@ -1093,6 +1231,46 @@ impl Recording {
             return on;
         }
         clear_past_barrier()
+    }
+
+    /// `VICTORY_METAL_CLEAR_READ_DEPTH=1`: whether the pending clear `at`, of
+    /// the depth target now set, must be done before the pass to it begins
+    /// ([`clear_read_depth`]). Counts it with the switch, or with `count`.
+    fn cleared_for_reading(&self, at: usize) -> bool {
+        // (With no barrier owed the title may not read what it cleared.)
+        if !self.clears_owed {
+            return false;
+        }
+        #[cfg(test)]
+        let how = self.read_depth_test.unwrap_or_else(clear_read_depth);
+        #[cfg(not(test))]
+        let how = clear_read_depth();
+        if how == ReadDepth::Off {
+            return false;
+        }
+        // The view's D3D12_DSV_FLAG_READ_ONLY_DEPTH (1) and _STENCIL (2),
+        // the clear's D3D12_CLEAR_FLAG_DEPTH (1) and _STENCIL (2).
+        let read_only = self.depth.map_or(0, |r| {
+            let (_, words) = r.key();
+            if words[0] != 0 { words[3] & 3 } else { 0 }
+        });
+        if self.pending_clears[at].flags & read_only == 0 {
+            return false;
+        }
+        static MET: AtomicU64 = AtomicU64::new(0);
+        let met = MET.fetch_add(1, Ordering::Relaxed) + 1;
+        if met <= 4 || met.is_power_of_two() {
+            let c = &self.pending_clears[at];
+            tracing::info!(
+                met,
+                size = ?c.size,
+                clears = c.flags,
+                read_only,
+                done_before = how == ReadDepth::On,
+                "VICTORY_METAL_CLEAR_READ_DEPTH: a clear behind a barrier, its next pass with a read-only view of it"
+            );
+        }
+        how == ReadDepth::On
     }
 
     /// `VICTORY_METAL_CLEAR_PAST_PASS=1`: whether this list's clears wait
@@ -1167,6 +1345,11 @@ impl Recording {
 
     /// Ends the open pass, if any, and nothing else.
     fn end_pass_only(&mut self) {
+        self.stands.no_more();
+        // mac (`VICTORY_METAL_OCCLUSION_QUERIES`): the open queries have the pass's count so far.
+        if self.queries.any() && self.pass.is_some() {
+            self.pass_counted();
+        }
         if self.pass.take().is_some() {
             self.current.stream.end_pass();
             self.reset_pass_state();
@@ -1182,12 +1365,21 @@ impl Recording {
     /// the resources they name:
     /// - `indirect` (title address, bytes: an indirect dispatch's records
     ///   and count) and root views: read or written at their GPU addresses;
-    /// - table ranges of one descriptor: what the slot names now, a buffer
-    ///   view by GPU address and bytes, a texture view by its title resource
-    ///   (any view of a texture is that texture), a null view nothing;
-    /// - table ranges the program indexes, the heap indexed at will, title
-    ///   memory through the page table, view marks, and anything not found:
-    ///   any buffer or any texture, as it reads or writes them.
+    /// - table entries: what the slot names now, a buffer view by GPU address
+    ///   and bytes, a texture view by its title resource (any view of a
+    ///   texture is that texture), a null view nothing;
+    /// - the heap indexed at will, title memory through the page table, view
+    ///   marks, and anything not found: any buffer or any texture, as it
+    ///   reads or writes them.
+    ///
+    /// Until 26 December an entry with a stride was taken for a range the
+    /// program indexes, so for any buffer or texture. It is the size of a
+    /// buffer's element, and every shader resource and unordered view has one
+    /// (2,682 of the title's compute programs, 79,560 entries): the counts of
+    /// 10 and 22 December, by which no barrier could be left out, are of that
+    /// mistake. An entry a program does index (an array in a table) is not
+    /// told apart from one it does not: only its first descriptor is seen,
+    /// and the counts are the most that could be.
     ///
     /// Guessed, for the cautious count alone: a program that binds the page
     /// bitmap writes any buffer (this translator binds it whenever a program
@@ -1301,7 +1493,7 @@ impl Recording {
                                 }
                             }
                         }
-                        RootType::Table if u.stride == 0 => {
+                        RootType::Table => {
                             let resolved = match last_slot {
                                 Some((s, handle, start, end, step, twin)) if s == u.slot => Some((handle, start, end, step, twin)),
                                 _ => {
@@ -1335,18 +1527,6 @@ impl Recording {
                                     acc.unknown[which(texture)] = true;
                                     acc.causes |= cause::SLOT;
                                 }
-                            }
-                        }
-                        // A range the program indexes: any of its domain
-                        // (a descriptor of neither size: of both).
-                        RootType::Table => {
-                            let buffer = u.dwords == 4 || matches!(u.kind, ResourceType::Cbv);
-                            acc.causes |= cause::INDEXED_RANGE;
-                            if buffer || !texture {
-                                acc.unknown[which(false)] = true;
-                            }
-                            if texture || !buffer {
-                                acc.unknown[which(true)] = true;
                             }
                         }
                         _ => {}
@@ -1631,6 +1811,7 @@ impl Recording {
             }
             self.current.stream.barrier();
         }
+        self.stands.flush();
         self.wrap_cache = [None; 8];
         self.root_cache = [None; 16];
         self.cache_epoch = 0;
@@ -1638,7 +1819,28 @@ impl Recording {
         segment.twin_uses = self.twin_uses.drain().map(|(_, u)| u).collect();
         segment.uploads = uploads;
         segment.stream.sealed();
+        if self.roomy {
+            crate::metal::room::took(segment.stream.sizes(), self.began_with);
+            self.give_room();
+        }
         self.done.push(Arc::new(segment));
+    }
+
+    /// mac (`VICTORY_METAL_CUT_BEFORE`): what is recorded so far is a segment
+    /// of its own, and what follows begins a command buffer.
+    fn cut(&mut self, uploads: Vec<Arc<super::Upload>>) {
+        if !self.current.stream.is_empty() || !self.current.after.is_empty() || self.clears_owed || !self.pending_clears.is_empty() {
+            self.close_with(uploads);
+        }
+        self.current.cut = true;
+    }
+
+    /// mac (`VICTORY_METAL_ROOM=1`): the new, empty segment's stream begins
+    /// with the room the thread's streams before it took.
+    fn give_room(&mut self) {
+        let sizes = crate::metal::room::sizes();
+        self.began_with = sizes[0];
+        self.current.stream = Stream::with_room(sizes);
     }
 
     /// Tracks a use of depth/stencil texture `t` on `side` (`DEPTH` or `TWIN`),
@@ -2164,6 +2366,10 @@ impl Recording {
                     if let Some(probe) = &mut probe {
                         probe.checked(dirty);
                     }
+                    // mac (`VICTORY_SLOT_LATE`): a buffer view's slot that is told of is made as the list closes.
+                    if dirty && self.late.leaves(start, index, at) {
+                        continue;
+                    }
                     if dirty {
                         if dirty_twin.is_some_and(|dt| !std::ptr::eq(dt, twin)) {
                             let prev = dirty_twin.unwrap();
@@ -2378,8 +2584,9 @@ impl Recording {
         })
     }
 
-    /// Opens the render pass the targets need, unless it is open.
-    fn pass(&mut self) -> bool {
+    /// What the logs see of every draw's pass.
+    #[inline]
+    fn pass_seen(&mut self) {
         // mac (`VICTORY_LIGHT_SETS`, log only; one load without it): W's pass targets, written.
         if super::light_sets::on() {
             use super::light_sets::Access;
@@ -2394,6 +2601,11 @@ impl Recording {
                 self.light.seam.wrote("draw buffers", &[], &buffers);
             }
         }
+    }
+
+    /// What tells the render pass the targets need from others.
+    #[inline]
+    fn pass_key(&self) -> PassKey {
         let mut no_target_size = (0, 0);
         if self.colors.iter().all(|c| c.is_none()) && self.depth.is_none() {
             no_target_size = self
@@ -2409,11 +2621,17 @@ impl Recording {
                 })
                 .unwrap_or((0, 0));
         }
-        let key = PassKey {
+        PassKey {
             colors: std::array::from_fn(|i| self.colors.get(i).copied().flatten().map(|r| r.key())),
             depth: self.depth.map(|r| r.key()),
             no_target_size,
-        };
+        }
+    }
+
+    /// [`Recording::pass`] (`draw_lean`) by comparing the open pass with the targets.
+    fn pass_compared(&mut self) -> bool {
+        let key = self.pass_key();
+        let no_target_size = key.no_target_size;
         if self.pass == Some(key) {
             return true;
         }
@@ -2524,6 +2742,7 @@ impl Recording {
             };
             colors.push((a, clear_color));
         }
+        let mut cleared_before = false; // (VICTORY_METAL_CLEAR_READ_DEPTH)
         let depth = depth.take().map(|(mut a, t, view_format, stencil)| {
             let orig_tex = a.texture;
             let orig_slice = a.slice;
@@ -2531,13 +2750,16 @@ impl Recording {
             let mut s_load = 0u8;
             let mut dval = 1.0f32;
             let mut sval = 0u8;
-            if let Some(pos) = self.pending_clears.iter().position(|c| {
+            let own = self.pending_clears.iter().position(|c| {
                 c.depth
                     && c.a.texture == orig_tex
                     && c.a.level == a.level
                     && c.a.slice == orig_slice
                     && c.slice_count == layers
-            }) {
+            });
+            // (VICTORY_METAL_CLEAR_READ_DEPTH: one the pass may read stays among the rest, flushed below.)
+            cleared_before = own.is_some_and(|pos| self.cleared_for_reading(pos));
+            if let Some(pos) = own.filter(|_| !cleared_before) {
                 let c = self.pending_clears.remove(pos);
                 crate::metal::clear_stats::taken(usize::from(past_passes), c.past_pass);
                 if c.flags & 1 != 0 {
@@ -2622,6 +2844,17 @@ impl Recording {
                 }
             }
         }
+        // mac (`VICTORY_METAL_RT_LAZY_UNORDERED`): what is drawn into targets it has compressed, for its line.
+        if crate::metal::rt_unordered::on() {
+            for t in self.colors.iter().flatten().filter_map(|c| crate::metal::texture::texture(c.resource)) {
+                crate::metal::rt_unordered::drawn(&t);
+            }
+        }
+        // mac (`VICTORY_METAL_GEOMETRY_WAIT`; one load without it).
+        if crate::metal::geometry_wait::on() {
+            let between = self.current.stream.between_passes();
+            self.geometry.pass(between);
+        }
         self.current.stream.pass(
             &colors,
             depth.as_ref().map(|&(d, dval, _)| (d, dval)),
@@ -2641,8 +2874,17 @@ impl Recording {
         {
             self.current.stream.pass_reads_depth();
         }
+        // mac (VICTORY_METAL_CLEAR_READ_DEPTH): its clear has just been given
+        // a pass of its own; the bridge must not merge the two again. (Not
+        // by the mark above: that one also says that the pass writes no
+        // depth, and one with the stencil alone read-only does.)
+        if cleared_before {
+            self.current.stream.pass_apart();
+        }
         self.pass = Some(key);
         self.reset_pass_state();
+        // mac (`VICTORY_METAL_OCCLUSION_QUERIES`; no query is open here without it).
+        self.start_counting();
         true
     }
 
@@ -2843,6 +3085,12 @@ impl Recording {
             // mac (`VICTORY_METAL_FENCE_DEPS=causes`, log only; one load without it): the same, for the journal.
             if crate::metal::fence_causes::on() {
                 self.current.journal.push(crate::metal::barrier_journal::Event::Signs(fence_draw_signs(p)));
+            }
+            // mac (`VICTORY_METAL_GEOMETRY_WAIT`; one load without it): whose vertices read behind such a barrier.
+            if crate::metal::geometry_wait::on()
+                && let (Some((first, _)), Some((last, _))) = (p.stages.first(), p.stages.last())
+            {
+                self.geometry.drawn(&first.hash, geometry_reads(p), &last.hash);
             }
         }
         let r = p.raster;
@@ -3182,6 +3430,18 @@ fn attachment(r: &RtvRecord, depth: bool) -> Option<(Attachment, Arc<MetalTextur
     Some((Attachment { texture, level: level as u16, slice: slice as u16, load: 0, store: 0 }, t, size, slice_count, view_format))
 }
 
+/// mac (`VICTORY_ASKED_COUNT=1`, log only): the size of the level drawn into, by the first target that
+/// has a Metal texture already (none is made for this), else the depth target; (0, 0) with neither.
+fn drawn_size(colors: &[Option<RtvRecord>], depth: Option<&RtvRecord>) -> (u32, u32) {
+    let size = |r: &RtvRecord, depth: bool| {
+        let t = crate::metal::texture::known(r.resource)?;
+        let (level, ..) = view_subresources(&r.key().1, depth, 1);
+        let at = |size: u32| size.checked_shr(level).unwrap_or(0).max(1);
+        Some((at(t.width), at(t.height)))
+    };
+    colors.iter().flatten().find_map(|r| size(r, false)).or_else(|| size(depth?, true)).unwrap_or_default()
+}
+
 /// The smaller of two sizes in each dimension, (0, 0) taken as none yet.
 fn smallest(a: (u32, u32), b: (u32, u32)) -> (u32, u32) {
     if a == (0, 0) { b } else { (a.0.min(b.0), a.1.min(b.1)) }
@@ -3223,10 +3483,13 @@ extern "system" fn close(this: This) -> crate::object::HRESULT {
     crate::delivery_log::closed_list();
     let uploads = list_uploads(this);
     let mut put_off = false;
+    let mut makes_told = false;
     let mut reset_at = None;
     let mut reset_cpu = None;
     with_state(this, |r| {
         put_off = std::mem::take(&mut r.put_off_any);
+        // mac (`VICTORY_SLOT_LATE`): what its draws met is counted.
+        makes_told = r.late.close();
         reset_at = r.reset_at.take();
         reset_cpu = r.reset_cpu.take();
         // mac (`VICTORY_ARGS_PLAN`, log only): the list's calls made by the plan.
@@ -3236,6 +3499,16 @@ extern "system" fn close(this: This) -> crate::object::HRESULT {
             r.light.list_closed(&mut r.current.stream);
             r.chain_places.list_closed();
         }
+        // mac (`VICTORY_ASKED_COUNT=1`, log only).
+        if let Some(asked) = &mut r.asked {
+            asked.close();
+        }
+        // mac (`VICTORY_RECORD_COUNT=1`, log only).
+        if let Some(calls) = &mut r.calls {
+            calls.close();
+        }
+        // mac (`VICTORY_METAL_OCCLUSION_QUERIES`): a query left open has no count.
+        r.leave_queries();
         r.close_with(uploads);
         // mac (`VICTORY_HOLE_LISTS=1`, log only; `None` without it): the list is written now, and its last
         // segment, which nothing else holds yet, says how.
@@ -3257,6 +3530,14 @@ extern "system" fn close(this: This) -> crate::object::HRESULT {
         crate::slow_frame::recorded(thread, took);
         // And for the thread's own line (`VICTORY_METAL_FRAME_THREAD=1`, which is what reads the clock at Reset).
         crate::metal::frame_thread::add(crate::metal::frame_thread::Part::Recording, took);
+    }
+    // mac (`VICTORY_SLOT_LATE=close`): the slots its draws left, and others told of, outside the list's lock.
+    if makes_told {
+        let making = crate::metal::frame_thread::on().then(std::time::Instant::now);
+        crate::descriptor::sync_told_at_close();
+        if let Some(making) = making {
+            crate::metal::frame_thread::add(crate::metal::frame_thread::Part::CloseSlots, making.elapsed());
+        }
     }
     // mac: the slots put off are made here when nothing holds them up, outside the list's lock (`VICTORY_MIRROR_PUT_OFF=1`);
     // with `VICTORY_PUT_OFF_CLOSE_LEAVES=1` they are left to the heap sync.
@@ -3330,6 +3611,7 @@ extern "system" fn viewports(this: This, count: u32, viewports: *const D3D12_VIE
         r.viewports.clear();
         r.viewports.extend(v.iter().map(|v| [v.TopLeftX, v.TopLeftY, v.Width, v.Height, v.MinDepth, v.MaxDepth]));
         r.pass_vp_dirty = true;
+        r.area_changed();
     });
 }
 
@@ -3346,6 +3628,7 @@ extern "system" fn scissors(this: This, count: u32, rects: *const RECT) {
             [left, top, (s.right.max(0) as u32).saturating_sub(left), (s.bottom.max(0) as u32).saturating_sub(top)]
         }));
         r.pass_sc_dirty = true;
+        r.area_changed();
     });
 }
 
@@ -3493,12 +3776,34 @@ extern "system" fn targets(this: This, count: u32, handles: *const u64, one_rang
     // SAFETY: a depth handle or null.
     let depth = (!depth.is_null()).then(|| crate::descriptor::dsv_record(unsafe { *depth })).flatten();
     with_state(this, |r| {
-        r.colors = colors;
-        r.depth = depth;
+        r.set_targets(colors, depth);
+        // mac (`VICTORY_ASKED_COUNT=1`, log only).
+        if let Some(asked) = &mut r.asked {
+            asked.targets();
+        }
     });
 }
 
 impl Recording {
+    /// mac (`VICTORY_RECORD_COUNT=1`, log only): a call of the title's that took the list's lock. Without the
+    /// switch, one test of a pointer.
+    #[inline]
+    fn count_call(&mut self, work: bool) {
+        if let Some(calls) = &mut self.calls {
+            // SAFETY: a plain query.
+            calls.call(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }, work);
+        }
+    }
+
+    /// mac (`VICTORY_ASKED_COUNT=1`, log only): a draw the title records, before anything of it is made.
+    /// Without the switch, one test of a pointer.
+    #[inline]
+    fn note_asked(&mut self, draw: crate::asked::Draw) {
+        let Some(asked) = &mut self.asked else { return };
+        let (colors, depth) = (&self.colors, &self.depth);
+        asked.draw(self.pipeline, draw, || crate::mask_count::shaders(self.pipeline as This), || drawn_size(colors, depth.as_ref()));
+    }
+
     /// Whether a draw of the bound pipeline's rectangle lists that is not
     /// indexed goes through its vertex program for them.
     fn rectangles_by_vertices(&mut self) -> bool {
@@ -3541,6 +3846,11 @@ impl Recording {
             return;
         };
         self.rect_draw = geometry.is_some() && self.rectangles_by_vertices();
+        // mac (`VICTORY_METAL_SMALL_PASSES`; one load without it): a short pass over a whole small target, as a kernel.
+        let small = if small_passes::on() && geometry.is_none() { self.small_pass(vertices, instances, first) } else { small_passes::Small::No };
+        if small == small_passes::Small::Kernel {
+            return;
+        }
         let bound_pipeline = self.bind_draw();
         let bound = bound_pipeline.is_some();
         if std::mem::take(&mut self.rect_draw) {
@@ -3552,6 +3862,9 @@ impl Recording {
                 Some(sizes) => self.current.stream.draw_geometry(sizes, None, vertices, instances, first, 0, first_instance),
                 None => {
                     self.current.stream.draw(kind, first, vertices, instances, first_instance);
+                    if small == small_passes::Small::Pass {
+                        self.current.stream.small_pass_left();
+                    }
                     self.repeat_at_parts(|s| s.draw(kind, first, vertices, instances, first_instance));
                     // mac (`VICTORY_WIRE_OVERLAY`): a wire's draw is kept for after the upscale.
                     if let Some(p) = bound_pipeline {
@@ -3580,7 +3893,10 @@ impl Recording {
 extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, first_instance: u32) {
     super::count_draw();
     super::count_masked(this);
-    with(this, |r| r.draw(vertices, instances, first, first_instance));
+    with(this, |r| {
+        r.note_asked(crate::asked::Draw::Vertices(u64::from(vertices) * u64::from(instances)));
+        r.counted_draw(|r| r.draw(vertices, instances, first, first_instance));
+    });
 }
 
 /// Whether a draw may run as its pipeline's pull variant (`VICTORY_METAL_MESH_PULL`): a mesh draw of
@@ -3609,6 +3925,15 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
     super::count_draw();
     super::count_masked(this);
     with(this, |r| {
+        r.note_asked(crate::asked::Draw::Vertices(u64::from(indices) * u64::from(instances)));
+        r.counted_draw(|r| r.draw_indexed(indices, instances, first, base, first_instance));
+    });
+}
+
+impl Recording {
+    /// DrawIndexedInstanced.
+    fn draw_indexed(&mut self, indices: u32, instances: u32, first: u32, base: i32, first_instance: u32) {
+        let r = self;
         let Ok(geometry) = r.geometry_draw() else {
             return;
         };
@@ -3643,13 +3968,22 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
                 }
             }
         }
-    });
+    }
 }
 
 extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
     super::count_draw();
     super::count_masked(this);
     with(this, |r| {
+        r.note_asked(crate::asked::Draw::Mesh);
+        r.counted_draw(|r| r.draw_mesh([x, y, z]));
+    });
+}
+
+impl Recording {
+    /// DispatchMesh.
+    fn draw_mesh(&mut self, [x, y, z]: [u32; 3]) {
+        let r = self;
         if let Some((p, pulled)) = r.bind_mesh_direct(y == 1 && z == 1 && x <= 65535).filter(|(p, _)| p.mesh) {
             // mac: a direct draw gets its merged arguments too, so the bridge
             // can run a run of them as one draw (`merge_direct`). Groups in x
@@ -3669,7 +4003,7 @@ extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
                 crate::metal::wire_overlay::pulled();
             }
         }
-    });
+    }
 }
 
 extern "system" fn dispatch_mesh_x(this: This, x: u32, _flags: u64, _indirect: u64, _payload: u64) {
@@ -3787,9 +4121,17 @@ impl Recording {
         r.wave_dry_dispatch(p, &[]);
         r.init_probe_rays(p);
         r.fence_dispatch(p);
+        // mac (`VICTORY_RECORD_PASS`; one load without it). Before `reach_before`: its copies
+        // then end the stretch of dispatches, and no barrier behind them is moved.
+        let record = r.record_before(p, &args, groups);
+        let held = r.reach_before(p, None);
         r.chain_places.placed(r.done.len(), r.current.stream.words(), None);
         r.current.stream.dispatch(p.handle, p.threads, heaps, &args, groups);
         r.current.stream.fix_bytes(&arg_fixes);
+        r.reach_after(held);
+        if let Some(record) = record {
+            r.record_after(record);
+        }
         if p.barrier_after {
             r.current.stream.barrier();
         }
@@ -3843,6 +4185,8 @@ fn barrier_for(this: This, count: u32, barriers: *const super::Barrier, groups: 
         (true, true) => reason::BARRIER_GROUPS,
     };
     let mut need_barrier = global_barrier;
+    // mac (`VICTORY_METAL_GEOMETRY_WAIT`): what its states say of the geometry after it.
+    let mut geometry = crate::metal::geometry_wait::Says::Nothing;
     if count > 0 && !barriers.is_null() {
         const BEGIN_ONLY: u32 = 1;
         const UAV: u32 = 0x8;
@@ -3873,6 +4217,7 @@ fn barrier_for(this: This, count: u32, barriers: *const super::Barrier, groups: 
                 continue;
             }
             need_barrier = true;
+            geometry = geometry.max(crate::metal::geometry_wait::says_states(before, after));
             if b.first.is_null() {
                 global_barrier = true;
                 why |= reason::TRANSITION_NULL;
@@ -3913,6 +4258,9 @@ fn barrier_for(this: This, count: u32, barriers: *const super::Barrier, groups: 
     with_state(this, |r| {
         // (Log only: a call without groups has no class of them.)
         if !groups {
+            if crate::metal::geometry_wait::on() {
+                r.current.stream.barrier_geometry(geometry);
+            }
             r.current.stream.no_barrier_class();
             // mac (`VICTORY_METAL_FENCE_DEPS=check`, log only): the title's barrier, for the count by
             // runs (a call with groups was told from `barrier_groups`, with what its groups name).
@@ -3941,7 +4289,8 @@ fn barrier_for(this: This, count: u32, barriers: *const super::Barrier, groups: 
 
 /// The enhanced barrier call: one barrier, as the call without groups.
 /// (A switch that read the groups is gone: +2.75 ms and a GPU fault, closed
-/// by the owner 10 December; back from fbb7e8c7.)
+/// by the owner 10 December; back from fbb7e8c7. `VICTORY_METAL_BARRIER_FILTER`
+/// leaves out what orders nothing, by stricter rules.)
 ///
 /// Log only, with `VICTORY_METAL_BARRIER_RUNS=1` (`crate::barrier_classes`):
 /// the groups are read for what their accesses say, which is counted and
@@ -3951,13 +4300,21 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
     // mac (`VICTORY_METAL_FENCE_DEPS=check`, log only): the groups are read for it too.
     let by_runs = crate::metal::fence_deps::check();
     let causes = crate::metal::fence_causes::on();
-    if (crate::barrier_classes::on() || by_runs || causes) && count != 0 && !groups.is_null() {
+    // mac (`VICTORY_METAL_GEOMETRY_WAIT`): and for what they say of the geometry after them.
+    let geometry = crate::metal::geometry_wait::on();
+    // mac (`VICTORY_METAL_BARRIER_FILTER`): and for whether they order anything.
+    let filter = crate::barrier_filter::on();
+    if (crate::barrier_classes::on() || by_runs || causes || geometry || filter) && count != 0 && !groups.is_null() {
         let twin = |res: This| crate::metal::texture::texture(res).is_some_and(|t| format::has_depth(t.format) && t.depth_twin().is_some());
         // SAFETY: the title passes `count` groups.
         let call = unsafe { crate::barrier_classes::read(count, groups, twin) };
         with_state(this, |r| {
             if crate::barrier_classes::on() {
                 r.barrier_groups_seen(&call);
+            }
+            if geometry {
+                let says = r.geometry.barrier(&call.raw);
+                r.current.stream.barrier_geometry(says);
             }
             if by_runs {
                 // (General for the rule: only a record that names no resource. A named one is taken by
@@ -3977,6 +4334,26 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                 r.journal_barrier(call.raw.iter().copied());
             }
         });
+        if filter {
+            let mut left = false;
+            with_state(this, |r| {
+                let waits = |res: This| {
+                    let handle = crate::metal::texture::texture(res).map(|t| t.handle);
+                    let is = |c: This| c == res || (handle.is_some() && crate::metal::texture::texture(c).map(|t| t.handle) == handle);
+                    r.pending_clears.iter().any(|c| is(c.resource))
+                };
+                match crate::barrier_filter::hints(&call, waits) {
+                    Some(hints) => r.barrier_hints = hints,
+                    None => {
+                        r.current.stream.no_barrier_class();
+                        left = true;
+                    }
+                }
+            });
+            if left {
+                return;
+            }
+        }
     } else if by_runs {
         // (No groups: it names nothing.)
         let barrier = crate::metal::fence_deps::Barrier { unnamed: 1, ..Default::default() };
@@ -4036,9 +4413,9 @@ fn fence_writes_buffers(p: &crate::pipeline::metal::MetalPipeline) -> bool {
 }
 
 /// `VICTORY_METAL_FENCE_DEPS`: the signs of a draw's programs
-/// (`crate::metal::fence_deps::sign`): one reads title memory by address,
-/// takes views from the heap by an index it computes, or indexes a table
-/// range; one takes an unordered view (named, a root one, or from the heap
+/// (`crate::metal::fence_deps::sign`): one reads title memory by address or
+/// takes views from the heap by an index it computes (an array indexed in a
+/// table is not told); one takes an unordered view (named, a root one, or from the heap
 /// by index). A program with no translation has both.
 fn fence_draw_signs(p: &crate::pipeline::metal::MetalPipeline) -> u8 {
     use crate::metal::fence_deps::sign;
@@ -4048,7 +4425,7 @@ fn fence_draw_signs(p: &crate::pipeline::metal::MetalPipeline) -> u8 {
         match shader.translated() {
             None => signs |= sign::READS_ANYWHERE | sign::UNORDERED,
             Some(t) => {
-                if t.host.memory || t.host.heap || t.used.iter().any(|u| matches!(u.root, RootType::Table) && u.stride != 0) {
+                if t.host.memory || t.host.heap {
                     signs |= sign::READS_ANYWHERE;
                 }
                 if t.host.heap_writes || t.host.view_marks || !t.host.root_uavs.is_empty() || t.used.iter().any(|u| matches!(u.kind, ResourceType::Uav)) {
@@ -4058,6 +4435,20 @@ fn fence_draw_signs(p: &crate::pipeline::metal::MetalPipeline) -> u8 {
         }
     }
     signs
+}
+
+/// `VICTORY_METAL_GEOMETRY_WAIT` (for its line alone): whether a program of
+/// `p` before the pixels' reads memory or a texture: a view it names, a root
+/// one, the heap by index, or memory by address. One with no translation does.
+/// (Vertex buffers the input assembly reads are not looked at.)
+fn geometry_reads(p: &crate::pipeline::metal::MetalPipeline) -> bool {
+    use victory_shader::ResourceType;
+    p.stages.iter().filter(|(_, at)| *at != Visibility::Pixel).any(|(shader, _)| match shader.translated() {
+        None => true,
+        Some(t) => {
+            t.host.memory || t.host.heap || !t.host.root_uavs.is_empty() || t.used.iter().any(|u| matches!(u.kind, ResourceType::Srv | ResourceType::Uav))
+        }
+    })
 }
 
 extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], count: u32, rects: *const super::Rect) {
@@ -4223,12 +4614,33 @@ impl Recording {
                 None => return why(3, "count outside wrap"),
             },
         };
+        // mac (`VICTORY_METAL_INDIRECT_GONE=1`, log only): what it runs and reads, for its submission.
+        let note = crate::metal::indirect_gone::on().then(|| crate::metal::indirect_gone::Note {
+            programs: crate::pipeline::metal_pipeline(self.pipeline as This)
+                .map_or([0; 3], |p| crate::metal::indirect_gone::programs(p.stages.iter().map(|(s, _)| s.hash.as_str()))),
+            records: (records_va, len),
+            count: count_va,
+            buffer: crate::resource::buffer_bytes(records).map_or((0, 0), |(base, width)| (base as u64, width)),
+            frame: crate::frame::current(),
+            ..Default::default()
+        });
         // Resolved again at submission: the records (operands 1 and 2) and
         // the count (5 and 6).
         let fix_indirect = |s: &mut crate::metal::Stream| {
-            s.fix_place(1, 2, records_va, len);
-            if let Some(va) = count_va {
-                s.fix_place(5, 6, va, 4);
+            // mac (`VICTORY_METAL_INDIRECT_ZEROS=1`): zeros where their memory is gone by then.
+            if crate::metal::indirect_gone::zeros_on() {
+                s.fix_counts(1, 2, records_va, len);
+                if let Some(va) = count_va {
+                    s.fix_counts(5, 6, va, 4);
+                }
+            } else {
+                s.fix_place(1, 2, records_va, len);
+                if let Some(va) = count_va {
+                    s.fix_place(5, 6, va, 4);
+                }
+            }
+            if let Some(note) = note {
+                s.note_indirect(note);
             }
         };
         let widest = crate::indirect::widest();
@@ -4261,6 +4673,7 @@ impl Recording {
             self.wave_dry_dispatch(p, &read[..if count_va.is_some() { 2 } else { 1 }]);
             self.init_probe_rays(p);
             self.fence_dispatch(p);
+            let held = self.reach_before(p, Some(&read[..if count_va.is_some() { 2 } else { 1 }]));
             // mac (`VICTORY_CHAIN_PLACES`, `VICTORY_FRAME_SEAM`, log only): and what an indirect one reads besides.
             if super::chain_places::on() || super::frame_seam::on() {
                 let reads = read.map(|(va, len)| (self.translate_cached(va, len).filter(|p| p.left as u64 >= len).map(|p| p.gpu), len));
@@ -4272,6 +4685,7 @@ impl Recording {
             self.current.stream.indirect(what, at, stride, max, counted, widest);
             fix_indirect(&mut self.current.stream);
             self.current.stream.fix_bytes(&arg_fixes);
+            self.reach_after(held);
             if p.barrier_after {
                 self.current.stream.barrier();
             }
@@ -4517,8 +4931,36 @@ extern "system" fn execute_indirect(this: This, signature: This, max: u32, recor
     {
         super::count_masked(this);
     }
+    // mac (`VICTORY_METAL_CUT_BEFORE`; one load without it): outside `with`, as an upscale's segment is closed.
+    if crate::metal::cut_before::on()
+        && let Some((_, [[2, ..]])) = crate::signature::layout(signature)
+    {
+        let uploads = list_uploads(this);
+        with_state(this, |r| {
+            let named = crate::pipeline::metal_pipeline(r.pipeline as This)
+                .is_some_and(|p| p.compute && p.stages.first().is_some_and(|(s, _)| crate::metal::cut_before::named(&s.hash)));
+            if named {
+                r.cut(uploads);
+                crate::metal::cut_before::recorded();
+            }
+        });
+    }
     with(this, |r| {
-        let _ = r.indirect(signature, max, records, offset, count, count_offset);
+        // mac (`VICTORY_ASKED_COUNT=1`, log only): an execution that draws is one draw, as above.
+        if r.asked.is_some()
+            && let Some((_, [[kind, ..]])) = crate::signature::layout(signature)
+            && matches!(*kind, 0 | 1 | 10)
+        {
+            r.note_asked(crate::asked::Draw::Indirect);
+        }
+        // mac (`VICTORY_METAL_OCCLUSION_QUERIES`): a dispatch inside a query is no draw of its.
+        if r.queries.any() && matches!(crate::signature::layout(signature), Some((_, [[2, ..]]))) {
+            let _ = r.indirect(signature, max, records, offset, count, count_offset);
+        } else {
+            r.counted_draw(|r| {
+                let _ = r.indirect(signature, max, records, offset, count, count_offset);
+            });
+        }
     });
 }
 
@@ -4630,6 +5072,15 @@ impl Recording {
         }
     }
 
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`; nothing without it): copy
+    /// destination `t` gets the levels its uploads left out, before the copy
+    /// makes it the GPU's.
+    fn catch_up(&mut self, t: &MetalTexture) {
+        if let Some(staging) = t.catch_up(crate::frame::current(), &mut self.current.stream) {
+            self.current.staging.push(staging);
+        }
+    }
+
     /// `CopyTextureRegion` on the GPU: texture to texture, buffer rows to a
     /// texture (title memory, read as the GPU runs the copy) and a texture
     /// to buffer rows (written into title memory, which the title reads
@@ -4718,6 +5169,7 @@ impl Recording {
                     };
                     self.end_pass();
                     self.fresh(&from);
+                    self.catch_up(&to);
                     let s = &mut self.current.stream;
                     s.barrier();
                     s.download(from.handle, level, slice, origin, src_size, buf.handle, 0, row, image);
@@ -4757,6 +5209,7 @@ impl Recording {
                 };
                 self.end_pass();
                 self.fresh(&from);
+                self.catch_up(&to);
                 self.use_depth_twin(&from, crate::metal::texture::DEPTH, false);
                 self.use_depth_twin(&to, crate::metal::texture::DEPTH, true);
                 let s = &mut self.current.stream;
@@ -4795,6 +5248,7 @@ impl Recording {
                     crate::hairtables::recorded(rows.is_some(), bytes);
                     if let Some(rows) = rows {
                         self.end_pass();
+                        self.catch_up(&to);
                         let s = &mut self.current.stream;
                         s.barrier();
                         s.upload(rows.0, 0, pitch, image, to.handle, level, slice, at, size);
@@ -4808,6 +5262,7 @@ impl Recording {
                 let place = crate::metal::memory::translate(base as u64 + offset, bytes);
                 if let Some(place) = place.filter(|p| p.left as u64 >= bytes) {
                     self.end_pass();
+                    self.catch_up(&to);
                     let s = &mut self.current.stream;
                     s.barrier();
                     s.upload(place.handle, place.offset, pitch, image, to.handle, level, slice, at, size);
@@ -4819,6 +5274,7 @@ impl Recording {
                         return false;
                     };
                     self.end_pass();
+                    self.catch_up(&to);
                     let s = &mut self.current.stream;
                     s.barrier();
                     s.upload(buf.handle, 0, pitch, image, to.handle, level, slice, at, size);
@@ -5324,14 +5780,77 @@ extern "system" fn wait64(this: This, address: u64, comparison: u32, reference: 
     wait(this, ValueWait { address, bytes: 8, comparison, reference, mask: u64::MAX });
 }
 
-extern "system" fn resolve_queries(this: This, _heap: This, kind: u32, _first: u32, count: u32, buffer: This, offset: u64) {
+/// `BeginQuery`/`EndQuery`: the base list's, and with `VICTORY_ASKED_COUNT=1` (log only) the draws between.
+extern "system" fn begin_query(this: This, heap: This, kind: u32, index: u32) {
+    super::begin_query(this, heap, kind, index);
+    // Occlusion and binary occlusion.
+    if kind <= 1 && crate::asked::on() {
+        with_state(this, |r| {
+            if let Some(asked) = &mut r.asked {
+                asked.begin(heap as usize, index);
+            }
+        });
+    }
+    if let Some(answers) = visibility::answers(heap, kind) {
+        with_state(this, |r| r.query_begins(answers, index, kind == 1));
+    }
+}
+
+extern "system" fn end_query(this: This, heap: This, kind: u32, index: u32) {
+    super::end_query(this, heap, kind, index);
+    if kind <= 1 && crate::asked::on() {
+        with_state(this, |r| {
+            if let Some(asked) = &mut r.asked {
+                asked.end(heap as usize, index);
+            }
+        });
+    }
+    if let Some(answers) = visibility::answers(heap, kind) {
+        with_state(this, |r| r.query_ends(&answers, index));
+    }
+}
+
+/// `RSSetShadingRate(rate, combiners)`: ignored, every pixel is shaded. Counted with
+/// `VICTORY_ASKED_COUNT=1` (log only); without it, one load.
+extern "system" fn shading_rate(this: This, rate: u32, combiners: *const [u32; 2]) {
+    if !crate::asked::on() {
+        return;
+    }
+    // Read so that a pointer that is not one cannot stop the title: a count must not.
+    let mut two = [0u8; 8];
+    let given = !combiners.is_null() && crate::host::read_into(combiners.cast(), &mut two);
+    let word = |at: usize| u32::from_le_bytes(std::array::from_fn(|i| two[at + i]));
+    let combiners = given.then(|| [word(0), word(4)]);
+    with_state(this, |r| {
+        if let Some(asked) = &mut r.asked {
+            asked.rate(rate, combiners);
+        }
+    });
+}
+
+extern "system" fn resolve_queries(this: This, heap: This, kind: u32, first: u32, count: u32, buffer: This, offset: u64) {
     crate::queries::note(kind, crate::queries::Step::Resolved, u64::from(count));
     let Some((at, len)) = crate::resource::buffer_bytes(buffer) else { return };
     // As the D3D12 path: occlusion counts pass (1 << 20), binary ones 1,
     // timestamps the clock, statistics zero.
     let (what, bytes) = super::query_value(kind);
+    // mac (`VICTORY_METAL_OCCLUSION_QUERIES`): the GPU's count in their place, or only said.
+    let answers = visibility::answers(heap, kind);
+    if let Some(answers) = &answers {
+        with_state(this, |r| r.hold_answers(answers));
+    }
     for i in 0..u64::from(count) {
         let address = at as u64 + offset + i * bytes;
+        let mut what = what;
+        if let Some(from) = answers.as_ref().and_then(|a| a.at(first.saturating_add(i as u32)))
+            && address + 8 <= at as u64 + len
+        {
+            if crate::occlusion::mode() == crate::occlusion::Mode::On {
+                what = Written::Query(crate::occlusion::Step::Tell { from, binary: kind == 1 });
+            } else {
+                with_state(this, |r| r.current.after.push((from, Written::Query(crate::occlusion::Step::Say), 8)));
+            }
+        }
         // Written 8 bytes at a time, as the D3D12 path does.
         for piece in 0..bytes / 8 {
             if address + (piece + 1) * 8 <= at as u64 + len {
@@ -5389,7 +5908,11 @@ pub(super) const fn table(newer: bool) -> [*const (); 160] {
         (72, wait64 as *const ()),
         (78, dispatch_x as *const ()),
     ];
-    const MORE: [(usize, *const ()); 9] = [
+    const MORE: [(usize, *const ()); 12] = [
+        // mac: the base table's, with their draws beside them (`VICTORY_ASKED_COUNT=1`).
+        (28, begin_query as *const ()),
+        (29, end_query as *const ()),
+        (124, shading_rate as *const ()),
         // mac: the base table's stub with a count beside it (`VICTORY_METAL_FENCE_DEPS=check`).
         (99, driver_hint_counted as *const ()),
         (83, copy_texture_region_x as *const ()),
@@ -5774,6 +6297,129 @@ mod tests {
         m.release(out.handle);
     }
 
+    /// `VICTORY_METAL_CLEAR_READ_DEPTH`: a depth clear that waited past a
+    /// barrier is done before a pass that may read that depth (B a barrier,
+    /// P a pass, E its end, C the pass clears a target at its load); any
+    /// other pass takes it as before, and with `count` that one too.
+    #[test]
+    fn a_depth_clear_is_done_before_a_pass_that_may_read_the_depth() {
+        let name = "a_depth_clear_is_done_before_a_pass_that_may_read_the_depth";
+        for (value, how) in [(None, ReadDepth::Off), (Some("0"), ReadDepth::Off), (Some(""), ReadDepth::Off), (Some(" 1 "), ReadDepth::On), (Some("count"), ReadDepth::Count), (Some("2"), ReadDepth::Off)] {
+            assert_eq!(ReadDepth::of(value), how, "{value:?}");
+        }
+        if crate::metal::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        }
+        let depth = crate::resource::test_texture_depth(64, 64);
+        let clear = |r: &mut Recording, flags: u32| {
+            let (a, tex, size, slice_count, view_format) = attachment(&RtvRecord::whole(depth), true).expect("a depth target");
+            let (color, dval, sval) = ([0.0; 4], 0.5, 0);
+            r.pending_clears.push(PendingClear { resource: depth, a, tex, size, slice_count, view_format, depth: true, flags, color, dval, sval, barrier: false, past_pass: false, memory: (0, 0) });
+        };
+        let global = |r: &mut Recording| r.barrier_recorded(true, true, &[], Vec::new());
+        // A pass with this view of the depth and no colour target.
+        let pass = |r: &mut Recording, view: RtvRecord| {
+            r.depth = Some(view);
+            assert!(r.pass());
+        };
+        let view = |flags| RtvRecord::depth_view(depth, 40, flags);
+        let each = |f: &dyn Fn(&mut Recording)| {
+            [ReadDepth::On, ReadDepth::Count, ReadDepth::Off].map(|how| {
+                let mut r = Recording { past_barrier_test: Some(true), past_pass: Some(false), read_depth_test: Some(how), ..Recording::default() };
+                f(&mut r);
+                assert!(r.pending_clears.is_empty() && !r.clears_owed, "{name}: nothing is left waiting");
+                told(&r)
+            })
+        };
+        // The view is read-only: cleared, the barrier, the pass.
+        assert_eq!(each(&|r| { clear(r, 1); global(r); pass(r, view(1)); }), ["PCEBP", "BPC", "BPC"]);
+        assert_eq!(each(&|r| { clear(r, 3); global(r); global(r); pass(r, view(3)); }), ["PCEBP", "BPC", "BPC"]);
+        // The pass may write what was cleared: its load clears it, as before.
+        for (flags, seen) in [(1, 0), (1, 2), (2, 1)] {
+            let [on, count, off] = each(&|r| { clear(r, flags); global(r); pass(r, view(seen)); });
+            assert_eq!((&on, &count), (&off, &off), "clear {flags}, view {seen}");
+        }
+        assert_eq!(each(&|r| { clear(r, 1); global(r); pass(r, RtvRecord::whole(depth)); }), ["BPC"; 3]);
+        // No barrier: the title may not read it there yet.
+        assert_eq!(each(&|r| { clear(r, 1); pass(r, view(1)); }), ["PC"; 3]);
+        // The stencil alone read-only, the depth written: the same, and the pass that reads it is marked so that the
+        // bridge does not merge it with the clear's (VICTORY_METAL_MERGE_PASSES). Behind it a pass that reads the depth
+        // that one wrote: the bridge keeps these apart too, as without the switch. (Marks: apart 8, read-only depth 1.)
+        let both = crate::resource::test_texture_depth_stencil(64, 64);
+        for (how, commands_told, marks) in [(ReadDepth::On, "PCEBPEBP", &[0, 8, 1][..]), (ReadDepth::Off, "BPCEBP", &[0, 1][..])] {
+            let mut r = Recording { past_barrier_test: Some(true), past_pass: Some(false), read_depth_test: Some(how), ..Recording::default() };
+            let (a, tex, size, slice_count, view_format) = attachment(&RtvRecord::whole(both), true).expect("a depth target");
+            let (color, dval, sval) = ([0.0; 4], 0.5, 7);
+            r.pending_clears.push(PendingClear { resource: both, a, tex, size, slice_count, view_format, depth: true, flags: 2, color, dval, sval, barrier: false, past_pass: false, memory: (0, 0) });
+            global(&mut r);
+            pass(&mut r, RtvRecord::depth_view(both, 20, 2));
+            global(&mut r);
+            pass(&mut r, RtvRecord::depth_view(both, 20, 3));
+            assert_eq!(told(&r), commands_told, "{how:?}");
+            let marked: Vec<u64> = commands(r.current.stream.words())
+                .filter(|(kind, _)| *kind == crate::metal::stream::Kind::Pass as u64)
+                .map(|(_, o)| (o[42] >> 16) & 0xf)
+                .collect();
+            assert_eq!(marked, marks, "{how:?}");
+            // The bridge's own answers, pair by pair.
+            r.end_pass();
+            let merges = |words: &[u64], pair, level| crate::metal::metal().unwrap().would_merge(words, pair, level);
+            let mut words = r.current.stream.words().to_vec();
+            let last = marks.len() as u64 - 2;
+            assert_eq!(merges(&words, last, 1), 0, "{how:?}: the depth is not read in the encoder that writes it");
+            if how == ReadDepth::On {
+                assert_eq!([1, 2].map(|level| merges(&words, 0, level)), [0; 2], "the pass that reads has an encoder of its own");
+                // With the mark taken off (what was found in reading) nothing but the barrier keeps the two apart.
+                let mut at = 0;
+                while at < words.len() {
+                    if words[at] & 0xffff == crate::metal::stream::Kind::Pass as u64 {
+                        words[at + 1 + 42] &= !crate::metal::Stream::PASS_APART_BIT;
+                    }
+                    at += ((words[at] >> 16) & 0xffff).max(1) as usize;
+                }
+                assert_ne!(merges(&words, 0, 1), 0);
+            }
+        }
+    }
+
+    /// `VICTORY_TEXTURE_BACK`: the phone camera's photo is a render target of
+    /// a linear layout, which no shader writes through a view: a pass to it
+    /// is enough for its texels to be in the title's memory once the list
+    /// has run; a target of another size is not copied back.
+    #[test]
+    fn a_photo_drawn_into_a_linear_target_lands_in_title_memory() {
+        let name = "a_photo_drawn_into_a_linear_target_lands_in_title_memory";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        let _kinds = crate::texback::force();
+        let (photo, other) = (crate::resource::test_target(960, 536, 28), crate::resource::test_target(536, 536, 28));
+        let (layout, at, size) = crate::resource::title_texture(photo).expect("one plane inside its memory");
+        assert_eq!((layout.desc.swizzle, size), (victory_formats::texture::Swizzle::LINEAR, 960 * 536 * 4), "{name}");
+        // SAFETY: the texture's title memory; nothing writes it while this is read.
+        let memory = || unsafe { std::slice::from_raw_parts(at as *const u8, size) };
+        assert!(memory().iter().all(|&b| b == 0), "{name}: black before");
+        let mut r = Recording::default();
+        for (target, color) in [(photo, [1.0, 0.0, 0.2, 1.0]), (other, [0.0, 1.0, 0.0, 1.0])] {
+            r.clear_target(&RtvRecord::whole(target), color, &[]);
+            r.colors = vec![Some(RtvRecord::whole(target))];
+            assert!(r.pass());
+        }
+        r.close();
+        let backs: Vec<_> = r.done.iter().flat_map(|segment| segment.texbacks.iter().cloned()).collect();
+        assert_eq!(backs.len(), 1, "{name}: the photo alone is copied back");
+        for segment in &r.done {
+            let serial = m.submit_words(segment.stream.words()).expect("the stream decodes");
+            assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        }
+        assert_eq!(m.errors(), 0, "{name}: GPU errors");
+        crate::texback::land_all_metal(&backs);
+        let wrong = memory().chunks_exact(4).position(|texel| texel != [255, 0, 51, 255]);
+        assert_eq!(wrong, None, "{name}: the first texel that is not the photo's");
+    }
+
     /// `VICTORY_METAL_LIGHT_TILES`: a pixel's corners and the middles of its
     /// edges, not its middle.
     #[test]
@@ -5864,6 +6510,21 @@ mod tests {
             assert_eq!(*ours(&r).last().unwrap(), if after { barrier } else { Kind::Indirect as u64 });
         }
         crate::metal::memory::unwrap(at as usize, 0);
+    }
+
+    /// `VICTORY_METAL_CUT_BEFORE`: what was recorded before the cut is a segment of its own, the one after it is marked,
+    /// and a cut with nothing before it makes no empty segment.
+    #[test]
+    fn a_cut_begins_a_marked_segment() {
+        let mut r = Recording::default();
+        r.cut(Vec::new());
+        assert!(r.done.is_empty() && r.current.cut);
+        r.current.stream.barrier();
+        r.cut(Vec::new());
+        r.current.stream.barrier();
+        r.close();
+        assert_eq!(r.done.iter().map(|s| (s.cut, s.stream.is_empty())).collect::<Vec<_>>(), [(true, false), (true, false)]);
+        assert!(!r.current.cut, "only what a cut begins");
     }
 
     /// Whole numbers cleared into a normalized texture: each channel's bits.
@@ -6092,7 +6753,64 @@ mod tests {
         assert!(r.pending_clears.is_empty());
     }
 
-    /// The commands of `r` for the table above.
+    /// `VICTORY_METAL_BARRIER_FILTER=2`: a target's part is cleared by a dispatch, and the title's barrier behind it, "from
+    /// a pass to a dispatch", must hold the next dispatch all the same.
+    #[test]
+    fn a_part_cleared_is_behind_a_whole_barrier() {
+        use crate::barrier_filter::{Mode, TEST_MODE};
+        use crate::metal::stream::Kind;
+        let name = "a_part_cleared_is_behind_a_whole_barrier";
+        if crate::metal::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        }
+        /// The mode as the process has it, whatever the test's end.
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                TEST_MODE.set(None);
+            }
+        }
+        let _back = Back;
+        let target = crate::resource::test_target_written(64, 32, 42);
+        let part = crate::list::Rect { left: 8, top: 4, right: 24, bottom: 20 };
+        // The headers of the barriers behind the clear, with the title's own behind it or without.
+        let behind = |mode: Mode, hints: Option<u64>| {
+            TEST_MODE.set(Some(mode));
+            let mut r = Recording::default();
+            r.clear_target(&RtvRecord::whole(target), [1.0; 4], std::slice::from_ref(&part));
+            if let Some(hints) = hints {
+                r.barrier_hints = hints;
+                r.barrier_recorded(true, true, &[], Vec::new());
+            }
+            let words = r.current.stream.words();
+            let (mut at, mut cleared, mut barriers) = (0, false, Vec::new());
+            while let Some(&head) = words.get(at) {
+                if head & 0xffff == Kind::ClearUav as u64 {
+                    cleared = true;
+                    barriers.clear();
+                } else if head & 0xffff == Kind::Barrier as u64 {
+                    barriers.push(head);
+                }
+                at += ((head >> 16) & 0xffff).max(1) as usize;
+            }
+            assert!(cleared, "{name}: the part is not cleared by a dispatch");
+            barriers
+        };
+        let left_out = Stream::BARRIER_NO_COMPUTE_BIT;
+        for hints in [None, Some(left_out), Some(0)] {
+            let barriers = behind(Mode::Passes, hints);
+            assert_eq!(barriers.len(), 1, "{name}: {hints:?}");
+            assert_eq!(barriers[0] & left_out, 0, "{name}: {hints:?}: not within the encoder");
+        }
+        // Without the mode the title's alone, as always.
+        for mode in [Mode::Off, Mode::Count, Mode::Empty] {
+            assert_eq!(behind(mode, None).len(), 0, "{name}: {mode:?}");
+            assert_eq!(behind(mode, Some(0)).len(), 1, "{name}: {mode:?}");
+        }
+    }
+
+    /// The commands of `r` for the tables above.
     fn told(r: &Recording) -> String {
         use crate::metal::stream::Kind;
         let mut out = String::new();
@@ -6496,6 +7214,7 @@ mod tests {
             compute: true,
             mesh: false,
             handle: 0,
+            shared: None,
             threads: [1; 3],
             depth: 0,
             wire: None,
@@ -6566,6 +7285,91 @@ mod tests {
         }
     }
 
+    /// mac (`VICTORY_SLOT_LATE=close`): both ways a draw's tables are looked
+    /// at (its own, and the plan's) leave the changed slot that is told of
+    /// and make the one that is not.
+    #[test]
+    fn both_ways_of_a_draws_tables_leave_the_told_slots() {
+        use crate::descriptor::slot_late::{Seen, tests as late};
+        use victory_shader::emit::HostShader;
+        late::on_a_told_heap("both_ways_of_a_draws_tables_leave_the_told_slots", |start, twin, data| {
+            const STEP: u64 = 32;
+            let host = HostShader {
+                stage: victory_shader::HwStage::Cs,
+                dxil: Vec::new(),
+                user_data: Vec::new(),
+                samplers: Vec::new(),
+                static_samplers: Vec::new(),
+                root_cbvs: Vec::new(),
+                root_srvs: Vec::new(),
+                root_uavs: Vec::new(),
+                root_srv_bytes: Vec::new(),
+                memory: false,
+                memory_writes: false,
+                view_addresses: false,
+                heap: false,
+                heap_writes: false,
+                uav_writes: false,
+                view_marks: false,
+                host_reads: Default::default(),
+                heap_uses: Arc::new(Vec::new()),
+            };
+            let used = |slots: u32| victory_shader::UsedResource {
+                kind: victory_shader::ResourceType::Srv,
+                root: RootType::Table,
+                table_offset_dwords: slots * 8,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 0,
+                slot: 0,
+            };
+            let layout = crate::pipeline::layout::layout(&[(&host, Visibility::All)], true, true);
+            let translated = crate::pipeline::Translated { host, used: vec![used(0), used(1)], format: false, tables: Default::default() };
+            let p = crate::pipeline::metal::MetalPipeline {
+                compute: true,
+                mesh: false,
+                handle: 0,
+                shared: None,
+                threads: [1; 3],
+                depth: 0,
+                wire: None,
+                raster: Default::default(),
+                layout,
+                stages: vec![(crate::pipeline::Shader::for_test("compute", translated), Visibility::All)],
+                plans: plan::unplanned(1),
+                geometry: None,
+                rect_vertex: None,
+                barrier_after: false,
+                light_tiles: false,
+                vertex_slots: 0,
+                rect_inputs: Vec::new(),
+                static_samplers: vec![0],
+            };
+            // (The last time asked for ahead, too: `VICTORY_SLOT_RUN=ahead`.)
+            for (first, by_plan) in [(20u32, false), (40, true), (60, true)] {
+                slot_run::FORCED.set((first == 60).then_some(slot_run::Mode::Ahead));
+                late::store(start, first, data);
+                late::record(start, first + 1, data);
+                let mut r = Recording::default();
+                r.late = Seen::begin();
+                r.heap_spans[0] = Some((start, start + u64::from(late::SLOTS) * STEP, STEP, twin));
+                r.roots[1] = vec![Root::Table(start + u64::from(first) * STEP)];
+                let (mut bytes, mut fixes) = (Vec::new(), ArgFixes::new());
+                if by_plan {
+                    assert_eq!(r.arguments_by_plan(&p, 0, true, &mut bytes, &mut fixes, true), Some(true));
+                } else {
+                    assert!(r.arguments_into_as(&p, 0, true, &mut bytes, &mut fixes, false));
+                }
+                // (Put off with `VICTORY_MIRROR_PUT_OFF=1` where BUILDING was busy: made as the sync before a submission does.)
+                twin.sync_put_off();
+                let changed = [first, first + 1].map(|slot| twin.needs_mirror(slot, start + u64::from(slot) * STEP));
+                assert_eq!(changed, [true, false], "by the plan: {by_plan}, first slot {first}");
+            }
+            slot_run::FORCED.set(None);
+        });
+    }
+
     /// mac (`VICTORY_ATOMIC_TEXTURES`): the texture a program does atomic
     /// operations in is the one the title's record of its slot names when the
     /// arguments are made, by its format and size; a slot that names none is
@@ -6614,6 +7418,7 @@ mod tests {
             compute: true,
             mesh: false,
             handle: 0,
+            shared: None,
             threads: [1; 3],
             depth: 0,
             wire: None,
@@ -6718,8 +7523,9 @@ mod tests {
         let written = |format| if array { [format, 5, 0, 0, 1, 0, 0, 0, 0, 0] } else { [format, 4, 0, 0, 0, 0, 0, 0, 0, 0] };
         let read = |format| if array { [format, 5, 0x1688, 0, 0, 1, 0, 1, 0, 0] } else { [format, 4, 0x1688, 0, 0, 1, 0, 0, 0, 0] };
         let entry = |resource, desc: [u32; 10], unordered| crate::descriptor::metal::texture_entry_for_test(resource, &desc, unordered);
-        for on in [false, true] {
+        for (on, room) in [(false, 0), (false, 1), (true, 0)] {
             FORCED.set(Some(on));
+            crate::metal::atomic_room::FORCED.set(Some(room));
             // Made one after another: 1, 3 and 5 are marked, those around them keep what they were cleared to.
             let masks = [(); 7].map(|_| crate::resource::test_target_written(W.into(), H, R8_UINT));
             let kept = masks.map(|t| crate::metal::texture::texture(t).expect("a texture"));
@@ -6771,7 +7577,10 @@ mod tests {
             let of = |i: usize| &got[i * TEXELS..][..TEXELS];
             let lost = [1, 3, 5].map(|i| of(i).iter().enumerate().filter(|&(k, &v)| v != 1 << (k as u32 % W % 8)).count());
             let beside = [0, 2, 4, 6].map(|i| of(i).iter().filter(|&&v| v != 85).count());
-            println!("{name}: switch {on}: of {TEXELS} texels wrong in the marked textures {lost:?}, changed in those beside them {beside:?}");
+            println!("{name}: switch {on}, room {room}: of {TEXELS} texels wrong in the marked textures {lost:?}, changed in those beside them {beside:?}");
+            // `VICTORY_METAL_ATOMIC_ROOM=1`: each lies alone, with room behind it, and none beside it is written.
+            assert!(kept.iter().all(|t| t.room_apart().is_some_and(|r| r >= 4 * TEXELS as u64) == (room != 0)), "{name}: room {room}");
+            assert!(room == 0 || beside == [0; 4], "{name}: room {room}: {beside:?}");
             if !on {
                 continue;
             }
@@ -6813,6 +7622,7 @@ mod tests {
             assert!(std::array::from_fn::<_, 4, _>(|i| after[i] - before[i]).iter().zip([2, 1, 1, 1]).all(|(&n, least)| n >= least), "{name}: {before:?} {after:?}");
         }
         FORCED.set(None);
+        crate::metal::atomic_room::FORCED.set(None);
         for p in made {
             m.release(p.handle);
         }

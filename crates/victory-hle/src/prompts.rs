@@ -16,6 +16,11 @@
 //! of it is kept here. Prompts do not follow rebinding; they follow a device
 //! change only from the next load of the icon movie (`hook::Pick`), and the
 //! title's animated prompts keep their own pictures.
+//!
+//! With `VICTORY_MOUSE=full` the same hook adds pictures of the keys and the
+//! mouse to the icon movie ([`keys`], from larp-macos), whatever
+//! `VICTORY_PROMPTS` says of the pad's. `crate::full` has the prompts show
+//! them, and those do follow the player's keys and the device in use.
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
@@ -37,6 +42,10 @@ mod font;
 #[cfg(windows)]
 #[path = "prompts/hook.rs"]
 pub mod hook;
+#[path = "prompts/keys.rs"]
+pub mod keys;
+#[path = "prompts/mouse_icons.rs"]
+mod mouse_icons;
 #[path = "prompts/pad.rs"]
 pub mod pad;
 #[path = "prompts/playstation.rs"]
@@ -83,9 +92,8 @@ pub struct HookOffsets {
     pub string_assign: CodeOffset,
     /// The UI runtime's `ApplicationDomain.getDefinition(name)`, through
     /// which the title's movies look up each icon's class as they show it.
-    pub class_lookup: CodeOffset,
     /// Its first instructions, whole, with no relative operand.
-    pub class_lookup_entry: &'static [u8],
+    pub class_lookup: victory_loader::title_code::Code,
 }
 
 /// Series X 1.0.2.1 (vodka-macos `crates/larp-game/src/lib.rs`, build
@@ -94,12 +102,8 @@ pub struct HookOffsets {
 pub const SERIES_1_0_2_1: HookOffsets = HookOffsets {
     movie_address_builder: PointerOffset(0x62f_3388),
     string_assign: CodeOffset(0xeb_ba60),
-    class_lookup: CodeOffset(0x58f_2b90),
-    // push rsi; push rdi; push rbx; sub rsp, 0x60; mov eax, [rsp+0xa0]: the
-    // 14 bytes the absolute jump covers (read from our executable, 13 Dec).
-    class_lookup_entry: &[
-        0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60, 0x8B, 0x84, 0x24, 0xA0, 0x00, 0x00, 0x00,
-    ],
+    // As many bytes as the absolute jump covers.
+    class_lookup: victory_loader::title_code::Code { at: 0x58f_2b90, len: 14, hash: "890d514ea42f0da6" },
 };
 
 /// What `VICTORY_PROMPTS` asks for.
@@ -123,8 +127,9 @@ fn asked(value: Option<&str>) -> Asked {
 }
 
 /// With `VICTORY_PROMPTS=playstation` or `auto`, places the hook that
-/// redraws the title's button pictures as PlayStation symbols; the lines to
-/// log. Nothing changes without it.
+/// redraws the title's button pictures as PlayStation symbols; with
+/// `VICTORY_MOUSE=full` the same hook, for the pictures of the keys. The lines
+/// to log. Nothing changes without them.
 ///
 /// # Safety
 /// The title image of `size` bytes at `base` (Series 1.0.2.1) stays mapped
@@ -132,15 +137,26 @@ fn asked(value: Option<&str>) -> Asked {
 #[cfg(windows)]
 pub unsafe fn at_start(base: usize, size: usize) -> Vec<String> {
     let asked = asked(std::env::var("VICTORY_PROMPTS").ok().as_deref());
+    // The mode itself comes later; without it the hook adds nothing.
+    let keys = crate::mouse::full_asked();
     let pick: hook::Pick = match asked {
+        Asked::Xbox if keys => {
+            // SAFETY: as this function's contract.
+            return unsafe { for_the_keys_alone(base, size) };
+        }
         Asked::Xbox => return Vec::new(),
         Asked::PlayStation => Box::new(|| Some(Style::PlayStation)),
         Asked::Auto => {
             if !crate::modules::gameinput::dualsense_wanted() {
-                return vec![
+                let mut lines = vec![
                     "VICTORY_PROMPTS=auto needs VICTORY_DUALSENSE=1 (a pad read over HID); the title's Xbox pictures stay"
                         .into(),
                 ];
+                if keys {
+                    // SAFETY: as this function's contract.
+                    lines.extend(unsafe { for_the_keys_alone(base, size) });
+                }
+                return lines;
             }
             Box::new(|| crate::modules::gameinput::playstation_pad_open().then_some(Style::PlayStation))
         }
@@ -154,6 +170,19 @@ pub unsafe fn at_start(base: usize, size: usize) -> Vec<String> {
         Err(why) => format!("not installed, the title's Xbox pictures stay: {why}"),
     };
     vec![line]
+}
+
+/// The hook with no look of its own for the pad, for `VICTORY_MOUSE=full`.
+///
+/// # Safety
+/// As [`at_start`].
+#[cfg(windows)]
+unsafe fn for_the_keys_alone(base: usize, size: usize) -> Vec<String> {
+    // SAFETY: the caller's promise.
+    vec![match unsafe { hook::install(base, size, SERIES_1_0_2_1, Vec::new(), Box::new(|| None)) } {
+        Ok(how) => format!("pictures of the keys beside the title's Xbox ones (VICTORY_MOUSE=full): {how}"),
+        Err(why) => format!("NO pictures of the keys (VICTORY_MOUSE=full): {why}"),
+    }]
 }
 
 /// The icon numbers and the gamepad controls each one pictures: the
@@ -512,12 +541,13 @@ fn cap() -> Contour {
 }
 
 /// The labels of `keys` placed in the cell, from `glyphs`: in one row, or
-/// in two rows of two keys for four. `None` when a character has no glyph.
+/// in two rows of two keys for four; the lines of a single one under each
+/// other. `None` when a character has no glyph.
 fn label(keys: &[&str], glyphs: &HashMap<char, Glyph>) -> Option<Vec<Contour>> {
-    let rows: Vec<String> = if keys.len() == 4 {
-        keys.chunks(2).map(<[&str]>::concat).collect()
-    } else {
-        vec![keys.concat()]
+    let rows: Vec<String> = match keys {
+        [lines] => lines.lines().map(str::to_owned).collect(),
+        [_, _, _, _] => keys.chunks(2).map(<[&str]>::concat).collect(),
+        _ => vec![keys.concat()],
     };
     // Each row's contours, x from the row's start, y down from the first
     // row's baseline.
@@ -1900,6 +1930,7 @@ mod tests {
 
     #[test]
     fn the_class_lookup_entry_is_the_length_of_the_hooks_jump() {
-        assert_eq!(super::SERIES_1_0_2_1.class_lookup_entry.len(), 14);
+        assert_eq!(super::SERIES_1_0_2_1.class_lookup.len, 14);
+        crate::title_image::known("the class lookup", &super::SERIES_1_0_2_1.class_lookup);
     }
 }

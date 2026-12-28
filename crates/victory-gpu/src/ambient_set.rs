@@ -124,6 +124,43 @@ pub(crate) fn open_steps(seconds: f32, fall: f32) -> [f32; 2] {
     [1.0 - (-seconds).exp(), seconds / fall.max(1.0)]
 }
 
+/// `VICTORY_AMBIENT_OPEN_CAP=<times>[,<seconds>]` (mac: off unless set; with
+/// `VICTORY_AMBIENT_OPEN` only): the open sky's light is at most `times` the
+/// slow mean of the light the surfaces in view send out. That mean is
+/// followed upwards within a second, as the measure is, and downwards over
+/// `seconds` (5 when left out): a look at a dark wall in the street is short.
+/// Nothing, `off` or 0 times is no bound.
+///
+/// Why: the measure takes `fall` seconds to go once the open is out of sight
+/// (150 as chosen), and all that while a room gets the street's light. In a
+/// tester's cafe (26 December, issue 16) the scene's mean fell from 1.76 with
+/// 8 of the sky's light added to 0.38 with none; out of doors it stood at 9 to
+/// 13 with 24 added. Twice the mean leaves the street about three quarters of
+/// that (a dark view there a third to a half), and the cafe near 1 after 40
+/// seconds.
+///
+/// The mean has the added light in it: about 0.17 of it in the cafe, about
+/// 0.04 in the street (two of the tester's runs over one way, with the light
+/// and without). So twice the mean feeds a third of the light back in the
+/// cafe, and it settles at one and a half times what the scene alone gives; in
+/// the street hardly any. Where the surfaces in view send out
+/// half of it or more (a white room) the bound would hold nothing, and the
+/// light is what it is without the switch, never more.
+pub(crate) fn open_cap(value: Option<&str>) -> Option<[f32; 2]> {
+    let value = value.map(str::trim).filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("off"))?;
+    let mut cap = [0.0, 5.0];
+    overlay(&mut cap, Some(value));
+    let [times, seconds] = cap;
+    (times > 0.0 && times.is_finite() && seconds.is_finite()).then_some([times, seconds.max(0.1)])
+}
+
+/// What the bound of [`open_cap`] is given at a pass that counts for
+/// `seconds`: the times, and the share of the way down the mean is followed;
+/// zeros for no bound.
+pub(crate) fn open_bound(cap: Option<[f32; 2]>, seconds: f32) -> [f32; 2] {
+    cap.map_or([0.0; 2], |[times, slow]| [times, 1.0 - (-seconds.clamp(0.001, 1.0) / slow).exp()])
+}
+
 /// Replaces the first values of `to` by those of the comma list `value`
 /// that read as numbers, each in its place.
 fn overlay(to: &mut [f32], value: Option<&str>) {
@@ -479,6 +516,40 @@ mod tests {
         assert!((open_steps(1.0, 150.0)[1] * 150.0 - 1.0).abs() < 1e-6, "all of it is gone after `fall` seconds");
         assert_eq!(open_steps(30.0, 90.0), open_steps(1.0, 90.0));
         assert_eq!(open_steps(0.0, 90.0), open_steps(0.001, 90.0));
+    }
+
+    /// The bound of the open sky's light is none unless asked for, and by the
+    /// tester's figures it leaves the street its light and the cafe little.
+    #[test]
+    fn the_open_skys_light_is_bound_by_the_scenes() {
+        for none in [None, Some(""), Some("off"), Some("0"), Some("-2"), Some("nan"), Some("inf"), Some("2,inf")] {
+            assert_eq!(open_cap(none), None, "{none:?}");
+        }
+        assert_eq!(open_cap(Some("2")), Some([2.0, 5.0]));
+        assert_eq!(open_cap(Some(" 1.5, 20 ")), Some([1.5, 20.0]));
+        assert_eq!(open_cap(Some("2,0")), Some([2.0, 0.1]));
+        assert_eq!(open_bound(None, 0.05), [0.0; 2]);
+        let [times, once] = open_bound(Some([2.0, 5.0]), 0.05);
+        let [_, twice] = open_bound(Some([2.0, 5.0]), 0.1);
+        assert_eq!(times, 2.0);
+        assert!((1.0 - (1.0 - once).powi(2) - twice).abs() < 1e-6, "by the clock, not by the frame");
+
+        // A scene that sends out `alone` and `part` of what is added, from the
+        // street's 24: where it is after `seconds` at 20 frames a second.
+        let after = |alone: f32, part: f32, asked: f32, seconds: u32| {
+            let [times, ease] = open_bound(Some([2.0, 5.0]), 0.05);
+            let (mut mean, mut added) = (12.0f32, 24.0f32);
+            for _ in 0..seconds * 20 {
+                let now = alone + part * added;
+                mean += (now - mean) * if now > mean { 1.0 } else { ease };
+                added = asked.min(times * mean);
+            }
+            added
+        };
+        assert!((17.0..19.0).contains(&after(8.2, 0.04, 24.0, 60)), "the street: {}", after(8.2, 0.04, 24.0, 60));
+        assert!((7.0..9.0).contains(&after(3.5, 0.04, 24.0, 60)), "a dark view of it: {}", after(3.5, 0.04, 24.0, 60));
+        assert!(after(0.38, 0.17, 24.0, 40) < 1.5, "the cafe: {}", after(0.38, 0.17, 24.0, 40));
+        assert!(after(0.38, 0.8, 24.0, 40) <= 24.0, "a white room: as without");
     }
 
     /// Programs are known by the start of their name, anywhere in the

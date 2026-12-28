@@ -227,9 +227,14 @@ mod device_type {
         size: *mut u32,
     ) -> u32 {
         if key != oem() {
-            return host!("advapi32.dll", "RegQueryValueExW": extern "system" fn(
-                Key, *const u16, *mut u32, *mut u32, *mut u8, *mut u32,
-            ) -> u32)(key, name, reserved, kind, data, size);
+            let ask = |kind, data, size| {
+                host!("advapi32.dll", "RegQueryValueExW": extern "system" fn(
+                    Key, *const u16, *mut u32, *mut u32, *mut u8, *mut u32,
+                ) -> u32)(key, name, reserved, kind, data, size)
+            };
+            // A read of the computer's name is counted there.
+            return crate::modules::computer_name::value(name, kind, data, size, ask)
+                .unwrap_or_else(|| ask(kind, data, size));
         }
         if !is(name, VALUE) {
             return FILE_NOT_FOUND;

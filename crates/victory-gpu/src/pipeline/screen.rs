@@ -75,9 +75,12 @@ impl Waits {
     /// How much longer a screen pass may be waited for after `presents`
     /// presents; `None` when it waits as the other pipelines do.
     fn left(&mut self, presents: u64, now: Instant, budget: Duration) -> Option<Duration> {
-        if self.late {
-            return None;
-        }
+        if self.late { None } else { self.left_late(presents, now, budget) }
+    }
+
+    /// [`Self::left`] also while a wait that ran out keeps the others short
+    /// (mac, `VICTORY_ONE_TIME_DRAWS`: [`super::once`]). The end is one for both.
+    fn left_late(&mut self, presents: u64, now: Instant, budget: Duration) -> Option<Duration> {
         let end = match self.window {
             Some((p, end)) if p == presents => end,
             _ => {
@@ -116,9 +119,11 @@ fn waits() -> std::sync::MutexGuard<'static, Waits> {
 }
 
 /// How much longer a screen pass may be waited for before the next present;
-/// `None` when it waits as the other pipelines do.
-pub(super) fn left(presents: u64) -> Option<Duration> {
-    waits().left(presents, Instant::now(), budget()?)
+/// `None` when it waits as the other pipelines do. `once`: a draw the title
+/// makes once, which another pipeline's late wait does not cut short.
+pub(super) fn left(presents: u64, once: bool) -> Option<Duration> {
+    let (budget, now) = (budget()?, Instant::now());
+    if once { waits().left_late(presents, now, budget) } else { waits().left(presents, now, budget) }
 }
 
 /// A screen pass was queued.
@@ -211,6 +216,21 @@ mod tests {
         assert_eq!(w.left(3, t, budget), None);
         assert!(w.made());
         assert_eq!(w.left(4, t, budget), Some(budget));
+    }
+
+    /// A draw the title makes once has the long wait in a late spell too,
+    /// and shares its end with the others' before the same present.
+    #[test]
+    fn a_one_time_draw_waits_long_in_a_late_spell() {
+        let (mut w, t, budget) = (new(), Instant::now(), Duration::from_secs(15));
+        let s = Duration::from_secs;
+        w.open = 2;
+        assert_eq!(w.left(1, t, budget), Some(budget));
+        assert!(w.ran_out());
+        assert_eq!(w.left_late(1, t + s(5), budget), Some(s(10)));
+        assert_eq!(w.left_late(1, t + s(15), budget), None);
+        assert_eq!(w.left(2, t + s(16), budget), None);
+        assert_eq!(w.left_late(2, t + s(16), budget), Some(budget));
     }
 
     /// A pipeline made just as its wait ends leaves nothing late.

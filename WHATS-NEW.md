@@ -1,8 +1,26 @@
-# What's new in ForjaVI
+# What's new
 
-ForjaVI builds on ApplePickerVI's `main-mac` branch, which runs VIctory on Apple Silicon. It starts from VIctory for macOS (Wine plus D3DMetal) and adds fixes from the Windows forks that already run the game well. Every change is tested on one MacBook Pro (M4 Pro, 48 GB) with the Xbox Series X profile.
+Every version of ZverDVD, the newest first. The oldest entries, at the bottom, are the history of ForjaVI, the project it is a fork of. How to install and play: [README](README.md).
 
-This repository has source code only. It contains nothing from the game. Bring your own copy of the game and build the code yourself.
+## ZverDVD 0.6.0 (28 December 2026)
+
+This version is about speed, as 0.5.0 promised, and about playing without building anything.
+
+- **Faster in every mode.** On an M1 Max, in the benchmark: Quality 21.4 fps at 1080p, Recommended 23.0 (46.0 on screen with generated frames), Balanced 24.4, Speed 25.4. The tables are in the README.
+- **The modes have new names and sizes.** Recommended ("i just want to play now" before) draws 1152x648 (1024x576 on a Mac with 24 GB or less) and shows 1664x936; Quality (Max) 1280x720 and 1920x1080; Balanced (Pro) 1024x576 and 1664x936; Speed (Pro at 720p) 896x504 and 1664x936. Settings of 0.5.0 go over by themselves. In Recommended the generated frames can be turned off now; they are on unless you do. That mode has not been driven with them off yet.
+- **A ready-made engine for macOS 27 and newer.** The launcher downloads it whole and takes Apple's files from the Game Porting Toolkit (4.0 beta 4 or newer) that you download yourself. Nothing of the game and nothing of Apple's is in it. Its sources, Wine's among them, lie beside it on the release page. On macOS 15 to 26 build from source as before.
+- **ARM64.** On macOS 27 and newer the port runs in an ARM64 Wine 11.23, and our program itself is ARM64 code. With mouse and keyboard its x86-64 build is still used.
+- **Shorter shaders and fewer passes.** Clean-up of the translated programs, one check of a buffer's length instead of one before every read, fewer barriers, short blur passes inside the open compute encoder. They were measured together, not apart.
+- **Less memory held.** Shader containers stay on disk until they are translated, and unused textures and buffers are let go earlier.
+- **Picture fixes:** light that flickers on concrete, beams and guard rails, dark stripes in the sun's shadows, rings on concrete roads in the headlights.
+- **Shadows of the sun:** half of the lines in a shadow tile were lost in translation. That is corrected in the translated programs, but we have not looked at it in the game yet: watch the shadows through car windows and at their edges, and tell us if something is wrong.
+- **Mouse and keyboard, a first version** (in the launcher under **Controls**): the camera, the menus, the map and the whole game by keyboard and mouse. It has not been tried in the game as much as the pad has: please tell us what is wrong.
+- **Privacy:** the game no longer sees your Mac's name.
+- **The launcher:** a new look and a new song (off by default), Ukrainian beside English, Russian and Portuguese, and under Advanced a line on every switch the mode sets.
+
+**Known: the sound** can break up and stutter, and with the car radio on it is easiest to hear. We have not found a simple and exact fix, and looking further into it is not our first priority: frame rate and picture come first. If you fix it, we will be grateful for a pull request; if nobody does, we will do it ourselves a little later.
+
+**The first run after the update translates every shader again**: some minutes of stutter, once. Judge the second run.
 
 ## ZverDVD 0.5.0 (25 December 2026)
 
@@ -10,7 +28,7 @@ There is a new launcher. Pick **i just want to play now**, press **Play**, and e
 
 A lot of this version went into the picture and into memory. Frame generation has been improved: movement looks cleaner, and there are fewer trails behind moving objects. The picture bugs we found since the last version have been cleaned up, and HDR has been added for displays that support it, together with frame generation. The game also takes less memory than before: it kept things it no longer needed, and now it lets them go, so a long session should be easier on your Mac. The rest is small fixes here and there.
 
-Most of the new switches are in the Max and Pro profiles too. The first mode was driven on an M1 Max with 32 GB, 13 minutes started from Terminal and 5 minutes from the new launcher; Max, Pro and the first mode's own set for Macs with 24 GB or less have run in the benchmark only, on the same Mac. If something goes wrong with the launcher, start the game from Terminal (README, How to run).
+Most of the new switches are in the Max and Pro profiles too. The first mode was driven on an M1 Max with 32 GB, 13 minutes started from Terminal and 5 minutes from the new launcher; Max, Pro and the first mode's own set for Macs with 24 GB or less have run in the benchmark only, on the same Mac. If something goes wrong with the launcher, start the game from Terminal ([Using ZverDVD](docs/USAGE.md)).
 
 Max and Pro run at the same speed as in 0.4.0: the frame rates of 0.5.0 are in the README. The next update is about speed. If the light flickers with HDR on, turn HDR off and tell us.
 
@@ -46,7 +64,7 @@ The first run after the update translates every shader again: some minutes of st
 - **The launcher has two profiles, Max and Pro**, and a performance test. Pro has run on an M1 Max only, not yet on a Mac with 16 GB.
 - **The speed set of 22 and 23 December is in the profile.** The largest part is `VICTORY_THREAD_PRIORITY=record_high`, the title's recording threads one step above our own pools: frame 59.0 → 53.2 ms in one Rush Hour run, by halves (it ended before the motorway). With it `VICTORY_HEAP_SYNC_TYPED=1` (frame −1.1 ms, 95 % between −2.3 and 0) and `VICTORY_SLEEP_ZERO_SKIP=2` (recording −0.6 ms, the frame within noise).
 - **Known:** on the motorway streaming reads take longer with the new thread priority. Three full runs with diagnostics on had pauses of the world of 0.1 to 0.7 s there; five clean runs had none longer than about 0.1 s by the scenario's clock. `VICTORY_THREAD_PRIORITY=record_all_pool` is the value of before, for a Mac with fewer performance cores where the world loads slowly. In **Pro** at 720p the new one gave 23.1 fps against 21.1.
-- **Rush Hour, VODKA's benchmark, is our standard from now on.** The README's frame rates come from it alone; what was measured before is kept there under *Earlier measurements*.
+- **Rush Hour, VODKA's benchmark, is our standard from now on.** The README's frame rates come from it alone; what was measured before is kept in [Measurements](docs/MEASUREMENTS.md).
 
 ## Picture fixes to try (22 December 2026)
 

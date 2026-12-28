@@ -108,6 +108,9 @@
 //! heaps, so only the ceiling is implemented. A change whose name is found takes
 //! that texture with no buffer, read, detiling or upload ([`wants_reads`]).
 //!
+//! **Levels that did not arrive** are read again by the next growth with
+//! `VICTORY_MIP_GAP_REPAIR=1` ([`gap`]).
+//!
 //! **Loaded handles** (a third kind, a loaded texture's from its place
 //! to its release) are stage two of the port and not built: their calls
 //! here answer that there is none ([`hand_out_loaded`]).
@@ -122,6 +125,9 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(any(windows, test))]
 mod bands;
+pub mod gap;
+#[cfg(all(windows, test))]
+mod gap_tests;
 #[cfg(all(windows, test))]
 mod gpu_tests;
 
@@ -266,6 +272,12 @@ struct Change {
     found_hashes: Option<Arc<Hashes>>,
     /// With [`kept_check`]: the hashes of the pieces its reads brought.
     hashes: Hashes,
+    /// mac ([`gap`]): one of its reads failed or brought none of its levels:
+    /// it will not hold them all.
+    lost: bool,
+    /// mac ([`gap`]): it was asked to bring levels again that the title
+    /// counts as held.
+    again: bool,
 }
 
 /// A handle's record.
@@ -289,6 +301,8 @@ struct Record {
     /// Changes not complete, oldest first.
     changes: VecDeque<Change>,
     next_change: u64,
+    /// mac: levels that did not arrive ([`gap`]).
+    gap: gap::Gap,
     /// With `range.cpu_read`: level 0's slices detiled so far, and the
     /// image once they all are.
     cpu_slices: BTreeMap<u32, Vec<u8>>,
@@ -495,6 +509,17 @@ fn record_in(slots: &mut [Slot], handle: u64) -> Result<&mut Record, usize> {
 /// with the store's texture of its name if it has one (no read), else a
 /// texture of its own.
 fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
+    open_change_with(store, r, first, new, Hosted::for_handle);
+}
+
+/// [`open_change`], a texture of its own described by `describe`.
+fn open_change_with(
+    store: &mut Store,
+    r: &mut Record,
+    first: u32,
+    new: (u32, u32),
+    describe: impl FnOnce(&Shape) -> Option<Arc<Hosted>>,
+) {
     let shape = mipcard::handle_shape(&r.key, first);
     let name = r.range.content.filter(|_| !r.range.cpu_read).map(|c| Name { path: c.path, index: c.index, first });
     let found = match (&shape, name) {
@@ -503,7 +528,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
     };
     let (hosted, found, found_hashes) = match found {
         Some((hosted, hashes)) => (Some(hosted), true, hashes),
-        None => (shape.as_deref().and_then(Hosted::for_handle), false, None),
+        None => (shape.as_deref().and_then(describe), false, None),
     };
     if shape.is_none() {
         premise(PLACE, || {
@@ -531,6 +556,8 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         found,
         found_hashes,
         hashes: Hashes::new(),
+        lost: false,
+        again: false,
     });
 }
 
@@ -558,6 +585,7 @@ pub fn hand_out(range: &Range) -> u64 {
         target: range.first,
         changes: VecDeque::new(),
         next_change: 0,
+        gap: gap::Gap::new(),
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
         loaded: None,
@@ -619,16 +647,39 @@ fn free(m: &mut Mips, handle: u64) {
 /// shows its levels as before until the change is complete. A change may be
 /// opened while an earlier one of the handle still waits for its reads: they
 /// complete in the order they were opened.
-pub fn set_levels(handle: u64, first: u32) {
+///
+/// `Some(end)` (mac, `VICTORY_MIP_GAP_REPAIR=1`, [`gap`]): the handle will
+/// not hold every level the title counts as held before this change, and the
+/// change's reads are to bring the levels from `first` up to `end`: those of
+/// a growth from the levels from `end` on. `None`: the reads as the title
+/// cuts them.
+pub fn set_levels(handle: u64, first: u32) -> Option<u32> {
     with_mips(|m| {
         if let Err(kind) = mip_record(m, handle).map(|_| ()) {
-            return premise(kind, || format!("set_levels({handle:#x}, {first})"));
+            premise(kind, || format!("set_levels({handle:#x}, {first})"));
+            return None;
         }
-        let Ok(r) = record_in(&mut m.slots, handle) else { return };
-        let before = r.target;
-        add(if first < before { GROWN } else { SHRUNK }, 1);
-        open_change(&mut m.store, r, first, (first, before.max(first)));
-    });
+        let Ok(r) = record_in(&mut m.slots, handle) else { return None };
+        set_levels_in(&mut m.store, r, first, Hosted::for_handle)
+    })
+}
+
+/// [`set_levels`] of the record `r`, the change's own texture described by
+/// `describe`.
+fn set_levels_in(
+    store: &mut Store,
+    r: &mut Record,
+    first: u32,
+    describe: impl FnOnce(&Shape) -> Option<Arc<Hosted>>,
+) -> Option<u32> {
+    let before = r.target;
+    add(if first < before { GROWN } else { SHRUNK }, 1);
+    let end = if r.gap.on { gap::brought_to(r, first) } else { before.max(first) };
+    open_change_with(store, r, first, (first, end), describe);
+    let c = r.changes.back_mut()?;
+    // (A change answered from the store reads nothing.)
+    c.again = end > before.max(first) && !c.found;
+    c.again.then_some(end)
 }
 
 /// Whether the front end makes the storage reads of the handle's open
@@ -770,6 +821,7 @@ pub fn release(handle: u64) {
         }
         add(RELEASED, 1);
         if let Ok(r) = record_in(&mut m.slots, handle) {
+            gap::released(r);
             let_go(&mut m.store, r);
         }
         free(m, handle);
@@ -995,6 +1047,7 @@ pub fn landed(into: Destination, ok: bool) {
             return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
         }
         // (Nothing to detile: the change goes on without it.)
+        c.lost = true;
         c.open -= 1;
         advance(&mut m.store, handle, r);
         None
@@ -1079,6 +1132,7 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
+        c.lost |= d.misplaced || d.done.is_empty();
         c.done.extend(d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
@@ -1354,11 +1408,27 @@ fn cpu_image_of(r: &mut Record, shape: &Shape) -> Option<CpuImage> {
 /// Completes `r`'s changes that are complete, oldest first: each only once
 /// the one before it is.
 fn advance(store: &mut Store, handle: u64, r: &mut Record) {
+    advance_with(store, handle, r, &mut exchange, &gap::SHORT);
+}
+
+/// [`advance`], a change's texture shown by `show` ([`exchange`]) and the
+/// handles left short of levels counted in `counts` ([`gap::SHORT`]).
+fn advance_with(store: &mut Store, handle: u64, r: &mut Record, show: &mut impl Show, counts: &gap::Counts) {
     while r.changes.front().is_some_and(|c| c.issued && c.open == 0) {
         let Some(c) = r.changes.pop_front() else { break };
-        complete(store, handle, r, c);
+        // (A change with no texture shows nothing, as before it.)
+        let textured = c.shape.is_some() && c.hosted.is_some();
+        let (first, brought, again) = (c.first, c.found || c.new.0 < c.new.1, c.again);
+        complete(store, handle, r, c, show);
+        if r.gap.on && textured {
+            gap::completed(r, first, brought, again, counts);
+        }
     }
 }
+
+/// What makes a texture a handle's: [`exchange`], or a test's.
+trait Show: FnMut(u64, &Record, u32, Arc<Shape>, Arc<Hosted>, Option<std::time::Instant>, Vec<Op>) {}
+impl<F: FnMut(u64, &Record, u32, Arc<Shape>, Arc<Hosted>, Option<std::time::Instant>, Vec<Op>)> Show for F {}
 
 /// The change `c` of `handle` is complete: the levels it keeps are copied on
 /// the card from the texture the handle shows into its own, which the
@@ -1367,8 +1437,16 @@ fn advance(store: &mut Store, handle: u64, r: &mut Record) {
 /// holds every piece of its levels; the texture shown before is let go
 /// ([`Store::release`]). A change found in the store shows its texture with
 /// no copy (module comment, "Kept textures": the order).
-fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
+fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change, show: &mut impl Show) {
     let (Some(shape), Some(hosted)) = (c.shape, c.hosted) else { return };
+    // mac (`VICTORY_MIP_GAP_REPAIR=1`): a texture Metal did not make has no
+    // level to show: a complete one shown before it stays.
+    if hosted.unmade() && gap::stays(r, c.first, false, false, &hosted) {
+        if let (true, Some(name)) = (c.found, c.name) {
+            store.release(name, &hosted);
+        }
+        return;
+    }
     if c.found {
         let Some(name) = c.name else { return };
         // The texture it shows already: the change's hold is let go.
@@ -1376,7 +1454,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             store.release(name, &hosted);
             return;
         }
-        exchange(handle, r, c.first, shape.clone(), hosted.clone(), None, Vec::new());
+        show(handle, r, c.first, shape.clone(), hosted.clone(), None, Vec::new());
         if let (Some(old_name), Some((_, _, old))) = (r.shown_name, &r.shown) {
             store.release(old_name, old);
         }
@@ -1386,10 +1464,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == victory_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = gap::missing(layout, c.new, &c.done);
     if missing > 0 {
         premise(PLACE, || {
             format!(
@@ -1403,6 +1478,11 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     if c.new.0 == c.new.1 && r.shown.as_ref().is_some_and(|(first, ..)| *first == c.first) {
         return;
     }
+    // mac (`VICTORY_MIP_GAP_REPAIR=1`): a drop to levels the complete texture
+    // shown never got: there is nothing to copy them from, and it stays.
+    if c.new.0 == c.new.1 && gap::stays(r, c.first, true, false, &hosted) {
+        return;
+    }
     // Whether it will hold every piece of its levels, and their hashes.
     let mut whole = missing == 0;
     let mut hashes = c.hashes;
@@ -1411,7 +1491,8 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     if !kept.is_empty() {
         match &r.shown {
             Some((_, _, old)) => {
-                whole &= r.shown_whole;
+                // (mac: with the switch of [`gap`], one Metal did not make has no level to copy.)
+                whole &= r.shown_whole && !(r.gap.on && old.unmade());
                 let mut pieces = Vec::new();
                 let mut lacking = 0;
                 let mut bytes = 0;
@@ -1447,7 +1528,13 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             }
         }
     }
-    exchange(handle, r, c.first, shape.clone(), hosted.clone(), (c.new.0 < c.new.1).then_some(c.asked), ops);
+    // mac (`VICTORY_MIP_GAP_REPAIR=1`): never a hole in the place of a complete
+    // coarser texture. The title's level stays the handle's target: a later
+    // change may still fill the hole or drop the fine levels.
+    if gap::stays(r, c.first, false, whole, &hosted) {
+        return;
+    }
+    show(handle, r, c.first, shape.clone(), hosted.clone(), (c.new.0 < c.new.1).then_some(c.asked), ops);
     let hashes = kept_check().then(|| Arc::new(hashes));
     let indexed = match c.name {
         Some(name) if whole => store.enter(name, r.key, &hosted, hashes.clone()).then_some(name),
@@ -2142,6 +2229,10 @@ pub(crate) fn line(frames: u64) {
         let all: Vec<String> =
             wrong.iter().zip(PREMISE_NAMES).filter(|(n, _)| **n > 0).map(|(n, name)| format!("{name} {n}")).collect();
         tracing::warn!("mip handles: premises found wrong since the start (each said once): {}", all.join("; "));
+    }
+    // mac (`VICTORY_MIP_GAP_REPAIR=1`): levels that did not arrive.
+    if let Some(line) = gap::line() {
+        tracing::info!("{line}");
     }
 }
 

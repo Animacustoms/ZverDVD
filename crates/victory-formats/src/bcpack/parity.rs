@@ -415,3 +415,92 @@ fn fnv(bytes: &[u8]) -> u64 {
         (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
     })
 }
+
+/// HybridMac's decoder (`bcpack::hybrid`, run by `VICTORY_BCPACK_FAST=check` beside the two) on damaged streams,
+/// with the last byte of the stream and the last byte of the destination each on the byte before a page that may
+/// not be touched: whatever it makes of a stream, it reads and writes nothing past them (a fault ends the test).
+/// A stream that is whole gives the library's bytes. Nina's (her reading of 4f0b87a7, 27 December 2026).
+#[cfg(windows)]
+#[test]
+fn the_third_decoder_stays_inside_its_buffers_on_damaged_streams() {
+    use crate::bcpack::hybrid;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualAlloc(at: *mut u8, size: usize, kind: u32, protect: u32) -> *mut u8;
+        fn VirtualProtect(at: *mut u8, size: usize, protect: u32, old: *mut u32) -> i32;
+        fn VirtualFree(at: *mut u8, size: usize, kind: u32) -> i32;
+    }
+    const PAGE: usize = 65536;
+    /// `bytes` of memory that end where a page that may not be touched begins.
+    struct Edge(*mut u8, usize);
+    impl Edge {
+        fn new(most: usize) -> Edge {
+            let open = most.div_ceil(PAGE) * PAGE;
+            // SAFETY: memory of this test's own; the last page is closed.
+            unsafe {
+                let at = VirtualAlloc(std::ptr::null_mut(), open + PAGE, 0x3000, 4);
+                assert!(!at.is_null());
+                let mut old = 0;
+                assert_ne!(VirtualProtect(at.add(open), PAGE, 1, &mut old), 0);
+                Edge(at, open)
+            }
+        }
+        /// The last `len` bytes before the closed page.
+        fn last(&mut self, len: usize) -> &mut [u8] {
+            assert!(len <= self.1);
+            // SAFETY: inside the open pages.
+            unsafe { std::slice::from_raw_parts_mut(self.0.add(self.1 - len), len) }
+        }
+    }
+    impl Drop for Edge {
+        fn drop(&mut self) {
+            // SAFETY: what `new` took.
+            unsafe { VirtualFree(self.0, 0, 0x8000) };
+        }
+    }
+    let pair = Pair::new();
+    let wide = hybrid::Tables::builtin().unwrap();
+    let (mut from, mut to) = (Edge::new(1 << 20), Edge::new(1 << 20));
+    let mut rng = Rng(0x5eed_0f_7e57);
+    let (mut whole, mut took, mut refused) = (0, 0, 0);
+    for (bc, mode) in [(1u8, Mode::Bc1), (3, Mode::Bc3), (5, Mode::Bc5), (6, Mode::Bc6h), (7, Mode::Bc7)] {
+        let block = if bc == 1 { 8 } else { 16 };
+        for (blocks, frag) in [(40usize, 17usize), (700, 200), (3000, 1024)] {
+            for seed in 0..3u64 {
+                let (src, _) = encode::synthetic(mode, 0xed6e + seed * 131 + blocks as u64, blocks, frag, &pair.fast.0);
+                let len = blocks * block;
+                let mut library = vec![0u8; len];
+                let library_took = decode(bc, &src, &mut library, &pair.fast).is_ok();
+                // The stream whole; cut short at places; with bytes of it changed; and asked for more blocks than it has.
+                let mut streams: Vec<(Vec<u8>, usize)> = vec![(src.clone(), len)];
+                for cut in [1usize, 2, 7, 15, 16, 17, 33, src.len() / 2, src.len().saturating_sub(17), src.len().saturating_sub(1)] {
+                    streams.push((src[..cut.min(src.len())].to_vec(), len));
+                }
+                for _ in 0..12 {
+                    let mut damaged = src.clone();
+                    for _ in 0..1 + rng.below(4) {
+                        let at = rng.below(damaged.len() as u64) as usize;
+                        damaged[at] ^= 1 << rng.below(8);
+                    }
+                    streams.push((damaged, len));
+                }
+                streams.push((src.clone(), len + 64 * block));
+                streams.push((src.clone(), block));
+                for (n, (stream, len)) in streams.iter().enumerate() {
+                    from.last(stream.len()).copy_from_slice(stream);
+                    let out = to.last(*len);
+                    out.fill(0xa5);
+                    let ok = hybrid::decode_wide(bc, from.last(stream.len()), to.last(*len), &wide).is_ok();
+                    took += usize::from(ok);
+                    refused += usize::from(!ok);
+                    if n == 0 && ok && library_took {
+                        whole += 1;
+                        assert!(to.last(*len) == &library[..], "BC{bc}, {blocks} blocks: a whole stream's bytes are not the library's");
+                    }
+                }
+            }
+        }
+    }
+    // (Nothing is said of how many it takes: only that some streams are whole and alike, and that it came here.)
+    assert!(whole >= 30, "{whole} whole streams alike, {took} taken, {refused} refused");
+}

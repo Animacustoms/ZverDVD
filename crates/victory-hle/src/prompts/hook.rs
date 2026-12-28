@@ -21,14 +21,15 @@
 use std::cell::OnceCell;
 use std::ffi::{CString, c_char, c_void};
 use std::mem::offset_of;
-use std::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use victory_formats::gfx;
+use victory_loader::title_code::Code;
 
 use super::{
     Exported, HookOffsets, ICON_CLASS, LIVE_PLATFORM, LOOK_MARKERS, LOOK_PROBE, Refusal, Style,
-    font::Fonts, icon_class, icon_number, with_alternates,
+    font::Fonts, icon_class, icon_number, keys, read_icons, with_alternates,
 };
 
 /// The size of the buffer a string's text is read into: text of 511 bytes
@@ -92,7 +93,7 @@ impl TryFrom<u32> for Request {
     }
 }
 
-type BuildAddress = unsafe extern "system" fn(*mut c_void, *mut UiString, *const Location);
+type BuildAddress = unsafe extern "system" fn(*mut c_void, *mut UiString, *const Location) -> u64;
 type AssignString = unsafe extern "system" fn(*mut UiString, *const c_char);
 
 /// The title's own functions, set once before the pointer is replaced.
@@ -115,6 +116,15 @@ struct Choice {
 }
 
 static CHOICE: OnceLock<Choice> = OnceLock::new();
+
+/// The title asks [`movie_address`] for its movies.
+static PLACED: AtomicBool = AtomicBool::new(false);
+
+/// The icon movie can get pictures of ours: without this no prompt may name
+/// one.
+pub(crate) fn placed() -> bool {
+    PLACED.load(Ordering::Acquire)
+}
 
 /// The styles drawn; PlayStation symbols until the hook is placed.
 fn styles() -> &'static [Style] {
@@ -203,7 +213,15 @@ struct Kept {
     drawn: Vec<Drawn>,
     refused: Vec<(Style, Box<[u8]>)>,
     combined: Vec<Combined>,
+    keyed: Vec<Keyed>,
     stored: Vec<Stored>,
+}
+
+/// One of our copies and the same with pictures of the keys
+/// ([`keys::with_keys`]); `None`: it cannot take them.
+struct Keyed {
+    from: &'static [u8],
+    movie: Option<&'static [u8]>,
 }
 
 /// Held only to look up or change an entry: never across a call into the
@@ -212,6 +230,7 @@ static KEPT: Mutex<Kept> = Mutex::new(Kept {
     drawn: Vec::new(),
     refused: Vec::new(),
     combined: Vec::new(),
+    keyed: Vec::new(),
     stored: Vec::new(),
 });
 
@@ -298,6 +317,7 @@ pub unsafe fn install(
             assign_string: std::mem::transmute::<usize, AssignString>(assign_string),
         }
     };
+    let looks = !styles.is_empty();
     TITLE.set(title).map_err(|_| Refused::AlreadyPlaced)?;
     CHOICE.set(Choice { styles, pick }).map_err(|_| Refused::AlreadyPlaced)?;
     let hook: BuildAddress = movie_address;
@@ -311,6 +331,11 @@ pub unsafe fn install(
         slot.write_unaligned(hook as usize);
         VirtualProtect(slot.cast(), size_of::<usize>(), old, &mut old);
     }
+    PLACED.store(true, Ordering::Release);
+    if !looks {
+        // One look only, the title's own: nothing to look up in its place.
+        return Ok("they are added when the store hands the icon movie over".into());
+    }
     // Without the lookup hook, prompts follow the pad only from the icon
     // movie's next load.
     let lookup = class_lookup as ClassLookup as usize;
@@ -319,7 +344,7 @@ pub unsafe fn install(
     // instructions with no relative operand; no title thread runs, per the
     // caller.
     Ok(
-        match unsafe { detour(base, size, offsets.class_lookup.0, offsets.class_lookup_entry, lookup) } {
+        match unsafe { detour(base, size, &offsets.class_lookup, lookup) } {
             Ok(()) => "the icon movie is redrawn when the store hands it over; icons on screen follow the pad".into(),
             Err(why) => {
                 tracing::warn!(why, "prompts: icons on screen change look only when the icon movie loads again");
@@ -330,13 +355,13 @@ pub unsafe fn install(
 }
 
 /// Puts an absolute jump to `hook` over the first [`JUMP_BYTES`] of the
-/// function at `offset`, which must be `entry`; a copy of them, followed by
+/// function that begins with `entry`, which must be there; a copy of them, followed by
 /// a jump back after them, becomes the function as it was ([`CLASS_LOOKUP`]).
 ///
 /// # Safety
 ///
 /// As [`install`]; `entry` is whole instructions with no relative operand.
-unsafe fn detour(base: usize, size: usize, offset: u32, entry: &[u8], hook: usize) -> Result<(), &'static str> {
+unsafe fn detour(base: usize, size: usize, entry: &Code, hook: usize) -> Result<(), &'static str> {
     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualAlloc,
@@ -344,14 +369,17 @@ unsafe fn detour(base: usize, size: usize, offset: u32, entry: &[u8], hook: usiz
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
-    if entry.len() != JUMP_BYTES {
+    if entry.len != JUMP_BYTES {
         return Err("the lookup's entry is not the length of the jump");
     }
-    let at = inside(base, size, offset, JUMP_BYTES).ok_or("the lookup lies outside the image (another build?)")?;
+    let at = u32::try_from(entry.at)
+        .ok()
+        .and_then(|offset| inside(base, size, offset, JUMP_BYTES))
+        .ok_or("the lookup lies outside the image (another build?)")?;
     // SAFETY: inside the mapped image (checked above); nothing runs yet.
-    if unsafe { std::slice::from_raw_parts(at as *const u8, JUMP_BYTES) } != entry {
+    let Some(displaced) = (unsafe { entry.bytes_in(base) }) else {
         return Err("the lookup is not the expected code (another build?)");
-    }
+    };
     let jump = |to: usize| -> [u8; JUMP_BYTES] {
         let mut j = [0xff, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         j[6..].copy_from_slice(&(to as u64).to_le_bytes());
@@ -366,7 +394,7 @@ unsafe fn detour(base: usize, size: usize, offset: u32, entry: &[u8], hook: usiz
     // SAFETY: our page: the displaced entry, then a jump back after it;
     // made executable once written.
     unsafe {
-        std::ptr::copy_nonoverlapping(entry.as_ptr(), trampoline, JUMP_BYTES);
+        std::ptr::copy_nonoverlapping(displaced.as_ptr(), trampoline, JUMP_BYTES);
         let back = jump(at + JUMP_BYTES);
         std::ptr::copy_nonoverlapping(back.as_ptr(), trampoline.add(JUMP_BYTES), back.len());
         let mut old = 0;
@@ -631,14 +659,61 @@ fn combined(
     movie
 }
 
+/// `movie` (one of our copies) with pictures of the keys, made once.
+fn keyed(movie: &'static [u8], fonts: &OnceCell<Fonts>) -> Option<&'static [u8]> {
+    let same = |made: &Keyed| std::ptr::eq(made.from, movie);
+    if let Some(made) = kept().keyed.iter().find(|made| same(made)) {
+        return made.movie;
+    }
+    let glyph = |character| fonts.get_or_init(Fonts::open).glyph(character);
+    let with: Option<&'static [u8]> = keys::with_keys(movie, &glyph).map(|with| &*Box::leak(with.into_boxed_slice()));
+    let mut kept = kept();
+    // Drawn on another thread meanwhile.
+    if let Some(made) = kept.keyed.iter().find(|made| same(made)) {
+        return made.movie;
+    }
+    kept.keyed.push(Keyed { from: movie, movie: with });
+    drop(kept);
+    match with {
+        Some(with) => tracing::info!(bytes = with.len(), "prompts: pictures of the keys added to the icon movie"),
+        None => tracing::warn!("prompts: the icon movie got no pictures of the keys, so prompts keep the pad's"),
+    }
+    with
+}
+
+/// Puts pictures of the keys into every copy `served` of the movie
+/// `original`; where there is none (no look of ours is asked for), into one of
+/// the title's own, if it is the icon movie.
+fn add_keys(original: &[u8], served: &mut Vec<(Option<Style>, &'static [u8])>, fonts: &OnceCell<Fonts>) {
+    if served.is_empty() {
+        if read_icons(original).is_ok() {
+            served.extend(keyed(own_movie(original), fonts).map(|movie| (None, movie)));
+        }
+        return;
+    }
+    for (_, movie) in served {
+        *movie = keyed(movie, fonts).unwrap_or(movie);
+    }
+}
+
+/// Whether `movie` is a copy with pictures of the keys.
+fn has_keys(movie: &'static [u8]) -> bool {
+    kept().keyed.iter().any(|made| made.movie.is_some_and(|with| std::ptr::eq(with, movie)))
+}
+
 /// Keeps the copies served of the movie at `memory` when it is the icon
 /// movie (one per look of [`styles`] that could be drawn, and the title's
-/// own), and forgets what the store kept under its tag before.
+/// own, each with the keys' pictures where the mode has them), and forgets
+/// what the store kept under its tag before.
 ///
 /// # Safety
 ///
 /// `memory` names bytes the title holds readable for this call.
 unsafe fn keep(memory: &InMemory) {
+    let with_keys = keys::configured();
+    if styles().is_empty() && !with_keys {
+        return;
+    }
     // SAFETY: forwarded from the caller.
     let original = unsafe { copy_of(memory) };
     let fonts = OnceCell::new();
@@ -661,6 +736,9 @@ unsafe fn keep(memory: &InMemory) {
             for &(base, base_movie) in &looks {
                 served.push((base, combined(original, base, base_movie, &looks, &driving, &fonts)));
             }
+        }
+        if with_keys {
+            add_keys(original, &mut served, &fonts);
         }
     }
     let mut kept = kept();
@@ -720,7 +798,10 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
         return;
     };
     // SAFETY: the name in the caller's record, owned by the caller.
-    let Some(text) = unsafe { UiText::read(name) }.and_then(|name| address_text(movie, name.as_str())) else {
+    let text = unsafe { UiText::read(name) }.and_then(|name| address_text(movie, name.as_str()));
+    // Before the title has the movie: it may show an icon of it at once.
+    keys::set_ready(text.is_some() && has_keys(movie));
+    let Some(text) = text else {
         return;
     };
     // SAFETY: the title's own string assignment on the answer string, the
@@ -734,16 +815,27 @@ fn serve(title: &Title, out: *mut UiString, name: UiString, memory: &InMemory) {
 ///
 /// The UI runtime calls it from any thread that loads a movie. It takes the
 /// [`KEPT`] lock to look up or change an entry, and redraws a movie the
-/// store hands over outside it.
-extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location: *const Location) {
+/// store hands over outside it. Its caller gets what the title's answers.
+extern "system" fn movie_address(this: *mut c_void, out: *mut UiString, location: *const Location) -> u64 {
+    // (Set before the pointer leads here.)
     let Some(title) = TITLE.get() else {
-        return;
+        return 0;
     };
     // SAFETY: the title's own function with the title's own arguments.
-    unsafe { (title.build_address)(this, out, location) };
-    if out.is_null() || location.is_null() {
-        return;
+    let given = unsafe { (title.build_address)(this, out, location) };
+    if !out.is_null() && !location.is_null() {
+        // SAFETY: both are the caller's, and the title has just answered in `out`.
+        unsafe { put_ours(title, out, location) };
     }
+    given
+}
+
+/// Has the address at `out`, the title's answer to `location`, name our copy
+/// where it is an icon movie's.
+///
+/// # Safety
+/// Both are the UI runtime's own, alive for the call of [`movie_address`].
+unsafe fn put_ours(title: &Title, out: *mut UiString, location: *const Location) {
     // SAFETY: the caller's record and its answer string, which the caller
     // owns for this call.
     let (Location { kind, name }, answer) = unsafe { (location.read_unaligned(), out.read_unaligned()) };
@@ -819,7 +911,7 @@ fn redirected(name: &[u8]) -> Option<&'static [u8]> {
 /// `ApplicationDomain.getDefinition` as it was: the trampoline.
 static CLASS_LOOKUP: AtomicUsize = AtomicUsize::new(0);
 
-type ClassLookup = unsafe extern "system" fn(usize, usize, *mut u32, *const u8, u32);
+type ClassLookup = unsafe extern "system" fn(usize, usize, *mut u32, *const u8, u32) -> u64;
 
 /// A UI runtime value, as the lookup answers: its kind in the low 5 bits of
 /// the first word, an object's pointer at +0x10.
@@ -846,8 +938,9 @@ unsafe fn holds_object(out: *const u32) -> bool {
 /// In place of the UI runtime's `ApplicationDomain.getDefinition(name)`:
 /// an icon class of the title's is looked up as the look picked now
 /// ([`redirected`]); the title's own name when that lookup does not answer
-/// with a class ([`holds_object`]), as for a movie we did not serve.
-unsafe extern "system" fn class_lookup(vm: usize, domain: usize, out: *mut u32, name: *const u8, len: u32) {
+/// with a class ([`holds_object`]), as for a movie we did not serve. The
+/// caller gets what the lookup that counts answers.
+unsafe extern "system" fn class_lookup(vm: usize, domain: usize, out: *mut u32, name: *const u8, len: u32) -> u64 {
     // SAFETY: the function as it was, same signature; set before the jump
     // to this hook is written.
     let original: ClassLookup = unsafe { std::mem::transmute(CLASS_LOOKUP.load(Ordering::Acquire)) };
@@ -859,11 +952,11 @@ unsafe extern "system" fn class_lookup(vm: usize, domain: usize, out: *mut u32, 
     {
         // SAFETY: the title's arguments, with a name of ours that lives as
         // long as the process.
-        unsafe { original(vm, domain, out, alternate.as_ptr(), alternate_len) };
+        let given = unsafe { original(vm, domain, out, alternate.as_ptr(), alternate_len) };
         // SAFETY: `out` is not null, and the lookup has just written its
         // answer value there.
         if unsafe { holds_object(out) } {
-            return;
+            return given;
         }
     }
     // SAFETY: the title's own call.
@@ -872,6 +965,7 @@ unsafe extern "system" fn class_lookup(vm: usize, domain: usize, out: *mut u32, 
 
 #[cfg(test)]
 mod tests {
+    use std::cell::OnceCell;
     use std::ffi::{CStr, c_char, c_void};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU8, Ordering};
@@ -881,7 +975,8 @@ mod tests {
     use super::{
         CHOICE, CLASS_LOOKUP, Choice, EXPORTED, InMemory, LARGEST_MOVIE_BYTES, Location, Request,
         TEXT_BUFFER_BYTES, TITLE, Title, UiString, UiText, VALUE_OBJECT, VALUE_OBJECT_OFFSET_WORDS,
-        address_text, class_lookup, holds_object, inside, movie_address, redirected,
+        add_keys, address_text, class_lookup, gfx, holds_object, inside, keys, movie_address,
+        redirected,
     };
 
     /// A UI runtime string block: twelve bytes of header, then the text and
@@ -993,11 +1088,15 @@ mod tests {
         }
     }
 
+    /// What the stand-ins for the title's functions give back.
+    const GIVEN: u64 = 0xA5A5_0004_0000_0006;
+
     /// A stand-in for the title's function: the answer is the string its
     /// first argument names.
-    unsafe extern "system" fn build_address(this: *mut c_void, out: *mut UiString, _: *const Location) {
+    unsafe extern "system" fn build_address(this: *mut c_void, out: *mut UiString, _: *const Location) -> u64 {
         // SAFETY: the test passes a live answer slot.
         unsafe { out.write(UiString(this.addr())) };
+        GIVEN
     }
 
     static ASSIGNED: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1018,7 +1117,7 @@ mod tests {
             name: string(name),
         };
         let mut out = UiString(0);
-        movie_address(answer.as_ptr().cast_mut().cast(), &raw mut out, &raw const location);
+        assert_eq!(movie_address(answer.as_ptr().cast_mut().cast(), &raw mut out, &raw const location), GIVEN);
         assert_eq!(out.0, answer.as_ptr().addr());
         std::mem::take(&mut *ASSIGNED.lock().unwrap())
     }
@@ -1135,6 +1234,51 @@ mod tests {
         let all = exported.iter().fold(0, |all, &look| all | look);
         let missing = (0..u64::BITS).find(|&n| all & (1 << n) == 0).unwrap();
         assert_eq!(redirected(&[ICON_CLASS, missing.to_string().as_bytes()].concat()), None);
+
+        // With the keyboard and mouse mode every look has the keys' pictures,
+        // and only then may a prompt name one.
+        let space = [ICON_CLASS, &b"1056"[..]].concat();
+        let has_space = |movie: &[u8]| {
+            let movie = gfx::Movie::parse(movie).unwrap();
+            movie.classes().unwrap().iter().any(|(_, name)| *name == &*space)
+        };
+        assert!(!keys::is_ready());
+        let sources = keys::Sources {
+            keyboard_in_use: || true,
+            contexts_on: Vec::new,
+            routed_key: |_| None,
+            with_click: |_, _| None,
+            turned: |_| false,
+            sign: |_| None,
+        };
+        assert!(keys::use_keys(Vec::new(), sources));
+        assert_eq!(ask(3, &name, &two).len(), 1);
+        assert!(!keys::is_ready(), "a copy made before has none");
+        assert_eq!(ask(0, &name, &two), [""; 0]);
+        for (look, before) in [(None, &xbox), (Some(Style::PlayStation), &symbols)] {
+            want(look);
+            keys::set_ready(false);
+            let with = ask(3, &name, &two);
+            assert_ne!(&with, before);
+            assert!(keys::is_ready());
+            assert_eq!(ask(3, &name, &two), with, "drawn once");
+            // Larger than a movie of the title's may be, so read by hand.
+            let ours = with[0].strip_prefix("memory:$").unwrap();
+            let mut parts = ours.split(',');
+            let address = usize::from_str_radix(parts.next().unwrap(), 16).unwrap();
+            let len = parts.next().unwrap().parse().unwrap();
+            assert_eq!((parts.next(), parts.next()), (Some("0:darner:our.movie"), None));
+            // SAFETY: a copy of ours, which is never freed.
+            assert!(has_space(unsafe { std::slice::from_raw_parts(address as *const u8, len) }));
+        }
+
+        // Without a look of ours the title's own movie gets them, another
+        // movie does not.
+        let mut served = Vec::new();
+        add_keys(&other, &mut served, &OnceCell::new());
+        assert!(served.is_empty());
+        add_keys(&icons, &mut served, &OnceCell::new());
+        assert!(matches!(served[..], [(None, movie)] if has_space(movie)));
     }
 
     /// What the stand-in lookup answers for a name of ours.
@@ -1161,7 +1305,7 @@ mod tests {
     /// Stands in for the title's lookup: the title's own names are found;
     /// a name of ours gets [`ALTERNATE_ANSWER`] (0 found, 1 a null object,
     /// 2 a value of another kind).
-    unsafe extern "system" fn stand_in(_vm: usize, _domain: usize, out: *mut u32, name: *const u8, len: u32) {
+    unsafe extern "system" fn stand_in(_vm: usize, _domain: usize, out: *mut u32, name: *const u8, len: u32) -> u64 {
         // SAFETY: the name the hook passes, `len` bytes long.
         let name = unsafe { std::slice::from_raw_parts(name, len as usize) }.to_vec();
         let ours = LOOK_MARKERS.contains(&&*name);
@@ -1174,6 +1318,7 @@ mod tests {
         };
         // SAFETY: the test's answer buffer, as long as `answer`.
         unsafe { std::ptr::copy_nonoverlapping(answer.as_ptr(), out, answer.len()) };
+        GIVEN + u64::from(ours)
     }
 
     #[test]
@@ -1193,7 +1338,8 @@ mod tests {
             ASKED.lock().unwrap().clear();
             let mut out = [0u32; 8];
             // SAFETY: a value buffer of eight words and a name of `asked.len()` bytes.
-            unsafe { class_lookup(0, 0, out.as_mut_ptr(), asked.as_ptr(), asked.len() as u32) };
+            let given = unsafe { class_lookup(0, 0, out.as_mut_ptr(), asked.as_ptr(), asked.len() as u32) };
+            assert_eq!(given, GIVEN + u64::from(calls == 1), "answer {answer}: the lookup that counts");
             let names = ASKED.lock().unwrap().clone();
             assert_eq!(names.len(), calls, "answer {answer}: {names:?}");
             assert!(LOOK_MARKERS.contains(&&*names[0]), "ours is asked first");

@@ -358,6 +358,7 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
     let (x, y, width, height) = if secondary_asked() {
         let Some(area) = secondary_work_area() else {
             tracing::error!(
+                displays = displays_line(&displays(), None),
                 "secondary display unavailable or ambiguous; refusing to show title window"
             );
             return;
@@ -407,6 +408,53 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
     }
     // SAFETY: the title's window, on the thread that made it.
     unsafe { wm::SetPropW(title, STAND_IN, window) };
+    // mac: for the log alone: a window on another screen than the one meant
+    // (`VICTORY_WINDOW_SECONDARY=1` with another main display than macOS's).
+    let mut placed = RECT::default();
+    // SAFETY: a window of ours, and a rectangle that receives its place.
+    let known = unsafe { wm::GetWindowRect(window, &raw mut placed) } != 0;
+    tracing::info!("title window: displays: {}", displays_line(&displays(), known.then_some(&placed)));
+}
+
+/// The displays the system names, in its order: the whole of each, and
+/// whether it is the primary one.
+fn displays() -> Vec<(RECT, bool)> {
+    use windows_sys::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO};
+    unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> i32 {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        // SAFETY: a monitor from the OS, a live output struct, and `data` is
+        // the caller's live collection.
+        unsafe {
+            if GetMonitorInfoW(monitor, &mut info) != 0 {
+                (*(data as *mut Vec<(RECT, bool)>)).push((info.rcMonitor, info.dwFlags & wm::MONITORINFOF_PRIMARY != 0));
+            }
+        }
+        1
+    }
+    let mut all: Vec<(RECT, bool)> = Vec::new();
+    // SAFETY: the synchronous enumeration passes our live collection to collect.
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), Some(collect), (&raw mut all) as LPARAM) };
+    all
+}
+
+/// `displays` for the log, with the one that holds the middle of `window`.
+fn displays_line(displays: &[(RECT, bool)], window: Option<&RECT>) -> String {
+    let size = |r: &RECT| format!("{}x{} at {},{}", r.right - r.left, r.bottom - r.top, r.left, r.top);
+    let middle = window.map(|w| (w.left + (w.right - w.left) / 2, w.top + (w.bottom - w.top) / 2));
+    let holds = |r: &RECT| middle.is_some_and(|(x, y)| (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y));
+    let mut line: Vec<String> = (1..)
+        .zip(displays)
+        .map(|(n, (r, primary))| {
+            format!("{n}: {}{}{}", size(r), if *primary { " (the primary)" } else { "" }, if holds(r) { " (the window's)" } else { "" })
+        })
+        .collect();
+    if displays.is_empty() {
+        line.push("none named by the system".into());
+    }
+    if let Some(w) = window {
+        line.push(format!("the window {}{}", size(w), if displays.iter().any(|d| holds(&d.0)) { "" } else { ", its middle on none of them" }));
+    }
+    line.join("; ")
 }
 
 /// Whether `VICTORY_WINDOW_SECONDARY` asks for a display: `1` (the only
@@ -856,6 +904,22 @@ mod tests {
     fn the_end_of_a_run() {
         end_with(7);
         panic!("the process did not end");
+    }
+
+    #[test]
+    fn the_log_says_which_display_has_the_window() {
+        let rect = |left, top, w, h| RECT { left, top, right: left + w, bottom: top + h };
+        let two = [(rect(0, 0, 1728, 1117), true), (rect(1728, -323, 2560, 1440), false)];
+        assert_eq!(
+            displays_line(&two, Some(&rect(1800, 0, 1664, 936))),
+            "1: 1728x1117 at 0,0 (the primary); 2: 2560x1440 at 1728,-323 (the window's); the window 1664x936 at 1800,0"
+        );
+        assert_eq!(displays_line(&two[..1], None), "1: 1728x1117 at 0,0 (the primary)");
+        assert_eq!(
+            displays_line(&two[..1], Some(&rect(3000, 0, 100, 100))),
+            "1: 1728x1117 at 0,0 (the primary); the window 100x100 at 3000,0, its middle on none of them"
+        );
+        assert_eq!(displays_line(&[], None), "none named by the system");
     }
 
     #[test]

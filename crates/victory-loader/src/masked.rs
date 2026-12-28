@@ -227,11 +227,11 @@ mod tests {
         for vvvv in 0..16u8 {
             assert_eq!(decode(&[0xc4, 0xe2, vvvv << 3 | 5, 0x8e, 0x30], 0), Some((MaskedKind::Vpmaskmovd, true)));
         }
-        // A title's `mov eax, 396dc3c4h; mov ecx, 0ae64642ch; cmovne ecx, eax`:
-        // from its second byte on as `vextracti128`, with vvvv 1101. After it
+        // As in a title, with numbers of our own: `mov eax, 3965e3c4h; mov ecx, 12345678h; cmovne ecx, eax`,
+        // from its second byte on as `vextracti128`, with vvvv 1100. After it
         // a store that is one.
         let code = [
-            0xb8, 0xc4, 0xc3, 0x6d, 0x39, 0xb9, 0x2c, 0x64, 0x64, 0xae, 0x0f, 0x45, 0xc8, // the three
+            0xb8, 0xc4, 0xe3, 0x65, 0x39, 0xb9, 0x78, 0x56, 0x34, 0x12, 0x0f, 0x45, 0xc8, // the three
             0xc4, 0xe3, 0x7d, 0x39, 0x39, 0x01, // vextracti128 [rcx], ymm7, 1
         ];
         assert_eq!(decode_store(&code, 1), None);

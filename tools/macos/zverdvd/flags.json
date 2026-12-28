@@ -1,10 +1,11 @@
 {
  "version": 3,
- "updated": "2026-12-25",
+ "updated": "2026-12-28",
  "provisional_note": {
-  "ru": "Каталог для v0.5.0. Набор ключей задаёт выбранный профиль, Max или Pro, — плоский список, который читают и скрипт запуска, и лаунчер (набор 25 декабря 2026, M1 Max); лаунчер по умолчанию не ставит ни одного ключа. Здесь — описания ключей и то, что можно переопределить. Цифры в описаниях — измеренные, с датой; «не доказан» — эффект не вышел за шум или не мерился.",
-  "pt-BR": "Catálogo da v0.5.0. O conjunto de opções é o perfil escolhido, Max ou Pro — uma lista lida pelo script de execução e pelo launcher (conjunto de 25 de dezembro de 2026, M1 Max); por padrão o launcher não define nenhuma opção. Aqui estão as descrições das opções e o que pode ser alterado. Os números nas descrições são medidos, com data; «não comprovado» — o efeito não passou do ruído ou não foi medido.",
-  "en-GB": "Catalogue for v0.5.0. The set of switches is the profile chosen, Max or Pro: a flat list which the launch script and the launcher both read (the set of 25 December 2026, M1 Max); by default the launcher sets no switch. Here are the switches' descriptions and what can be overridden. The numbers in the descriptions are measured, with their date; «unproven» — the effect stayed within the noise or was not measured."
+  "ru": "Каталог для 0.6. Набор ключей задаёт выбранный режим; лаунчер по умолчанию не ставит ни одного. Здесь — описания ключей и то, что можно переопределить. «Не доказан» — разницы не было видно или её не мерили.",
+  "pt-BR": "Catálogo para a 0.6. O conjunto de opções vem do modo escolhido; por padrão o lançador não define nenhuma. Aqui estão as descrições e o que se pode mudar. «Não comprovado»: não se via diferença ou ela não foi medida.",
+  "en-GB": "The catalogue for 0.6. The mode chosen gives the set of switches; the launcher sets none by default. Here are what they do and what can be set otherwise. \"Unproven\" is where no difference was seen or none was measured.",
+  "uk": "Каталог для 0.6. Набір ключів задає вибраний режим; лаунчер типово не ставить жодного. Тут — описи ключів і те, що можна перевизначити. «Не доведений» — різниці не було видно або її не міряли."
  },
  "categories": [
   {
@@ -12,7 +13,8 @@
    "title": {
     "ru": "GPU",
     "pt-BR": "GPU",
-    "en-GB": "GPU"
+    "en-GB": "GPU",
+    "uk": "GPU"
    }
   },
   {
@@ -20,7 +22,8 @@
    "title": {
     "ru": "CPU-стриминг",
     "pt-BR": "Streaming (CPU)",
-    "en-GB": "CPU streaming"
+    "en-GB": "CPU streaming",
+    "uk": "CPU-стримінг"
    }
   },
   {
@@ -28,7 +31,8 @@
    "title": {
     "ru": "Шейдеры",
     "pt-BR": "Shaders",
-    "en-GB": "Shaders"
+    "en-GB": "Shaders",
+    "uk": "Шейдери"
    }
   },
   {
@@ -36,7 +40,8 @@
    "title": {
     "ru": "Стабильность",
     "pt-BR": "Estabilidade",
-    "en-GB": "Stability"
+    "en-GB": "Stability",
+    "uk": "Стабільність"
    }
   },
   {
@@ -44,7 +49,8 @@
    "title": {
     "ru": "Картинка",
     "pt-BR": "Imagem",
-    "en-GB": "Picture"
+    "en-GB": "Picture",
+    "uk": "Зображення"
    }
   },
   {
@@ -52,7 +58,8 @@
    "title": {
     "ru": "Ввод",
     "pt-BR": "Entrada",
-    "en-GB": "Input"
+    "en-GB": "Input",
+    "uk": "Введення"
    }
   },
   {
@@ -60,7 +67,8 @@
    "title": {
     "ru": "Диагностика",
     "pt-BR": "Diagnóstico",
-    "en-GB": "Diagnostics"
+    "en-GB": "Diagnostics",
+    "uk": "Діагностика"
    }
   }
  ],
@@ -70,7 +78,8 @@
    "title": {
     "ru": "доказан",
     "pt-BR": "comprovado",
-    "en-GB": "proven"
+    "en-GB": "proven",
+    "uk": "доведений"
    },
    "hidden": false
   },
@@ -79,7 +88,8 @@
    "title": {
     "ru": "не доказан",
     "pt-BR": "não comprovado",
-    "en-GB": "unproven"
+    "en-GB": "unproven",
+    "uk": "не доведений"
    },
    "hidden": false
   },
@@ -88,7 +98,8 @@
    "title": {
     "ru": "рискованный",
     "pt-BR": "arriscado",
-    "en-GB": "risky"
+    "en-GB": "risky",
+    "uk": "ризикований"
    },
    "hidden": false
   },
@@ -97,7 +108,8 @@
    "title": {
     "ru": "диагностика",
     "pt-BR": "diagnóstico",
-    "en-GB": "diagnostics"
+    "en-GB": "diagnostics",
+    "uk": "діагностика"
    },
    "hidden": false
   },
@@ -106,7 +118,8 @@
    "title": {
     "ru": "пустой",
     "pt-BR": "vazio",
-    "en-GB": "empty"
+    "en-GB": "empty",
+    "uk": "порожній"
    },
    "hidden": true
   },
@@ -115,7 +128,8 @@
    "title": {
     "ru": "мёртв на Metal",
     "pt-BR": "morto no Metal",
-    "en-GB": "dead on Metal"
+    "en-GB": "dead on Metal",
+    "uk": "не діє на Metal"
    },
    "hidden": true
   }
@@ -126,13 +140,15 @@
    "title": {
     "ru": "Mesh pull",
     "pt-BR": "Mesh pull",
-    "en-GB": "Mesh pull"
+    "en-GB": "Mesh pull",
+    "uk": "Mesh pull"
    },
    "master": "VICTORY_METAL_MESH_PULL",
    "note": {
     "ru": "MESH_PULL_AHEAD без MESH_PULL ничего не делает; включаются вместе.",
     "pt-BR": "MESH_PULL_AHEAD sem MESH_PULL não faz nada; ligam juntos.",
-    "en-GB": "MESH_PULL_AHEAD does nothing without MESH_PULL; they are switched together."
+    "en-GB": "MESH_PULL_AHEAD does nothing without MESH_PULL; they are switched together.",
+    "uk": "MESH_PULL_AHEAD без MESH_PULL нічого не робить; вмикаються разом."
    }
   },
   {
@@ -140,13 +156,15 @@
    "title": {
     "ru": "STREAM_FAST и его части",
     "pt-BR": "STREAM_FAST e as suas partes",
-    "en-GB": "STREAM_FAST and its parts"
+    "en-GB": "STREAM_FAST and its parts",
+    "uk": "STREAM_FAST і його частини"
    },
    "master": "VICTORY_METAL_STREAM_FAST",
    "note": {
     "ru": "STREAM_FAST включает пять частей; своя переменная части (=0) сильнее общей (streaming.rs). TAKE_DIRTY_BATCH, DETILE_FAST, DIRECT_READ, VIEWED_FAST в эти пять не входят.",
     "pt-BR": "STREAM_FAST liga cinco partes; a variável própria de uma parte (=0) vence a geral (streaming.rs). TAKE_DIRTY_BATCH, DETILE_FAST, DIRECT_READ, VIEWED_FAST não estão entre as cinco.",
-    "en-GB": "STREAM_FAST turns on five parts; a part's own variable (=0) wins over it (streaming.rs). TAKE_DIRTY_BATCH, DETILE_FAST, DIRECT_READ, VIEWED_FAST are not among the five."
+    "en-GB": "STREAM_FAST turns on five parts; a part's own variable (=0) wins over it (streaming.rs). TAKE_DIRTY_BATCH, DETILE_FAST, DIRECT_READ, VIEWED_FAST are not among the five.",
+    "uk": "STREAM_FAST вмикає п’ять частин; власна змінна частини (=0) сильніша за спільну (streaming.rs). TAKE_DIRTY_BATCH, DETILE_FAST, DIRECT_READ, VIEWED_FAST до цих п’яти не входять."
    }
   },
   {
@@ -154,14 +172,16 @@
    "title": {
     "ru": "Только в серийном режиме compute",
     "pt-BR": "Só no modo serial de compute",
-    "en-GB": "Serial compute mode only"
+    "en-GB": "Serial compute mode only",
+    "uk": "Лише в послідовному режимі compute"
    },
    "master": "VICTORY_METAL_SERIAL_COMPUTE",
    "master_on": "1",
    "note": {
     "ru": "Действуют только при SERIAL_COMPUTE не 0 (мост: `serial_compute &&`). При SERIAL_COMPUTE=0 мертвы, мост пишет WARNING.",
     "pt-BR": "Só agem com SERIAL_COMPUTE diferente de 0 (ponte: `serial_compute &&`). Com SERIAL_COMPUTE=0 estão mortos e a ponte escreve WARNING.",
-    "en-GB": "They act only with SERIAL_COMPUTE not 0 (bridge: `serial_compute &&`). With SERIAL_COMPUTE=0 they are dead and the bridge writes a WARNING."
+    "en-GB": "They act only with SERIAL_COMPUTE not 0 (bridge: `serial_compute &&`). With SERIAL_COMPUTE=0 they are dead and the bridge writes a WARNING.",
+    "uk": "Діють лише за SERIAL_COMPUTE не 0 (міст: `serial_compute &&`). За SERIAL_COMPUTE=0 не діють, міст пише WARNING."
    }
   },
   {
@@ -169,13 +189,15 @@
    "title": {
     "ru": "Синхронизация кучи",
     "pt-BR": "Sincronização do heap",
-    "en-GB": "Heap sync"
+    "en-GB": "Heap sync",
+    "uk": "Синхронізація купи"
    },
    "master": "VICTORY_HEAP_LOCKS",
    "note": {
     "ru": "HEAP_SYNC_THREADS без HEAP_LOCKS=1 остаётся выключенным (pool.rs пишет об этом в лог).",
     "pt-BR": "HEAP_SYNC_THREADS sem HEAP_LOCKS=1 fica desligado (pool.rs avisa no log).",
-    "en-GB": "HEAP_SYNC_THREADS stays off without HEAP_LOCKS=1 (pool.rs says so in the log)."
+    "en-GB": "HEAP_SYNC_THREADS stays off without HEAP_LOCKS=1 (pool.rs says so in the log).",
+    "uk": "HEAP_SYNC_THREADS без HEAP_LOCKS=1 лишається вимкненим (pool.rs пише про це в журнал)."
    }
   },
   {
@@ -183,12 +205,14 @@
    "title": {
     "ru": "Ключи D3D12-пути (вне профиля)",
     "pt-BR": "Opções do caminho D3D12 (fora do perfil)",
-    "en-GB": "D3D12 path switches (not in the profile)"
+    "en-GB": "D3D12 path switches (not in the profile)",
+    "uk": "Ключі D3D12-шляху (поза профілем)"
    },
    "note": {
-    "ru": "На Metal очередь уходит в metal::queue раньше, чем их читают (легенда 5.4).",
-    "pt-BR": "No Metal a fila vai para metal::queue antes de serem lidos (legenda 5.4).",
-    "en-GB": "On Metal the queue goes to metal::queue before they are read (legend 5.4)."
+    "ru": "На Metal очередь уходит в metal::queue раньше, чем их читают.",
+    "pt-BR": "No Metal a fila vai para metal::queue antes de serem lidos.",
+    "en-GB": "On Metal the queue goes to metal::queue before they are read.",
+    "uk": "На Metal черга йде в metal::queue раніше, ніж їх читають."
    }
   }
  ],
@@ -205,7 +229,8 @@
      "label": {
       "ru": "0 — параллельные compute-энкодеры",
       "pt-BR": "0 — encoders de compute concorrentes",
-      "en-GB": "0 — concurrent compute encoders"
+      "en-GB": "0 — concurrent compute encoders",
+      "uk": "0 — паралельні compute-енкодери"
      }
     },
     {
@@ -213,35 +238,44 @@
      "label": {
       "ru": "1 — серийные (умолчание моста)",
       "pt-BR": "1 — em série (padrão da ponte)",
-      "en-GB": "1 — serial (the bridge's default)"
+      "en-GB": "1 — serial (the bridge's default)",
+      "uk": "1 — послідовні (типове значення моста)"
      }
     }
    ],
    "ru": {
     "title": "Режим compute-энкодеров",
     "what": "Как мост открывает compute-энкодеры: серийно (каждый dispatch после предыдущего) или параллельно (барьеры игры отправляются как есть).",
-    "gives": "0 быстрее серийного режима. A/B 11.12: серийный режим кадр +14,4 мс (+19,9%), gpu_ms +19,5 мс, compute +20,3 мс; больше шума (1 забег против 2).",
+    "gives": "0 быстрее серийного режима. На нынешней сборке заново не сравнивались.",
     "not_gives": "Не трогает render и стриминг.",
-    "risks": "При 0 мертвы CONCURRENT_PIPES, CONCURRENT_RUN, SERIAL_NO_BARRIER. В серийном забеге 11.12 было 2 × code 3 (9,1 мин, 18,2 ГиБ).",
-    "source": "A/B 11.12 (serial); легенда 5.3 п.1"
+    "risks": "При 0 мертвы CONCURRENT_PIPES, CONCURRENT_RUN, SERIAL_NO_BARRIER. В серийном режиме бывали сбои видеокарты.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Modo dos encoders de compute",
     "what": "Como a ponte abre os encoders de compute: em série (cada dispatch após o anterior) ou concorrentes (as barreiras do jogo são enviadas como estão).",
-    "gives": "0 é mais rápido que o modo serial. A/B 11/12: modo serial quadro +14,4 ms (+19,9%), gpu_ms +19,5 ms, compute +20,3 ms; acima do ruído (1 execução contra 2).",
+    "gives": "0 é mais rápido que o modo em série. Na versão atual não foram comparados de novo.",
     "not_gives": "Não mexe no render nem no streaming.",
-    "risks": "Com 0, CONCURRENT_PIPES, CONCURRENT_RUN e SERIAL_NO_BARRIER não fazem nada. A execução serial de 11/12 teve 2 × code 3 (9,1 min, 18,2 GiB).",
-    "source": "A/B 11/12 (serial); legenda 5.3.1"
+    "risks": "Com 0, CONCURRENT_PIPES, CONCURRENT_RUN e SERIAL_NO_BARRIER não fazem nada. No modo em série houve falhas da GPU.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Compute encoder mode",
     "what": "How the bridge opens compute encoders: serial (each dispatch after the one before) or concurrent (the game's barriers are sent as they are).",
-    "gives": "0 is faster than serial mode. A/B 11 Dec: serial mode frame +14.4 ms (+19.9%), gpu_ms +19.5 ms, compute +20.3 ms; beyond the noise (1 run against 2).",
+    "gives": "0 is faster than serial mode. Not compared again on the present build.",
     "not_gives": "Does not touch render or streaming.",
-    "risks": "With 0, CONCURRENT_PIPES, CONCURRENT_RUN and SERIAL_NO_BARRIER do nothing. The serial run of 11 Dec had 2 × code 3 (9.1 min, 18.2 GiB).",
-    "source": "A/B 11 Dec (serial); legend 5.3.1"
+    "risks": "With 0, CONCURRENT_PIPES, CONCURRENT_RUN and SERIAL_NO_BARRIER do nothing. In serial mode there were GPU faults.",
+    "source": "docs/macos.md"
    },
-   "script_default": "0"
+   "script_default": "0",
+   "uk": {
+    "title": "Режим compute-енкодерів",
+    "what": "Як міст відкриває compute-енкодери: послідовно (кожен dispatch після попереднього) чи паралельно (бар’єри гри надсилаються як є).",
+    "gives": "0 швидше за послідовний режим. На нинішній збірці заново не порівнювалися.",
+    "not_gives": "Не зачіпає render і стримінг.",
+    "risks": "За 0 не діють CONCURRENT_PIPES, CONCURRENT_RUN, SERIAL_NO_BARRIER. У послідовному режимі траплялися збої відеокарти.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_MESH_PULL",
@@ -259,35 +293,44 @@
      "why": {
       "ru": "без бита 16 в маске (0x487) тянет все проходы; без MSC_FLAGS — только depth-цели",
       "pt-BR": "sem o bit 16 na máscara (0x487) lê todos os passes; sem MSC_FLAGS, só alvos de profundidade",
-      "en-GB": "without bit 16 in the mask (0x487) it pulls every pass; without MSC_FLAGS only depth targets"
+      "en-GB": "without bit 16 in the mask (0x487) it pulls every pass; without MSC_FLAGS only depth targets",
+      "uk": "без біта 16 у масці (0x487) тягне всі проходи; без MSC_FLAGS — лише depth-цілі"
      }
     }
    ],
    "ru": {
     "title": "Mesh pull (mesh как compute)",
     "what": "Mesh-программы игры выполняются как compute с вытягиванием вершин (у M1 нет mesh shading).",
-    "gives": "A/B 11.12, без MESH_PULL и AHEAD: кадр +7,4 мс (+10,2%), gpu_ms +8,8 мс, больше шума. Легенда: 71,30 → 66,00 (ab_01/ab_02).",
-    "not_gives": "Не всё в плюс: без него compute −6,9 мс, а render +5,9 мс (A/B 11.12).",
-    "risks": "Требует MSC_FLAGS=0x487. Затеняет MERGE_DRAWS и мешает MERGE_PASSES (легенда 5.3).",
-    "source": "A/B 11.12 (no_mesh_pull); легенда 1, 5.1"
+    "gives": "На прежних сборках ускорял кадр. На нынешней сборке заново не измерялся.",
+    "not_gives": "Не всё в плюс: вычислений становится больше, отрисовка дешевле.",
+    "risks": "Требует MSC_FLAGS=0x487. Затеняет MERGE_DRAWS и мешает MERGE_PASSES.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Mesh pull (mesh como compute)",
     "what": "Os programas mesh do jogo rodam como compute com leitura de vértices (o M1 não tem mesh shading).",
-    "gives": "A/B 11/12, sem MESH_PULL e AHEAD: quadro +7,4 ms (+10,2%), gpu_ms +8,8 ms, acima do ruído. Legenda: 71,30 → 66,00 (ab_01/ab_02).",
-    "not_gives": "Nem tudo é ganho: sem ele compute −6,9 ms, mas render +5,9 ms (A/B 11/12).",
-    "risks": "Exige MSC_FLAGS=0x487. Ofusca MERGE_DRAWS e limita MERGE_PASSES (legenda 5.3).",
-    "source": "A/B 11/12 (no_mesh_pull); legenda 1, 5.1"
+    "gives": "Em versões anteriores acelerava o quadro. Na versão atual não foi medido de novo.",
+    "not_gives": "Nem tudo é ganho: há mais compute, e o render fica mais barato.",
+    "risks": "Exige MSC_FLAGS=0x487. Anula MERGE_DRAWS e atrapalha MERGE_PASSES.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Mesh pull (mesh as compute)",
     "what": "The game's mesh programs run as compute with vertex pulling (the M1 has no mesh shading).",
-    "gives": "A/B 11 Dec, without MESH_PULL and AHEAD: frame +7.4 ms (+10.2%), gpu_ms +8.8 ms, beyond the noise. Legend: 71.30 → 66.00 (ab_01/ab_02).",
-    "not_gives": "Not all gain: without it compute −6.9 ms but render +5.9 ms (A/B 11 Dec).",
-    "risks": "Needs MSC_FLAGS=0x487. Overshadows MERGE_DRAWS and limits MERGE_PASSES (legend 5.3).",
-    "source": "A/B 11 Dec (no_mesh_pull); legend 1, 5.1"
+    "gives": "On earlier builds it made the frame faster. Not measured again on the present build.",
+    "not_gives": "Not all gain: there is more compute, and rendering gets cheaper.",
+    "risks": "Needs MSC_FLAGS=0x487. Leaves nothing to MERGE_DRAWS and gets in the way of MERGE_PASSES.",
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Mesh pull (mesh як compute)",
+    "what": "Mesh-програми гри виконуються як compute з витягуванням вершин (M1 не має mesh shading).",
+    "gives": "На попередніх збірках пришвидшував кадр. На нинішній збірці заново не вимірювався.",
+    "not_gives": "Не все на користь: обчислень стає більше, малювання дешевшає.",
+    "risks": "Потребує MSC_FLAGS=0x487. Перекриває MERGE_DRAWS і заважає MERGE_PASSES.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_MESH_PULL_AHEAD",
@@ -305,35 +348,44 @@
      "why": {
       "ru": "без MESH_PULL ничего не делает",
       "pt-BR": "sem MESH_PULL não faz nada",
-      "en-GB": "does nothing without MESH_PULL"
+      "en-GB": "does nothing without MESH_PULL",
+      "uk": "без MESH_PULL нічого не робить"
      }
     }
    ],
    "ru": {
     "title": "Mesh pull наперёд",
     "what": "Кольцо mesh pull 1 ГиБ вместо 512 МиБ, вытягивание наперёд.",
-    "gives": "Отдельно не измерен в A/B 11.12 (снимался только вместе с MESH_PULL). Легенда: 66,00 = 66,00 (9 дек.), 59,70 против 61,10 (10 дек., холодный кэш).",
-    "not_gives": "Переполнений кольца 0 и при 512 МиБ не видели.",
-    "risks": "Подозреваемый по code 3; +0,5 ГиБ памяти.",
-    "source": "легенда 1, 5.1; ab_results раздел 8"
+    "gives": "На прежних сборках разницы не было видно. На нынешней сборке заново не измерялся.",
+    "not_gives": "Переполнений кольца не видели и при 512 МиБ.",
+    "risks": "Был под подозрением при сбоях видеокарты; что причина в нём, не доказано. Занимает на 0,5 ГиБ памяти больше.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Mesh pull antecipado",
     "what": "Anel de mesh pull de 1 GiB em vez de 512 MiB, lendo adiante.",
-    "gives": "Não medido sozinho no A/B 11/12 (só junto com MESH_PULL). Legenda: 66,00 = 66,00 (9/12), 59,70 contra 61,10 (10/12, cache frio).",
+    "gives": "Em versões anteriores não se via diferença. Na versão atual não foi medido de novo.",
     "not_gives": "Nenhum estouro do anel foi visto com 512 MiB.",
-    "risks": "Suspeito de code 3; +0,5 GiB de memória.",
-    "source": "legenda 1, 5.1; ab_results seção 8"
+    "risks": "Esteve sob suspeita em falhas da GPU; não está provado que seja a causa. Ocupa 0,5 GiB de memória a mais.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Mesh pull ahead",
     "what": "A 1 GiB mesh pull ring instead of 512 MiB, pulling ahead.",
-    "gives": "Not measured on its own in A/B 11 Dec (only together with MESH_PULL). Legend: 66.00 = 66.00 (9 Dec), 59.70 against 61.10 (10 Dec, cold cache).",
+    "gives": "On earlier builds no difference was seen. Not measured again on the present build.",
     "not_gives": "No ring overflow was seen at 512 MiB either.",
-    "risks": "A code 3 suspect; +0.5 GiB of memory.",
-    "source": "legend 1, 5.1; ab_results section 8"
+    "risks": "It was under suspicion for GPU faults; that it is the cause is not proven. Takes 0.5 GiB more memory.",
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Mesh pull наперед",
+    "what": "Кільце mesh pull 1 ГіБ замість 512 МіБ, витягування наперед.",
+    "gives": "На попередніх збірках різниці не було видно. На нинішній збірці заново не вимірювався.",
+    "not_gives": "Переповнень кільця не бачили й за 512 МіБ.",
+    "risks": "Був під підозрою під час збоїв відеокарти; що причина в ньому, не доведено. Займає на 0,5 ГіБ пам’яті більше.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_MESH_PULL_SORT",
@@ -351,33 +403,42 @@
      "why": {
       "ru": "без MESH_PULL ничего не делает",
       "pt-BR": "sem MESH_PULL não faz nada",
-      "en-GB": "does nothing without MESH_PULL"
+      "en-GB": "does nothing without MESH_PULL",
+      "uk": "без MESH_PULL нічого не робить"
      }
     }
    ],
    "ru": {
     "title": "Сортировка mesh pull",
     "what": "Сортировка вытянутых отрисовок.",
-    "gives": "Легенда: 66,15 против 66,00 — выигрыша нет. =0 совпадает с умолчанием.",
+    "gives": "Выигрыша не было. 0 совпадает с умолчанием.",
     "not_gives": "Скорости.",
     "risks": "—",
-    "source": "легенда 2, 5.1"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Ordenação do mesh pull",
     "what": "Ordena os draws lidos.",
-    "gives": "Legenda: 66,15 contra 66,00 — sem ganho. =0 é o padrão.",
+    "gives": "Não houve ganho. 0 é igual ao padrão.",
     "not_gives": "Velocidade.",
     "risks": "—",
-    "source": "legenda 2, 5.1"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Mesh pull sort",
     "what": "Sorts the pulled draws.",
-    "gives": "Legend: 66.15 against 66.00 — no gain. =0 is the default.",
+    "gives": "There was no gain. 0 is the same as the default.",
     "not_gives": "Speed.",
     "risks": "—",
-    "source": "legend 2, 5.1"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Сортування mesh pull",
+    "what": "Сортування витягнутих малювань.",
+    "gives": "Виграшу не було. 0 збігається з типовим значенням.",
+    "not_gives": "Швидкості.",
+    "risks": "—",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -391,26 +452,34 @@
    "ru": {
     "title": "Слияние отрисовок",
     "what": "Серии indirect mesh-отрисовок одного пайплайна идут одной отрисовкой merged-пайплайна.",
-    "gives": "Без MESH_PULL сливает 3 239 отрисовок за кадр (3 889 → 1 127 команд; A/B 11.12, no_mesh_pull). С MESH_PULL — 243–329 за кадр.",
-    "not_gives": "A/B 11.12 при MESH_PULL=1: кадр −0,9 мс, gpu_ms 0,0 — шум. Вердикт: убрать.",
-    "risks": "Строит третий вариант каждого mesh-пайплайна: ~2 050 лишних пайплайнов (4 152–4 256 mesh-пайплайнов против 2 145 без него).",
-    "source": "A/B 11.12 (no_merge_draws); легенда 5.1, 5.4"
+    "gives": "Без MESH_PULL сливает большую часть таких отрисовок, с ним — немногие.",
+    "not_gives": "Ускорения при MESH_PULL=1: разницы не было видно.",
+    "risks": "Строит третий вариант каждого mesh-пайплайна: их становится почти вдвое больше.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Fusão de draws",
     "what": "Sequências de draws mesh indiretos de um pipeline viram um draw de um pipeline fundido.",
-    "gives": "Sem MESH_PULL funde 3.239 draws por quadro (3.889 → 1.127 comandos; A/B 11/12, no_mesh_pull). Com MESH_PULL, 243–329 por quadro.",
-    "not_gives": "A/B 11/12 com MESH_PULL=1: quadro −0,9 ms, gpu_ms 0,0 — ruído. Veredito: remover.",
-    "risks": "Cria uma terceira variante de cada pipeline mesh: ~2.050 pipelines a mais (4.152–4.256 pipelines mesh contra 2.145 sem ele).",
-    "source": "A/B 11/12 (no_merge_draws); legenda 5.1, 5.4"
+    "gives": "Sem MESH_PULL junta a maior parte desses draws; com ele, poucos.",
+    "not_gives": "Velocidade com MESH_PULL=1: não se via diferença.",
+    "risks": "Cria uma terceira variante de cada pipeline de mesh: são quase o dobro.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Draw merging",
     "what": "Runs of indirect mesh draws of one pipeline go as one draw of a merged pipeline.",
-    "gives": "Without MESH_PULL it merges 3,239 draws a frame (3,889 → 1,127 commands; A/B 11 Dec, no_mesh_pull). With MESH_PULL, 243–329 a frame.",
-    "not_gives": "A/B 11 Dec at MESH_PULL=1: frame −0.9 ms, gpu_ms 0.0 — noise. Verdict: remove.",
-    "risks": "Builds a third variant of every mesh pipeline: ~2,050 extra pipelines (4,152–4,256 mesh pipelines against 2,145 without it).",
-    "source": "A/B 11 Dec (no_merge_draws); legend 5.1, 5.4"
+    "gives": "Without MESH_PULL it merges most of such draws, with it only a few.",
+    "not_gives": "Speed with MESH_PULL=1: no difference was seen.",
+    "risks": "Builds a third variant of every mesh pipeline: there are almost twice as many.",
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Злиття малювань",
+    "what": "Серії indirect mesh-малювань одного конвеєра йдуть одним малюванням merged-конвеєра.",
+    "gives": "Без MESH_PULL зливає більшість таких малювань, з ним — небагато.",
+    "not_gives": "Пришвидшення за MESH_PULL=1: різниці не було видно.",
+    "risks": "Будує третій варіант кожного mesh-конвеєра: їх стає майже вдвічі більше.",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -424,28 +493,36 @@
    "ru": {
     "title": "Слияние проходов",
     "what": "Проход, продолжающий предыдущий (те же цели, без очистки, только барьеры между), остаётся в его энкодере.",
-    "gives": "Измерен только группой из пяти флагов (no_shader_extras, A/B 11.12): кадр +3,1 мс, gpu_ms −0,2 — шум. Отдельно не измерен.",
+    "gives": "Измерен только вместе с четырьмя другими: разницы не было видно. На нынешней сборке заново не измерялся.",
     "not_gives": "Проход с нашей подготовкой (pass prep) не сливается; при MESH_PULL таких большинство.",
     "risks": "Низкий.",
-    "source": "A/B 11.12; легенда 2, 5.3 п.3"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Fusão de passes",
     "what": "Um pass que continua o anterior (mesmos alvos, sem clear, só barreiras entre eles) fica no mesmo encoder.",
-    "gives": "Medido só junto com cinco chaves (no_shader_extras, A/B 11/12): quadro +3,1 ms, gpu_ms −0,2 — ruído. Não medido sozinho.",
+    "gives": "Medido só junto com outros quatro: não se via diferença. Na versão atual não foi medido de novo.",
     "not_gives": "Um pass com a nossa preparação não é fundido; com MESH_PULL a maioria é assim.",
     "risks": "Baixo.",
-    "source": "A/B 11/12; legenda 2, 5.3.3"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Pass merging",
     "what": "A pass that continues the one before (same targets, no clear, only barriers between) stays in its encoder.",
-    "gives": "Measured only as part of five switches (no_shader_extras, A/B 11 Dec): frame +3.1 ms, gpu_ms −0.2 — noise. Not measured alone.",
+    "gives": "Measured only with four others: no difference was seen. Not measured again on the present build.",
     "not_gives": "A pass with our pass prep is not merged; with MESH_PULL most are like that.",
     "risks": "Low.",
-    "source": "A/B 11 Dec; legend 2, 5.3.3"
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Злиття проходів",
+    "what": "Прохід, що продовжує попередній (ті самі цілі, без очищення, між ними лише бар’єри), лишається в його енкодері.",
+    "gives": "Виміряний лише разом із чотирма іншими: різниці не було видно. На нинішній збірці заново не вимірювався.",
+    "not_gives": "Прохід із нашою підготовкою (pass prep) не зливається; за MESH_PULL таких більшість.",
+    "risks": "Низький.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_RR_FRAG_WAIT",
@@ -459,7 +536,8 @@
      "label": {
       "ru": "0 — выкл. (умолчание)",
       "pt-BR": "0 — desligado (padrão)",
-      "en-GB": "0 — off (default)"
+      "en-GB": "0 — off (default)",
+      "uk": "0 — вимк. (типове значення)"
      }
     },
     {
@@ -467,7 +545,8 @@
      "label": {
       "ru": "1 — проход сразу за проходом",
       "pt-BR": "1 — pass logo após pass",
-      "en-GB": "1 — pass right after pass"
+      "en-GB": "1 — pass right after pass",
+      "uk": "1 — прохід одразу за проходом"
      }
     },
     {
@@ -475,7 +554,8 @@
      "label": {
       "ru": "2 — и с барьерами между",
       "pt-BR": "2 — também com barreiras entre eles",
-      "en-GB": "2 — also with barriers between"
+      "en-GB": "2 — also with barriers between",
+      "uk": "2 — і з бар’єрами між ними"
      }
     },
     {
@@ -483,7 +563,8 @@
      "label": {
       "ru": "3 — и после нашей подготовки (нужен MESH_PULL)",
       "pt-BR": "3 — também após a nossa preparação (precisa de MESH_PULL)",
-      "en-GB": "3 — also after our pass prep (needs MESH_PULL)"
+      "en-GB": "3 — also after our pass prep (needs MESH_PULL)",
+      "uk": "3 — і після нашої підготовки (потрібен MESH_PULL)"
      }
     }
    ],
@@ -495,35 +576,44 @@
      "why": {
       "ru": "уровень 3 без gfence (MESH_PULL) работает как 2",
       "pt-BR": "o nível 3 sem gfence (MESH_PULL) funciona como 2",
-      "en-GB": "level 3 without gfence (MESH_PULL) works as 2"
+      "en-GB": "level 3 without gfence (MESH_PULL) works as 2",
+      "uk": "рівень 3 без gfence (MESH_PULL) працює як 2"
      }
     }
    ],
    "ru": {
     "title": "Ожидание только перед фрагментами",
     "what": "Render pass ждёт забор только перед фрагментной стадией, а не перед вершинной.",
-    "gives": "A/B 11.12, три забега без него: в сопоставимых по draws окнах gpu_ms −4,3 мс днём, +1,1 и +3,2 мс в ночных сценах — в среднем ≈ 0; модель +0,02 мс (−5,7..+5,7). Кадр — шум.",
-    "not_gives": "Ускорения на 1080p не доказано. Знак зависит от сцены. rend_ms для него не показатель: при уровне 3 он включает перекрытое ожидание.",
-    "risks": "Выключение безопасно (это умолчание). В базе v0.1.0 оставлен: база мерилась с ним. В v0.1.1 снимается только вместе с CLAMP_NO_SPLIT.",
-    "source": "A/B 11.12 (no_rr_frag, no_rr_frag_day ×2); ab_results 00.5, 0.6"
+    "gives": "На прежних сборках разницы не было видно. На нынешней сборке заново не измерялся.",
+    "not_gives": "Ускорение не доказано: знак зависел от сцены.",
+    "risks": "Выключение безопасно (это умолчание). Снимается только вместе с CLAMP_NO_SPLIT.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Espera só antes dos fragmentos",
     "what": "Um render pass espera o fence só antes do estágio de fragmentos, não antes dos vértices.",
-    "gives": "A/B 11/12, três execuções sem ele: em janelas comparáveis por draws, gpu_ms −4,3 ms de dia, +1,1 e +3,2 ms em cenas noturnas — em média ≈ 0; modelo +0,02 ms (−5,7..+5,7). Quadro — ruído.",
-    "not_gives": "Ganho em 1080p não comprovado. O sinal depende da cena. rend_ms não serve para ele: com nível 3 inclui espera sobreposta.",
-    "risks": "Desligar é seguro (é o padrão). Fica na base da v0.1.0: a base foi medida com ele. Na v0.1.1 sai só junto com CLAMP_NO_SPLIT.",
-    "source": "A/B 11/12 (no_rr_frag, no_rr_frag_day ×2); ab_results 00.5, 0.6"
+    "gives": "Em versões anteriores não se via diferença. Na versão atual não foi medido de novo.",
+    "not_gives": "O ganho não está provado: o sinal dependia da cena.",
+    "risks": "Desligar é seguro (é o padrão). Só se tira junto com CLAMP_NO_SPLIT.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Wait before fragments only",
     "what": "A render pass waits for the fence only before its fragment stage, not before its vertex stage.",
-    "gives": "A/B 11 Dec, three runs without it: in windows matched by draws, gpu_ms −4.3 ms by day, +1.1 and +3.2 ms in night scenes — about 0 on average; model +0.02 ms (−5.7..+5.7). Frame time — noise.",
-    "not_gives": "No proven gain at 1080p. The sign depends on the scene. rend_ms is no measure for it: at level 3 it includes overlapped waiting.",
-    "risks": "Turning it off is safe (it is the default). Kept in the v0.1.0 base: the base was measured with it. In v0.1.1 it goes only together with CLAMP_NO_SPLIT.",
-    "source": "A/B 11 Dec (no_rr_frag, no_rr_frag_day ×2); ab_results 00.5, 0.6"
+    "gives": "On earlier builds no difference was seen. Not measured again on the present build.",
+    "not_gives": "A gain is not proven: its sign depended on the scene.",
+    "risks": "Turning it off is safe (that is the default). It is taken out only together with CLAMP_NO_SPLIT.",
+    "source": "docs/macos.md"
    },
-   "script_default": "3"
+   "script_default": "3",
+   "uk": {
+    "title": "Очікування лише перед фрагментами",
+    "what": "Render pass чекає на fence лише перед фрагментною стадією, а не перед вершинною.",
+    "gives": "На попередніх збірках різниці не було видно. На нинішній збірці заново не вимірювався.",
+    "not_gives": "Пришвидшення не доведено: знак залежав від сцени.",
+    "risks": "Вимкнення безпечне (це типове значення). Знімається лише разом із CLAMP_NO_SPLIT.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_CLAMP_NO_SPLIT",
@@ -536,28 +626,36 @@
    "ru": {
     "title": "Clamp без разрыва энкодера",
     "what": "Indirect dispatch с ограничением без разрыва compute-энкодера (барьер вместо нового энкодера).",
-    "gives": "Меньше разрывов энкодеров: без него ~106 разрывов за кадр («indirect split»), с ним 0. A/B 11.12: без него кадр +0,4 мс, gpu_ms −2,1 мс — шум.",
-    "not_gives": "Ускорения не доказано: ожидавшиеся ~2 мс одним коротким забегом не различить.",
-    "risks": "Опирается на то, что барьер упорядочивает чтение indirect-аргументов; комментарий моста говорит обратное. Code 3 при загрузке случился и без него (no_clamp_nosplit, 1,3 мин) — причина не он; про сбои на 9–16-й минуте данных нет. В v0.1.1 снимается только вместе с RR_FRAG_WAIT.",
-    "source": "A/B 11.12 (no_clamp_nosplit); ab_results 00.6; легенда 5.1, 5.6"
+    "gives": "Меньше разрывов энкодеров: без него около сотни за кадр, с ним ни одного.",
+    "not_gives": "Ускорение не доказано.",
+    "risks": "Опирается на то, что барьер упорядочивает чтение indirect-аргументов; комментарий моста говорит обратное. Снимается только вместе с RR_FRAG_WAIT.",
+    "source": "—"
    },
    "pt-BR": {
     "title": "Clamp sem quebrar o encoder",
     "what": "Um dispatch indireto com clamp não quebra o encoder de compute (uma barreira em vez de um encoder novo).",
-    "gives": "Menos quebras de encoder: sem ele ~106 quebras por quadro («indirect split»), com ele 0. A/B 11/12: sem ele quadro +0,4 ms, gpu_ms −2,1 ms — ruído.",
-    "not_gives": "Ganho não comprovado: os ~2 ms esperados não se distinguem numa execução curta.",
-    "risks": "Depende de a barreira ordenar a leitura dos argumentos indiretos; o comentário da própria ponte diz o contrário. Um code 3 no carregamento aconteceu também sem ele (no_clamp_nosplit, 1,3 min) — não é a causa; sobre falhas no 9º–16º minuto não há dados. Na v0.1.1 sai só junto com RR_FRAG_WAIT.",
-    "source": "A/B 11/12 (no_clamp_nosplit); ab_results 00.6; legenda 5.1, 5.6"
+    "gives": "Menos quebras de encoders: sem ele, cerca de cem por quadro; com ele, nenhuma.",
+    "not_gives": "O ganho não está provado.",
+    "risks": "Supõe que a barreira ordene a leitura dos argumentos indiretos; o comentário da ponte diz o contrário. Só se tira junto com RR_FRAG_WAIT.",
+    "source": "—"
    },
    "en-GB": {
     "title": "Clamp without encoder split",
     "what": "An indirect dispatch with a clamp does not break the compute encoder (a barrier instead of a new encoder).",
-    "gives": "Fewer encoder splits: without it ~106 splits a frame («indirect split»), with it 0. A/B 11 Dec: without it frame +0.4 ms, gpu_ms −2.1 ms — noise.",
-    "not_gives": "No proven gain: the ~2 ms expected cannot be told apart in one short run.",
-    "risks": "Relies on a barrier ordering the read of indirect arguments; the bridge's own comment says otherwise. A code 3 at load happened without it too (no_clamp_nosplit, 1.3 min) — it is not the cause; there are no data on failures at minutes 9–16. In v0.1.1 it goes only together with RR_FRAG_WAIT.",
-    "source": "A/B 11 Dec (no_clamp_nosplit); ab_results 00.6; legend 5.1, 5.6"
+    "gives": "Fewer breaks of encoders: about a hundred a frame without it, none with it.",
+    "not_gives": "A gain is not proven.",
+    "risks": "Relies on the barrier ordering the reads of indirect arguments; the bridge's comment says otherwise. It is taken out only together with RR_FRAG_WAIT.",
+    "source": "—"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Clamp без розриву енкодера",
+    "what": "Indirect dispatch з обмеженням без розриву compute-енкодера (бар’єр замість нового енкодера).",
+    "gives": "Менше розривів енкодерів: без нього близько сотні за кадр, з ним жодного.",
+    "not_gives": "Пришвидшення не доведено.",
+    "risks": "Спирається на те, що бар’єр упорядковує читання indirect-аргументів; коментар моста каже протилежне. Знімається лише разом із RR_FRAG_WAIT.",
+    "source": "—"
+   }
   },
   {
    "name": "VICTORY_HALVES_GROUP_SKIP",
@@ -572,37 +670,46 @@
      "flag": "VICTORY_HALVES_WALK",
      "is": "1",
      "why": {
-      "ru": "без HALVES_WALK ничего не делает (он стоит в профиле Max)",
-      "pt-BR": "sem HALVES_WALK não faz nada (está no perfil Max)",
-      "en-GB": "does nothing without HALVES_WALK (the Max profile sets it)"
+      "ru": "без HALVES_WALK ничего не делает (он стоит в профиле Quality)",
+      "pt-BR": "sem HALVES_WALK não faz nada (está no perfil Quality)",
+      "en-GB": "does nothing without HALVES_WALK (the Quality profile sets it)",
+      "uk": "без HALVES_WALK нічого не робить (він стоїть у профілі Quality)"
      }
     }
    ],
    "ru": {
     "title": "Пропуск группой в обходе половин",
     "what": "Пропуски в обходе половин ветвятся всей группой (тайловые каскады теней).",
-    "gives": "Легенда: compute 32,44 → 26,50, кадр 69,1 → 64,6.",
+    "gives": "На прежних сборках ускорял кадр. На нынешней сборке заново не измерялся.",
     "not_gives": "—",
     "risks": "Низкий. Смена — холодный кэш шейдеров.",
-    "source": "легенда 1, 5.1"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Salto em grupo na travessia das metades",
     "what": "Os saltos na travessia das metades ramificam o grupo inteiro (cascatas de sombra em tiles).",
-    "gives": "Legenda: compute 32,44 → 26,50, quadro 69,1 → 64,6.",
+    "gives": "Em versões anteriores acelerava o quadro. Na versão atual não foi medido de novo.",
     "not_gives": "—",
     "risks": "Baixo. Mudar significa cache de shaders frio.",
-    "source": "legenda 1, 5.1"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Group skip in the halves walk",
     "what": "Skips in the halves walk branch as a whole group (tiled shadow cascades).",
-    "gives": "Legend: compute 32.44 → 26.50, frame 69.1 → 64.6.",
+    "gives": "On earlier builds it made the frame faster. Not measured again on the present build.",
     "not_gives": "—",
     "risks": "Low. Changing it means a cold shader cache.",
-    "source": "legend 1, 5.1"
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Пропуск групою в обході половин",
+    "what": "Пропуски в обході половин розгалужуються всією групою (тайлові каскади тіней).",
+    "gives": "На попередніх збірках пришвидшував кадр. На нинішній збірці заново не вимірювався.",
+    "not_gives": "—",
+    "risks": "Низький. Зміна — холодний кеш шейдерів.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_HALVES_WALK",
@@ -615,27 +722,35 @@
    "status": "unproven",
    "ru": {
     "title": "Обход половин",
-    "what": "Обход половин (wave64 в две половины). Стоит в профиле Max.",
+    "what": "Обход половин (wave64 в две половины). Стоит в профиле Quality.",
     "gives": "Нужен для HALVES_GROUP_SKIP.",
     "not_gives": "Отдельно не измерялся.",
     "risks": "Смена — холодный кэш.",
-    "source": "легенда 5.3 п.4"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Travessia das metades",
-    "what": "A travessia das metades (wave64 em duas metades). Está no perfil Max.",
+    "what": "A travessia das metades (wave64 em duas metades). Está no perfil Quality.",
     "gives": "Necessária para HALVES_GROUP_SKIP.",
     "not_gives": "Não medida sozinha.",
     "risks": "Mudar significa cache frio.",
-    "source": "legenda 5.3.4"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Halves walk",
-    "what": "The halves walk (wave64 in two halves). In the Max profile.",
+    "what": "The halves walk (wave64 in two halves). In the Quality profile.",
     "gives": "Needed by HALVES_GROUP_SKIP.",
     "not_gives": "Not measured on its own.",
     "risks": "Changing it means a cold cache.",
-    "source": "legend 5.3.4"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Обхід половин",
+    "what": "Обхід половин (wave64 у дві половини). Стоїть у профілі Quality.",
+    "gives": "Потрібен для HALVES_GROUP_SKIP.",
+    "not_gives": "Окремо не вимірювався.",
+    "risks": "Зміна — холодний кеш.",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -649,27 +764,35 @@
    "status": "proven",
    "ru": {
     "title": "Обход всей волной",
-    "what": "Обход всей волной; исправляет блоки в дальних отражениях и воде. Стоит в профиле Max.",
+    "what": "Обход всей волной; исправляет блоки в дальних отражениях и воде. Стоит в профиле Quality.",
     "gives": "Корректная картинка.",
-    "not_gives": "Легенда: =0 быстрее (62,60 против 75,60), но с артефактами — не годится.",
+    "not_gives": "Скорость: 0 быстрее, но с артефактами — не годится.",
     "risks": "=0 даёт блоки в отражениях.",
-    "source": "легенда 2"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Travessia com a wave inteira",
-    "what": "A travessia com a wave inteira; corrige blocos em reflexos distantes e na água. Está no perfil Max.",
+    "what": "A travessia com a wave inteira; corrige blocos em reflexos distantes e na água. Está no perfil Quality.",
     "gives": "Imagem correta.",
-    "not_gives": "Legenda: =0 é mais rápido (62,60 contra 75,60), mas com artefatos — não serve.",
+    "not_gives": "Velocidade: 0 é mais rápido, mas com artefatos — não serve.",
     "risks": "=0 dá blocos nos reflexos.",
-    "source": "legenda 2"
+    "source": "—"
    },
    "en-GB": {
     "title": "Whole-wave walk",
-    "what": "The walk with the whole wave; fixes blocks in far reflections and water. In the Max profile.",
+    "what": "The walk with the whole wave; fixes blocks in far reflections and water. In the Quality profile.",
     "gives": "A correct picture.",
-    "not_gives": "Legend: =0 is faster (62.60 against 75.60) but with artefacts — not usable.",
+    "not_gives": "Speed: 0 is faster, but with artefacts, so it will not do.",
     "risks": "=0 gives blocks in reflections.",
-    "source": "legend 2"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Обхід усією хвилею",
+    "what": "Обхід усією хвилею; виправляє блоки в далеких відбиттях і воді. Стоїть у профілі Quality.",
+    "gives": "Коректне зображення.",
+    "not_gives": "Швидкість: 0 швидше, але з артефактами — не годиться.",
+    "risks": "=0 дає блоки у відбиттях.",
+    "source": "—"
    }
   },
   {
@@ -683,28 +806,36 @@
    "ru": {
     "title": "Денормали как ноль (хост)",
     "what": "Переводы шейдеров полагаются на то, что GPU Apple читает денормали как ноль.",
-    "gives": "Легенда: 64,50 → 61,50 (тёплый кэш, daz_02 → daz_03).",
+    "gives": "На прежних сборках ускорял кадр. На нынешней сборке заново не измерялся.",
     "not_gives": "Fragment-время не сдвинул.",
     "risks": "Смена — холодный кэш (нужен второй забег).",
-    "source": "легенда 1, 5.1"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Denormais como zero (host)",
     "what": "As traduções de shaders contam com as GPUs da Apple lendo denormais como zero.",
-    "gives": "Legenda: 64,50 → 61,50 (cache quente, daz_02 → daz_03).",
+    "gives": "Em versões anteriores acelerava o quadro. Na versão atual não foi medido de novo.",
     "not_gives": "Não mexeu no tempo de fragmentos.",
     "risks": "Mudar significa cache frio (precisa de uma segunda execução).",
-    "source": "legenda 1, 5.1"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Host denormals as zero",
     "what": "Shader translations rely on Apple GPUs reading denormals as zero.",
-    "gives": "Legend: 64.50 → 61.50 (warm cache, daz_02 → daz_03).",
+    "gives": "On earlier builds it made the frame faster. Not measured again on the present build.",
     "not_gives": "Did not move fragment time.",
     "risks": "Changing it means a cold cache (a second run is needed).",
-    "source": "legend 1, 5.1"
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Денормалі як нуль (хост)",
+    "what": "Переклади шейдерів покладаються на те, що GPU Apple читає денормалі як нуль.",
+    "gives": "На попередніх збірках пришвидшував кадр. На нинішній збірці заново не вимірювався.",
+    "not_gives": "Fragment-час не зсунув.",
+    "risks": "Зміна — холодний кеш (потрібен другий запуск).",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_FAST_MINMAX",
@@ -721,35 +852,44 @@
      "why": {
       "ru": "без HOST_DAZ=1 ничего не делает",
       "pt-BR": "sem HOST_DAZ=1 não faz nada",
-      "en-GB": "does nothing without HOST_DAZ=1"
+      "en-GB": "does nothing without HOST_DAZ=1",
+      "uk": "без HOST_DAZ=1 нічого не робить"
      }
     }
    ],
    "ru": {
     "title": "Быстрые min/max",
     "what": "Упрощённые min/max/med3 в переводах.",
-    "gives": "Легенда: пирамида дальней глубины 1 758 → 1 212 инструкций (−31%); в игре 59,75 против 61,10. A/B 11.12 группой из пяти: шум.",
-    "not_gives": "1–2 мс не воспроизведены в длинном забеге.",
+    "gives": "Программы дальней глубины короче примерно на треть. На нынешней сборке заново не измерялся.",
+    "not_gives": "Ускорение в длинном забеге не подтвердилось.",
     "risks": "Смена — холодный кэш.",
-    "source": "легенда 1, 2, 5.1; A/B 11.12 (no_shader_extras)"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Min/max rápidos",
     "what": "min/max/med3 mais simples nas traduções.",
-    "gives": "Legenda: pirâmide de profundidade distante 1.758 → 1.212 instruções (−31%); no jogo 59,75 contra 61,10. A/B 11/12 junto com cinco: ruído.",
-    "not_gives": "1–2 ms não reproduzidos numa execução longa.",
+    "gives": "Os programas da profundidade distante ficam cerca de um terço mais curtos. Na versão atual não foi medido de novo.",
+    "not_gives": "O ganho não se confirmou numa execução longa.",
     "risks": "Mudar significa cache frio.",
-    "source": "legenda 1, 2, 5.1; A/B 11/12 (no_shader_extras)"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Fast min/max",
     "what": "Simpler min/max/med3 in translations.",
-    "gives": "Legend: far depth pyramid 1,758 → 1,212 instructions (−31%); in game 59.75 against 61.10. A/B 11 Dec as part of five: noise.",
-    "not_gives": "1–2 ms not reproduced in a long run.",
+    "gives": "The programs for far depth are about a third shorter. Not measured again on the present build.",
+    "not_gives": "A gain was not borne out in a long run.",
     "risks": "Changing it means a cold cache.",
-    "source": "legend 1, 2, 5.1; A/B 11 Dec (no_shader_extras)"
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Швидкі min/max",
+    "what": "Спрощені min/max/med3 у перекладах.",
+    "gives": "Програми далекої глибини коротші приблизно на третину. На нинішній збірці заново не вимірювався.",
+    "not_gives": "Пришвидшення в довгому запуску не підтвердилося.",
+    "risks": "Зміна — холодний кеш.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_HALVES_FAST_FIRST",
@@ -766,35 +906,44 @@
      "why": {
       "ru": "без HALVES_WHOLE_WAVE ничего не делает",
       "pt-BR": "sem HALVES_WHOLE_WAVE não faz nada",
-      "en-GB": "does nothing without HALVES_WHOLE_WAVE"
+      "en-GB": "does nothing without HALVES_WHOLE_WAVE",
+      "uk": "без HALVES_WHOLE_WAVE нічого не робить"
      }
     }
    ],
    "ru": {
     "title": "Быстрый первый проход половин",
     "what": "Быстрый первый проход обхода половин.",
-    "gives": "Легенда: 59,90 против 61,10 (холодный). A/B 11.12 группой из пяти: шум.",
+    "gives": "На прежних сборках, вместе с другими ключами, разницы не было видно. На нынешней сборке заново не измерялся.",
     "not_gives": "—",
     "risks": "Смена — холодный кэш.",
-    "source": "легенда 2, 5.1; A/B 11.12"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Primeira passada rápida das metades",
     "what": "Uma primeira passada rápida da travessia das metades.",
-    "gives": "Legenda: 59,90 contra 61,10 (frio). A/B 11/12 junto com cinco: ruído.",
+    "gives": "Em versões anteriores, junto com outras opções, não se via diferença. Na versão atual não foi medido de novo.",
     "not_gives": "—",
     "risks": "Mudar significa cache frio.",
-    "source": "legenda 2, 5.1; A/B 11/12"
+    "source": "—"
    },
    "en-GB": {
     "title": "Fast first halves pass",
     "what": "A fast first pass of the halves walk.",
-    "gives": "Legend: 59.90 against 61.10 (cold). A/B 11 Dec as part of five: noise.",
+    "gives": "On earlier builds, together with other switches, no difference was seen. Not measured again on the present build.",
     "not_gives": "—",
     "risks": "Changing it means a cold cache.",
-    "source": "legend 2, 5.1; A/B 11 Dec"
+    "source": "—"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Швидкий перший прохід половин",
+    "what": "Швидкий перший прохід обходу половин.",
+    "gives": "На попередніх збірках, разом з іншими ключами, різниці не було видно. На нинішній збірці заново не вимірювався.",
+    "not_gives": "—",
+    "risks": "Зміна — холодний кеш.",
+    "source": "—"
+   }
   },
   {
    "name": "VICTORY_MSC_STAGE_FLAGS",
@@ -807,28 +956,36 @@
    "ru": {
     "title": "Флаги конвертера по стадиям",
     "what": "Флаги конвертера по стадиям; при 0x487 снимает только бит 2.",
-    "gives": "Легенда: 60,20 против 61,10. A/B 11.12 группой из пяти: шум.",
+    "gives": "На прежних сборках, вместе с другими ключами, разницы не было видно. На нынешней сборке заново не измерялся.",
     "not_gives": "—",
     "risks": "Своя папка кэша (-s1): смена — холодный кэш Metal.",
-    "source": "легенда 2, 5.1, 5.3 п.11"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Flags do conversor por estágio",
     "what": "Flags do conversor por estágio do shader; com 0x487 só remove o bit 2.",
-    "gives": "Legenda: 60,20 contra 61,10. A/B 11/12 junto com cinco: ruído.",
+    "gives": "Em versões anteriores, junto com outras opções, não se via diferença. Na versão atual não foi medido de novo.",
     "not_gives": "—",
     "risks": "Pasta de cache própria (-s1): mudar significa cache Metal frio.",
-    "source": "legenda 2, 5.1, 5.3.11"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Converter flags per stage",
     "what": "Converter flags per shader stage; with 0x487 it only drops bit 2.",
-    "gives": "Legend: 60.20 against 61.10. A/B 11 Dec as part of five: noise.",
+    "gives": "On earlier builds, together with other switches, no difference was seen. Not measured again on the present build.",
     "not_gives": "—",
     "risks": "Its own cache folder (-s1): changing it means a cold Metal cache.",
-    "source": "legend 2, 5.1, 5.3.11"
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Прапорці конвертера за стадіями",
+    "what": "Прапорці конвертера за стадіями; за 0x487 знімає лише біт 2.",
+    "gives": "На попередніх збірках, разом з іншими ключами, різниці не було видно. На нинішній збірці заново не вимірювався.",
+    "not_gives": "—",
+    "risks": "Власна папка кешу (-s1): зміна — холодний кеш Metal.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_RT_LAZY_USAGE",
@@ -841,28 +998,36 @@
    "ru": {
     "title": "Ленивые режимы render target",
     "what": "Одновыборочные цветовые render target создаются без shader write и view другого формата (сжатие без потерь), с повышением до копии при первой нужде.",
-    "gives": "Легенда: 112 кандидатов, 466 МБ. A/B 11.12 группой из пяти: шум.",
-    "not_gives": "Легенда: 76,70 против 77,00.",
-    "risks": "Подозреваемый по code 3 (повышение до копии).",
-    "source": "легенда 2, 5.1; A/B 11.12"
+    "gives": "Меньше памяти и обмена с ней: такие цели сжимаются без потерь.",
+    "not_gives": "Ускорения: разницы не было видно.",
+    "risks": "Был под подозрением при сбоях видеокарты; что причина в нём, не доказано.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Uso preguiçoso de render targets",
     "what": "Render targets de cor de uma amostra são criados sem escrita por shader nem views de outro formato (compressão sem perdas), promovidos a uma cópia quando preciso.",
-    "gives": "Legenda: 112 candidatos, 466 MB. A/B 11/12 junto com cinco: ruído.",
-    "not_gives": "Legenda: 76,70 contra 77,00.",
-    "risks": "Suspeito de code 3 (promoção a cópia).",
-    "source": "legenda 2, 5.1; A/B 11/12"
+    "gives": "Menos memória e menos tráfego com ela: esses alvos são comprimidos sem perdas.",
+    "not_gives": "Velocidade: não se via diferença.",
+    "risks": "Esteve sob suspeita em falhas da GPU; não está provado que seja a causa.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Lazy render target usage",
     "what": "Single-sample colour render targets are made without shader write or other-format views (lossless compression), promoted to a copy when first needed.",
-    "gives": "Legend: 112 candidates, 466 MB. A/B 11 Dec as part of five: noise.",
-    "not_gives": "Legend: 76.70 against 77.00.",
-    "risks": "A code 3 suspect (promotion to a copy).",
-    "source": "legend 2, 5.1; A/B 11 Dec"
+    "gives": "Less memory and less traffic with it: such targets are compressed without loss.",
+    "not_gives": "Speed: no difference was seen.",
+    "risks": "It was under suspicion for GPU faults; that it is the cause is not proven.",
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Ліниві режими render target",
+    "what": "Одновибіркові кольорові render target створюються без shader write і view іншого формату (стиснення без втрат), з підвищенням до копії за першої потреби.",
+    "gives": "Менше пам’яті й обміну з нею: такі цілі стискаються без втрат.",
+    "not_gives": "Пришвидшення: різниці не було видно.",
+    "risks": "Був під підозрою під час збоїв відеокарти; що причина в ньому, не доведено.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_F16_HOST",
@@ -875,28 +1040,36 @@
    "ru": {
     "title": "16-битная арифметика через хост",
     "what": "16-битные результаты через преобразование хоста; fused f16 multiply-add через f32.",
-    "gives": "A/B 11.12, без F16_HOST и LEGACY_MUL вместе: кадр +10,0 мс (+13,8%), gpu_ms +12,1 мс (compute +7,0, render +7,1), больше шума. Всего 2,2 тёплых минуты; флаги не разделены.",
+    "gives": "На прежних сборках вместе с LEGACY_MUL заметно ускорял кадр; по отдельности не измерены. На нынешней сборке заново не измерялся.",
     "not_gives": "—",
-    "risks": "Картинка: комментарий кода — конвертер округляет f32→f16 усечением, «must stay off». Риск для картинки не оценивался. Смена — холодный кэш (первый забег уходит в прогрев).",
-    "source": "A/B 11.12 (no_f16_mul_r2); легенда 5.1"
+    "risks": "Картинка: конвертер округляет f32→f16 усечением; влияние на картинку отдельно не оценивалось. Смена — холодный кэш (первый запуск уходит в прогрев).",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Aritmética de 16 bits pelo host",
     "what": "Resultados de 16 bits pela conversão do host; multiply-add f16 fundido via f32.",
-    "gives": "A/B 11/12, sem F16_HOST e LEGACY_MUL juntos: quadro +10,0 ms (+13,8%), gpu_ms +12,1 ms (compute +7,0, render +7,1), acima do ruído. Só 2,2 minutos quentes; as duas chaves não foram separadas.",
+    "gives": "Em versões anteriores, junto com LEGACY_MUL, acelerava bem o quadro; não medidos à parte. Na versão atual não foi medido de novo.",
     "not_gives": "—",
-    "risks": "Imagem: o comentário do código diz que o conversor arredonda f32→f16 por truncamento, «must stay off». Risco para a imagem não avaliado. Mudar significa cache frio.",
-    "source": "A/B 11/12 (no_f16_mul_r2); legenda 5.1"
+    "risks": "Imagem: o conversor arredonda f32→f16 por truncamento; o efeito na imagem não foi avaliado à parte. Mudar deixa o cache frio (a primeira execução é só aquecimento).",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "16-bit maths through the host",
     "what": "16-bit results through the host's conversion; fused f16 multiply-add through f32.",
-    "gives": "A/B 11 Dec, without F16_HOST and LEGACY_MUL together: frame +10.0 ms (+13.8%), gpu_ms +12.1 ms (compute +7.0, render +7.1), beyond the noise. Only 2.2 warm minutes; the two switches are not separated.",
+    "gives": "On earlier builds, together with LEGACY_MUL, it made the frame clearly faster; not measured apart. Not measured again on the present build.",
     "not_gives": "—",
-    "risks": "Picture: the code comment says the converter rounds f32→f16 by truncation, «must stay off». Picture risk not assessed. Changing it means a cold cache.",
-    "source": "A/B 11 Dec (no_f16_mul_r2); legend 5.1"
+    "risks": "Picture: the converter rounds f32→f16 by cutting off; what that does to the picture was not judged apart. A change means a cold cache (the first run goes on warming it up).",
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "16-бітна арифметика через хост",
+    "what": "16-бітні результати через перетворення хоста; fused f16 multiply-add через f32.",
+    "gives": "На попередніх збірках разом із LEGACY_MUL помітно пришвидшував кадр; окремо не виміряні. На нинішній збірці заново не вимірювався.",
+    "not_gives": "—",
+    "risks": "Зображення: конвертер округлює f32→f16 відсіканням; вплив на зображення окремо не оцінювався. Зміна — холодний кеш (перший запуск іде на прогрів).",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_LEGACY_MUL",
@@ -910,7 +1083,8 @@
      "label": {
       "ru": "точное (умолчание)",
       "pt-BR": "exato (padrão)",
-      "en-GB": "exact (default)"
+      "en-GB": "exact (default)",
+      "uk": "точне (типове значення)"
      }
     },
     {
@@ -918,7 +1092,8 @@
      "label": {
       "ru": "plain — простое произведение",
       "pt-BR": "plain — produto simples",
-      "en-GB": "plain — plain product"
+      "en-GB": "plain — plain product",
+      "uk": "plain — простий добуток"
      }
     }
    ],
@@ -928,7 +1103,7 @@
     "gives": "Измерен только вместе с F16_HOST (см. F16_HOST).",
     "not_gives": "—",
     "risks": "Картинка: не точен (0 × inf = NaN), лог пишет WARN; маска 0x487 без бита 32 — NaN нигде не гасится. Смена — холодный кэш.",
-    "source": "A/B 11.12; легенда 5.1"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Multiplicações legacy simples",
@@ -936,7 +1111,7 @@
     "gives": "Medido só junto com F16_HOST (veja F16_HOST).",
     "not_gives": "—",
     "risks": "Imagem: não é exato (0 × inf = NaN), o log escreve WARN; a máscara 0x487 não tem o bit 32, então um NaN nunca é zerado. Mudar significa cache frio.",
-    "source": "A/B 11/12; legenda 5.1"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Plain legacy multiplies",
@@ -944,9 +1119,17 @@
     "gives": "Measured only together with F16_HOST (see F16_HOST).",
     "not_gives": "—",
     "risks": "Picture: not exact (0 × inf = NaN), the log writes WARN; mask 0x487 has no bit 32, so a NaN is never cleared. Changing it means a cold cache.",
-    "source": "A/B 11 Dec; legend 5.1"
+    "source": "docs/macos.md"
    },
-   "script_default": "plain"
+   "script_default": "plain",
+   "uk": {
+    "title": "Прості legacy-множення",
+    "what": "Legacy-множення DXIL як прості добутки.",
+    "gives": "Виміряний лише разом із F16_HOST (див. F16_HOST).",
+    "not_gives": "—",
+    "risks": "Зображення: не точний (0 × inf = NaN), журнал пише WARN; маска 0x487 без біта 32 — NaN ніде не гаситься. Зміна — холодний кеш.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_MSC_FLAGS",
@@ -960,7 +1143,8 @@
      "label": {
       "ru": "не задано (маска скрипта)",
       "pt-BR": "não definido (máscara do script)",
-      "en-GB": "not set (the script's mask)"
+      "en-GB": "not set (the script's mask)",
+      "uk": "не задано (маска скрипту)"
      }
     },
     {
@@ -968,7 +1152,8 @@
      "label": {
       "ru": "0x487",
       "pt-BR": "0x487",
-      "en-GB": "0x487"
+      "en-GB": "0x487",
+      "uk": "0x487"
      }
     }
    ],
@@ -978,7 +1163,7 @@
     "gives": "Нужна MESH_PULL на всех проходах (без бита 16).",
     "not_gives": "Не рычаг настройки.",
     "risks": "Смена — холодный кэш Metal (своя папка -m487). FAST_IR запрещён.",
-    "source": "легенда 2, 5.1, 5.3 п.2, 11"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Máscara do Metal Shader Converter",
@@ -986,7 +1171,7 @@
     "gives": "MESH_PULL precisa dela em todos os passes (sem o bit 16).",
     "not_gives": "Não é uma alavanca de ajuste.",
     "risks": "Mudar significa cache Metal frio (pasta própria -m487). FAST_IR é proibido.",
-    "source": "legenda 2, 5.1, 5.3.2, 5.3.11"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Metal Shader Converter mask",
@@ -994,9 +1179,17 @@
     "gives": "MESH_PULL needs it on all passes (no bit 16).",
     "not_gives": "Not a tuning lever.",
     "risks": "Changing it means a cold Metal cache (own folder -m487). FAST_IR is forbidden.",
-    "source": "legend 2, 5.1, 5.3.2, 5.3.11"
+    "source": "docs/macos.md"
    },
-   "script_default": "0x487"
+   "script_default": "0x487",
+   "uk": {
+    "title": "Маска Metal Shader Converter",
+    "what": "Маска прапорців конвертера Metal Shader Converter.",
+    "gives": "Потрібна MESH_PULL на всіх проходах (без біта 16).",
+    "not_gives": "Не важіль налаштування.",
+    "risks": "Зміна — холодний кеш Metal (власна папка -m487). FAST_IR заборонено.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_MSC_APPLE10_FLAGS",
@@ -1013,7 +1206,7 @@
     "gives": "—",
     "not_gives": "При MSC_FLAGS=0x487 сама по себе мало что решает.",
     "risks": "Своя папка кэша (-a10): смена — холодный кэш.",
-    "source": "легенда 5.1, 5.3 п.11"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Máscara do conversor Apple10",
@@ -1021,7 +1214,7 @@
     "gives": "—",
     "not_gives": "Com MSC_FLAGS=0x487 decide pouco sozinha.",
     "risks": "Pasta de cache própria (-a10): mudar significa cache frio.",
-    "source": "legenda 5.1, 5.3.11"
+    "source": "—"
    },
    "en-GB": {
     "title": "Apple10 converter mask",
@@ -1029,7 +1222,15 @@
     "gives": "—",
     "not_gives": "With MSC_FLAGS=0x487 it decides little by itself.",
     "risks": "Own cache folder (-a10): changing it means a cold cache.",
-    "source": "legend 5.1, 5.3.11"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Маска конвертера Apple10",
+    "what": "Маска конвертера для Apple10; ставить forjavi-play.sh. MSC_FLAGS перекриває її.",
+    "gives": "—",
+    "not_gives": "За MSC_FLAGS=0x487 сама собою мало що вирішує.",
+    "risks": "Власна папка кешу (-a10): зміна — холодний кеш.",
+    "source": "—"
    }
   },
   {
@@ -1043,25 +1244,33 @@
     "title": "Оптимизация переводов",
     "what": "Проходы оптимизации переводов; на Metal 64 включено и без переменной.",
     "gives": "Ничего сверх умолчания.",
-    "not_gives": "Легенда: =65 (opt.rs) — DXIL на 25% меньше, время GPU то же. 65 запрещён правилами владельца.",
+    "not_gives": "65 даёт программы короче, но видеокарта работает столько же.",
     "risks": "—",
-    "source": "легенда 2, 5.1"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Otimização das traduções",
     "what": "Passes de otimização das traduções; no Metal o bit 64 fica ligado mesmo sem a variável.",
     "gives": "Nada além do padrão.",
-    "not_gives": "Legenda: =65 (opt.rs) — DXIL 25% menor, mesmo tempo de GPU. 65 é proibido pelas regras do dono.",
+    "not_gives": "65 dá programas mais curtos, mas a GPU leva o mesmo tempo.",
     "risks": "—",
-    "source": "legenda 2, 5.1"
+    "source": "—"
    },
    "en-GB": {
     "title": "Translation optimisation",
     "what": "Optimisation passes of the translations; on Metal bit 64 is on even without the variable.",
     "gives": "Nothing beyond the default.",
-    "not_gives": "Legend: =65 (opt.rs) — DXIL 25% smaller, GPU time the same. 65 is forbidden by the owner's rules.",
+    "not_gives": "65 gives shorter programs, but the GPU takes as long.",
     "risks": "—",
-    "source": "legend 2, 5.1"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Оптимізація перекладів",
+    "what": "Проходи оптимізації перекладів; на Metal 64 увімкнено й без змінної.",
+    "gives": "Нічого понад типове значення.",
+    "not_gives": "65 дає коротші програми, але відеокарта працює стільки ж.",
+    "risks": "—",
+    "source": "—"
    }
   },
   {
@@ -1075,26 +1284,34 @@
    "ru": {
     "title": "Быстрая математика",
     "what": "Быстрая математика в переводах.",
-    "gives": "Легенда: с HOST_DAZ 61,20 против 61,50 (daz_05).",
+    "gives": "На прежних сборках разницы не было видно. На нынешней сборке заново не измерялся.",
     "not_gives": "В текущей базе не стоит.",
     "risks": "Картинка; смена — холодный кэш.",
-    "source": "легенда 1, 4"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Matemática rápida",
     "what": "Matemática rápida nas traduções.",
-    "gives": "Legenda: com HOST_DAZ 61,20 contra 61,50 (daz_05).",
+    "gives": "Em versões anteriores não se via diferença. Na versão atual não foi medido de novo.",
     "not_gives": "Não está na base atual.",
     "risks": "Imagem; mudar significa cache frio.",
-    "source": "legenda 1, 4"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Fast maths",
     "what": "Fast maths in translations.",
-    "gives": "Legend: with HOST_DAZ 61.20 against 61.50 (daz_05).",
+    "gives": "On earlier builds no difference was seen. Not measured again on the present build.",
     "not_gives": "Not in the current base.",
     "risks": "Picture; changing it means a cold cache.",
-    "source": "legend 1, 4"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Швидка математика",
+    "what": "Швидка математика в перекладах.",
+    "gives": "На попередніх збірках різниці не було видно. На нинішній збірці заново не вимірювався.",
+    "not_gives": "У поточній базі не стоїть.",
+    "risks": "Зображення; зміна — холодний кеш.",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -1108,27 +1325,35 @@
    "status": "proven",
    "ru": {
     "title": "Ожидание пайплайна, мс",
-    "what": "Сколько мс отрисовка ждёт свой пайплайн, прежде чем её пропустить. Пайплайн, не сделанный вовремя, второй раз не ждётся (9dabe448).",
-    "gives": "5: в игре pipeline_wait 0,00. При 50 в легенде пайплайн, который не делается никогда, стоил 102 мс ожидания за кадр.",
+    "what": "Сколько мс отрисовка ждёт свой пайплайн, прежде чем её пропустить. Пайплайн, не сделанный вовремя, второй раз не ждётся.",
+    "gives": "Короткое ожидание: кадр не стоит из-за пайплайна, который не делается.",
     "not_gives": "На тёплом кэше в игре почти не влияет.",
     "risks": "Малое значение: отрисовка без готового пайплайна пропускается (объекты пропадают, пока он не сделан).",
-    "source": "легенда 3, 5.1, 5.5 п.1"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Espera por pipeline, ms",
-    "what": "Quantos ms um draw espera o seu pipeline antes de ser pulado. Um pipeline não feito a tempo não é esperado de novo (9dabe448).",
-    "gives": "5: pipeline_wait 0,00 no jogo. Com 50 a legenda viu um pipeline nunca feito custar 102 ms de espera por quadro.",
+    "what": "Quantos ms um draw espera pelo seu pipeline antes de ser pulado. Um pipeline que não ficou pronto a tempo não é esperado de novo.",
+    "gives": "Espera curta: o quadro não para por um pipeline que não fica pronto.",
     "not_gives": "Com cache quente quase não importa no jogo.",
     "risks": "Valor pequeno: um draw sem pipeline é pulado (objetos somem até ele ficar pronto).",
-    "source": "legenda 3, 5.1, 5.5.1"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Pipeline wait, ms",
-    "what": "How many ms a draw waits for its pipeline before it is left out. A pipeline not made in time is not waited for again (9dabe448).",
-    "gives": "5: pipeline_wait 0.00 in game. At 50 the legend saw a never-made pipeline cost 102 ms of waiting a frame.",
+    "what": "How many ms a draw waits for its pipeline before it is skipped. A pipeline not made in time is not waited for again.",
+    "gives": "A short wait: the frame does not stand still for a pipeline that is not getting made.",
     "not_gives": "On a warm cache it barely matters in game.",
     "risks": "A small value: a draw without its pipeline is left out (objects vanish until it is made).",
-    "source": "legend 3, 5.1, 5.5.1"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Очікування конвеєра, мс",
+    "what": "Скільки мс малювання чекає на свій конвеєр, перш ніж його пропустити. На конвеєр, не зроблений вчасно, вдруге не чекають.",
+    "gives": "Коротке очікування: кадр не стоїть через конвеєр, який не робиться.",
+    "not_gives": "На теплому кеші в грі майже не впливає.",
+    "risks": "Мале значення: малювання без готового конвеєра пропускається (об’єкти зникають, доки його не зроблено).",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -1142,27 +1367,35 @@
    "status": "unproven",
    "ru": {
     "title": "Приоритет ожидаемых пайплайнов",
-    "what": "Пайплайны, которых ждёт отрисовка, делаются с THREAD_PRIORITY_HIGHEST. Стоит в профиле Max.",
+    "what": "Пайплайны, которых ждёт отрисовка, делаются с THREAD_PRIORITY_HIGHEST. Стоит в профиле Quality.",
     "gives": "Не измерено.",
     "not_gives": "—",
     "risks": "Нет.",
-    "source": "легенда 5.2"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Prioridade dos pipelines esperados",
-    "what": "Pipelines que um draw espera são feitos com THREAD_PRIORITY_HIGHEST. Está no perfil Max.",
+    "what": "Pipelines que um draw espera são feitos com THREAD_PRIORITY_HIGHEST. Está no perfil Quality.",
     "gives": "Não medido.",
     "not_gives": "—",
     "risks": "Nenhum.",
-    "source": "legenda 5.2"
+    "source": "—"
    },
    "en-GB": {
     "title": "Waited pipelines first",
-    "what": "Pipelines a draw waits for are made at THREAD_PRIORITY_HIGHEST. In the Max profile.",
+    "what": "Pipelines a draw waits for are made at THREAD_PRIORITY_HIGHEST. In the Quality profile.",
     "gives": "Not measured.",
     "not_gives": "—",
     "risks": "None.",
-    "source": "legend 5.2"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Пріоритет очікуваних конвеєрів",
+    "what": "Конвеєри, на які чекає малювання, робляться з THREAD_PRIORITY_HIGHEST. Стоїть у профілі Quality.",
+    "gives": "Не виміряно.",
+    "not_gives": "—",
+    "risks": "Немає.",
+    "source": "—"
    }
   },
   {
@@ -1177,28 +1410,36 @@
    "ru": {
     "title": "Быстрый стриминг (5 частей)",
     "what": "Включает пять частей стриминга: WRAP_DIR, WRAP_CACHE, UPLOAD_QUEUE, HASH_ONE_PASS, DETILE_MACRO.",
-    "gives": "A/B 11.12, без него, в окнах с движением: upload_ms +1,7 мс, CPU-сторона кадра +4,7 мс, кадр +0,2 мс (шум). Сырые −7 мс кадра без него — нагрузка: персонаж 70% забега стоял.",
-    "not_gives": "На GPU не действует. Выигрыш в кадре одним забегом не доказан.",
-    "risks": "WRAP_CACHE — подозреваемый по code 3 (13,5 мин без него — без code 3, этого мало). Без UPLOAD_QUEUE слабеет VIEWED_FAST. Code 9 посреди игры был и с ним, и без него.",
-    "source": "A/B 11.12 (no_stream_fast); ab_results 00.4; легенда 5.1, 5.3 п.5, 7"
+    "gives": "На прежних сборках удешевлял подгрузку текстур для процессора. На нынешней сборке заново не измерялся.",
+    "not_gives": "На видеокарту не действует. Выигрыш в кадре не доказан.",
+    "risks": "Без UPLOAD_QUEUE слабеет VIEWED_FAST. WRAP_CACHE был под подозрением при сбоях видеокарты; не доказано.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Streaming rápido (5 partes)",
     "what": "Liga cinco partes do streaming: WRAP_DIR, WRAP_CACHE, UPLOAD_QUEUE, HASH_ONE_PASS, DETILE_MACRO.",
-    "gives": "A/B 11/12, sem ele, em janelas com movimento: upload_ms +1,7 ms, lado de CPU do quadro +4,7 ms, quadro +0,2 ms (ruído). Os −7 ms brutos sem ele vêm da carga: o personagem ficou parado 70% da execução.",
-    "not_gives": "Não age na GPU. Ganho no quadro não comprovado com uma execução.",
-    "risks": "WRAP_CACHE é suspeito de code 3 (13,5 min sem ele, sem code 3 — é pouco). Sem UPLOAD_QUEUE, VIEWED_FAST faz menos. Code 9 no meio do jogo aconteceu com e sem ele.",
-    "source": "A/B 11/12 (no_stream_fast); ab_results 00.4; legenda 5.1, 5.3.5, 5.3.7"
+    "gives": "Em versões anteriores deixava o carregamento de texturas mais barato para a CPU. Na versão atual não foi medido de novo.",
+    "not_gives": "Não age na GPU. O ganho no quadro não está provado.",
+    "risks": "Sem UPLOAD_QUEUE, VIEWED_FAST rende menos. WRAP_CACHE esteve sob suspeita em falhas da GPU; não está provado.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Fast streaming (5 parts)",
     "what": "Turns on five streaming parts: WRAP_DIR, WRAP_CACHE, UPLOAD_QUEUE, HASH_ONE_PASS, DETILE_MACRO.",
-    "gives": "A/B 11 Dec, without it, in windows with movement: upload_ms +1.7 ms, CPU side of the frame +4.7 ms, frame +0.2 ms (noise). The raw −7 ms frame without it came from the load: the character stood still for 70% of the run.",
-    "not_gives": "Does nothing on the GPU. No frame gain proven in one run.",
-    "risks": "WRAP_CACHE is a code 3 suspect (13.5 min without it, no code 3 — too little to tell). Without UPLOAD_QUEUE, VIEWED_FAST does less. A code 9 during play happened both with it and without it.",
-    "source": "A/B 11 Dec (no_stream_fast); ab_results 00.4; legend 5.1, 5.3.5, 5.3.7"
+    "gives": "On earlier builds it made loading textures cheaper for the CPU. Not measured again on the present build.",
+    "not_gives": "Does nothing for the GPU. A gain in the frame is not proven.",
+    "risks": "Without UPLOAD_QUEUE, VIEWED_FAST does less. WRAP_CACHE was under suspicion for GPU faults; not proven.",
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Швидкий стримінг (5 частин)",
+    "what": "Вмикає п’ять частин стримінгу: WRAP_DIR, WRAP_CACHE, UPLOAD_QUEUE, HASH_ONE_PASS, DETILE_MACRO.",
+    "gives": "На попередніх збірках здешевлював довантаження текстур для процесора. На нинішній збірці заново не вимірювався.",
+    "not_gives": "На відеокарту не діє. Виграш у кадрі не доведено.",
+    "risks": "Без UPLOAD_QUEUE слабшає VIEWED_FAST. WRAP_CACHE був під підозрою під час збоїв відеокарти; не доведено.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_WRAP_DIR",
@@ -1213,26 +1454,34 @@
    "ru": {
     "title": "Каталог обёрток",
     "what": "Обёртки памяти ищутся через каталог страниц.",
-    "gives": "Отдельно не мерился; все пять вместе — см. STREAM_FAST (A/B 11.12).",
+    "gives": "Одна из пяти частей STREAM_FAST, отдельно не измерялась.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs (лог STREAM_FAST)"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Diretório de wrappers",
     "what": "Os wrappers de memória são achados por um diretório de páginas.",
-    "gives": "Não medido sozinho; as cinco juntas — veja STREAM_FAST (A/B 11/12).",
+    "gives": "Uma das cinco partes de STREAM_FAST, não medida à parte.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs (log do STREAM_FAST)"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Wrapper directory",
     "what": "Memory wrappers are found through a page directory.",
-    "gives": "Not measured alone; all five together — see STREAM_FAST (A/B 11 Dec).",
+    "gives": "One of the five parts of STREAM_FAST, not measured apart.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs (STREAM_FAST log)"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Каталог обгорток",
+    "what": "Обгортки пам’яті шукаються через каталог сторінок.",
+    "gives": "Одна з п’яти частин STREAM_FAST, окремо не вимірювалася.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -1248,28 +1497,36 @@
    "ru": {
     "title": "Кэш обёрток",
     "what": "Больший кэш обёрток.",
-    "gives": "Отдельно не мерился; все пять вместе — см. STREAM_FAST (A/B 11.12).",
+    "gives": "Одна из пяти частей STREAM_FAST, отдельно не измерялась.",
     "not_gives": "—",
-    "risks": "Подозреваемый по code 3 (легенда 5.6).",
-    "source": "streaming.rs; легенда 5.6"
+    "risks": "Был под подозрением при сбоях видеокарты; что причина в нём, не доказано.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Cache de wrappers",
     "what": "Um cache de wrappers maior.",
-    "gives": "Não medido sozinho; as cinco juntas — veja STREAM_FAST (A/B 11/12).",
+    "gives": "Uma das cinco partes de STREAM_FAST, não medida à parte.",
     "not_gives": "—",
-    "risks": "Suspeito de code 3 (legenda 5.6).",
-    "source": "streaming.rs; legenda 5.6"
+    "risks": "Esteve sob suspeita em falhas da GPU; não está provado que seja a causa.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Wrapper cache",
     "what": "A larger wrapper cache.",
-    "gives": "Not measured alone; all five together — see STREAM_FAST (A/B 11 Dec).",
+    "gives": "One of the five parts of STREAM_FAST, not measured apart.",
     "not_gives": "—",
-    "risks": "A code 3 suspect (legend 5.6).",
-    "source": "streaming.rs; legend 5.6"
+    "risks": "It was under suspicion for GPU faults; that it is the cause is not proven.",
+    "source": "docs/macos.md"
    },
-   "script_default": "ring"
+   "script_default": "ring",
+   "uk": {
+    "title": "Кеш обгорток",
+    "what": "Більший кеш обгорток.",
+    "gives": "Одна з п’яти частин STREAM_FAST, окремо не вимірювалася.",
+    "not_gives": "—",
+    "risks": "Був під підозрою під час збоїв відеокарти; що причина в ньому, не доведено.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_UPLOAD_QUEUE",
@@ -1284,26 +1541,34 @@
    "ru": {
     "title": "Очередь первых загрузок",
     "what": "Первые загрузки ставятся в очередь один раз; новые видимые текстуры собираются в просмотре кадра.",
-    "gives": "Отдельно не мерился; все пять вместе — см. STREAM_FAST (A/B 11.12).",
+    "gives": "Одна из пяти частей STREAM_FAST, отдельно не измерялась.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs; легенда 5.3 п.7"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Fila de primeiros uploads",
     "what": "Os primeiros uploads entram na fila uma vez; texturas vistas pela primeira vez são reunidas na varredura do quadro.",
-    "gives": "Não medido sozinho; as cinco juntas — veja STREAM_FAST (A/B 11/12).",
+    "gives": "Uma das cinco partes de STREAM_FAST, não medida à parte.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs; legenda 5.3.7"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "First-upload queue",
     "what": "First uploads are queued once; newly viewed textures are gathered in the frame's look.",
-    "gives": "Not measured alone; all five together — see STREAM_FAST (A/B 11 Dec).",
+    "gives": "One of the five parts of STREAM_FAST, not measured apart.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs; legend 5.3.7"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Черга перших завантажень",
+    "what": "Перші завантаження стають у чергу один раз; нові видимі текстури збираються під час перегляду кадру.",
+    "gives": "Одна з п’яти частин STREAM_FAST, окремо не вимірювалася.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -1319,26 +1584,34 @@
    "ru": {
     "title": "Хеш за один проход",
     "what": "Первые загрузки хешируются за один проход.",
-    "gives": "Отдельно не мерился; все пять вместе — см. STREAM_FAST (A/B 11.12).",
+    "gives": "Одна из пяти частей STREAM_FAST, отдельно не измерялась.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Hash em uma passada",
     "what": "Os primeiros uploads são hasheados em uma passada.",
-    "gives": "Não medido sozinho; as cinco juntas — veja STREAM_FAST (A/B 11/12).",
+    "gives": "Uma das cinco partes de STREAM_FAST, não medida à parte.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "One-pass hash",
     "what": "First uploads are hashed in one pass.",
-    "gives": "Not measured alone; all five together — see STREAM_FAST (A/B 11 Dec).",
+    "gives": "One of the five parts of STREAM_FAST, not measured apart.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Хеш за один прохід",
+    "what": "Перші завантаження хешуються за один прохід.",
+    "gives": "Одна з п’яти частин STREAM_FAST, окремо не вимірювалася.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -1354,26 +1627,34 @@
    "ru": {
     "title": "Детайлинг макротайлами",
     "what": "Детайлинг макротайлами.",
-    "gives": "Отдельно не мерился; все пять вместе — см. STREAM_FAST (A/B 11.12).",
+    "gives": "Одна из пяти частей STREAM_FAST, отдельно не измерялась.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Detiling por macro-tiles",
     "what": "Detiling por macro-tiles.",
-    "gives": "Não medido sozinho; as cinco juntas — veja STREAM_FAST (A/B 11/12).",
+    "gives": "Uma das cinco partes de STREAM_FAST, não medida à parte.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Macro-tile detiling",
     "what": "Detiling by macro tiles.",
-    "gives": "Not measured alone; all five together — see STREAM_FAST (A/B 11 Dec).",
+    "gives": "One of the five parts of STREAM_FAST, not measured apart.",
     "not_gives": "—",
     "risks": "—",
-    "source": "streaming.rs"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Детайлінг макротайлами",
+    "what": "Детайлінг макротайлами.",
+    "gives": "Одна з п’яти частин STREAM_FAST, окремо не вимірювалася.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -1386,29 +1667,37 @@
    "status": "unproven",
    "ru": {
     "title": "Грязные страницы пачками",
-    "what": "Грязные страницы текстур берутся пачками (912 текстур за кадр в 2,7 пачки в логе 10.12).",
-    "gives": "Измерен вместе с HOLD_RELEASE, DIRECT_READ, VIEWED_FAST (combo против base_plus4): шум. Работает и без STREAM_FAST (счётчики no_stream_fast, A/B 11.12).",
+    "what": "Грязные страницы текстур берутся пачками.",
+    "gives": "На прежних сборках, вместе с другими ключами, разницы не было видно. На нынешней сборке заново не измерялся. Работает и без STREAM_FAST.",
     "not_gives": "—",
     "risks": "Молча откатывается к одиночным взятиям при VICTORY_HOT_OPEN или VICTORY_NMT_PAGES.",
-    "source": "легенда 5.1, 5.3 п.6; compare.py 10–11.12"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Páginas sujas em lotes",
-    "what": "As páginas sujas das texturas são pegas em lotes (912 texturas por quadro em 2,7 lotes no log de 10/12).",
-    "gives": "Medido junto com HOLD_RELEASE, DIRECT_READ, VIEWED_FAST (combo contra base_plus4): ruído. Funciona também sem STREAM_FAST (contadores do no_stream_fast, A/B 11/12).",
+    "what": "As páginas sujas das texturas são pegas em lotes.",
+    "gives": "Em versões anteriores, junto com outras opções, não se via diferença. Na versão atual não foi medido de novo. Funciona também sem STREAM_FAST.",
     "not_gives": "—",
     "risks": "Volta em silêncio para pegas uma a uma com VICTORY_HOT_OPEN ou VICTORY_NMT_PAGES.",
-    "source": "legenda 5.1, 5.3.6; compare.py 10–11/12"
+    "source": "—"
    },
    "en-GB": {
     "title": "Dirty pages in batches",
-    "what": "Dirty texture pages are taken in batches (912 textures a frame in 2.7 batches in the 10 Dec log).",
-    "gives": "Measured together with HOLD_RELEASE, DIRECT_READ, VIEWED_FAST (combo against base_plus4): noise. Works without STREAM_FAST too (no_stream_fast counters, A/B 11 Dec).",
+    "what": "Dirty pages of textures are taken in batches.",
+    "gives": "On earlier builds, together with other switches, no difference was seen. Not measured again on the present build. Works without STREAM_FAST too.",
     "not_gives": "—",
     "risks": "Silently falls back to single takes with VICTORY_HOT_OPEN or VICTORY_NMT_PAGES.",
-    "source": "legend 5.1, 5.3.6; compare.py 10–11 Dec"
+    "source": "—"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Змінені сторінки пакетами",
+    "what": "Змінені сторінки текстур беруться пакетами.",
+    "gives": "На попередніх збірках, разом з іншими ключами, різниці не було видно. На нинішній збірці заново не вимірювався. Працює й без STREAM_FAST.",
+    "not_gives": "—",
+    "risks": "Мовчки повертається до одиночних узять за VICTORY_HOT_OPEN або VICTORY_NMT_PAGES.",
+    "source": "—"
+   }
   },
   {
    "name": "VICTORY_METAL_DETILE_FAST",
@@ -1421,28 +1710,36 @@
    "ru": {
     "title": "Быстрый детайлинг",
     "what": "Текстура без части мипов (TEX_MIP_DROP) следится только по своим уровням; нулевая страница сравнивается с нулями до хеша; просмотр без изменений ничего не планирует; вторая фаза делится по байтам.",
-    "gives": "A/B 11.12 вместе с BG_REFRESH (по 2 забега): upload_ms −5,1 мс, больше шума (в CPU-окнах −5,5).",
-    "not_gives": "Кадр −1,4 мс — шум; выигрыш в кадре не доказан.",
+    "gives": "Подгрузка текстур дешевле (измерен вместе с BG_REFRESH). На нынешней сборке заново не измерялся.",
+    "not_gives": "Выигрыш в кадре не доказан.",
     "risks": "Низкий.",
-    "source": "A/B 11.12 (base_plus4 против base_plus6)"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Detiling rápido",
     "what": "Uma textura sem alguns mips (TEX_MIP_DROP) é vigiada só pelos próprios níveis; uma página zerada é comparada com zeros antes do hash; uma varredura sem mudanças não planeja nada; a segunda fase é dividida por bytes.",
-    "gives": "A/B 11/12 junto com BG_REFRESH (2 execuções cada): upload_ms −5,1 ms, acima do ruído (−5,5 nas janelas de CPU).",
-    "not_gives": "Quadro −1,4 ms — ruído; ganho no quadro não provado.",
+    "gives": "O carregamento de texturas fica mais barato (medido junto com BG_REFRESH). Na versão atual não foi medido de novo.",
+    "not_gives": "O ganho no quadro não está provado.",
     "risks": "Baixo.",
-    "source": "A/B 11/12 (base_plus4 contra base_plus6)"
+    "source": "—"
    },
    "en-GB": {
     "title": "Fast detiling",
     "what": "A texture without some mips (TEX_MIP_DROP) is watched only by its own levels; a zero page is compared with zeros before hashing; a look with no changes plans nothing; the second phase is split by bytes.",
-    "gives": "A/B 11 Dec together with BG_REFRESH (2 runs each): upload_ms −5.1 ms, beyond the noise (−5.5 in CPU windows).",
-    "not_gives": "Frame −1.4 ms — noise; a frame gain is not proven.",
+    "gives": "Loading textures is cheaper (measured together with BG_REFRESH). Not measured again on the present build.",
+    "not_gives": "A gain in the frame is not proven.",
     "risks": "Low.",
-    "source": "A/B 11 Dec (base_plus4 against base_plus6)"
+    "source": "—"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Швидкий детайлінг",
+    "what": "За текстурою без частини міпів (TEX_MIP_DROP) стежать лише за її рівнями; нульова сторінка порівнюється з нулями до хешу; перегляд без змін нічого не планує; друга фаза ділиться за байтами.",
+    "gives": "Довантаження текстур дешевше (виміряний разом із BG_REFRESH). На нинішній збірці заново не вимірювався.",
+    "not_gives": "Виграш у кадрі не доведено.",
+    "risks": "Низький.",
+    "source": "—"
+   }
   },
   {
    "name": "VICTORY_METAL_BG_REFRESH",
@@ -1455,28 +1752,36 @@
    "ru": {
     "title": "Фоновый просмотр текстур",
     "what": "Вторая фаза просмотра текстур в фоне, в своём пуле из 4 потоков.",
-    "gives": "Измерен вместе с DETILE_FAST: upload_ms −5,1 мс, больше шума.",
-    "not_gives": "Кадр — шум. Легенда 10.12: submit всё равно ждал фоновый просмотр 7,1 мс за кадр.",
+    "gives": "Подгрузка текстур дешевле (измерен вместе с DETILE_FAST). На нынешней сборке заново не измерялся.",
+    "not_gives": "Отправка кадра всё равно может ждать фоновый просмотр.",
     "risks": "С DIRECT_READ освобождение памяти игрой ждёт выхода читателей (смотреть «frees that waited»).",
-    "source": "A/B 11.12; легенда 5.1, 5.3 п.8–9"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Varredura de texturas em segundo plano",
     "what": "A segunda fase da varredura de texturas roda em segundo plano, num pool próprio de 4 threads.",
-    "gives": "Medido junto com DETILE_FAST: upload_ms −5,1 ms, acima do ruído.",
-    "not_gives": "Quadro — ruído. Legenda 10/12: o submit ainda esperou 7,1 ms por quadro pela varredura.",
+    "gives": "O carregamento de texturas fica mais barato (medido junto com DETILE_FAST). Na versão atual não foi medido de novo.",
+    "not_gives": "O envio do quadro ainda pode esperar pela verificação em segundo plano.",
     "risks": "Com DIRECT_READ, a liberação de memória pelo jogo espera os leitores saírem (veja «frees that waited»).",
-    "source": "A/B 11/12; legenda 5.1, 5.3.8–9"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Background texture refresh",
     "what": "The second phase of the texture look runs in the background, in its own pool of 4 threads.",
-    "gives": "Measured together with DETILE_FAST: upload_ms −5.1 ms, beyond the noise.",
-    "not_gives": "Frame — noise. Legend 10 Dec: submit still waited 7.1 ms a frame for the background look.",
+    "gives": "Loading textures is cheaper (measured together with DETILE_FAST). Not measured again on the present build.",
+    "not_gives": "Submitting a frame may still wait for the look in the background.",
     "risks": "With DIRECT_READ, the game freeing memory waits for readers to leave (watch «frees that waited»).",
-    "source": "A/B 11 Dec; legend 5.1, 5.3.8–9"
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Фоновий перегляд текстур",
+    "what": "Друга фаза перегляду текстур у фоні, у власному пулі з 4 потоків.",
+    "gives": "Довантаження текстур дешевше (виміряний разом із DETILE_FAST). На нинішній збірці заново не вимірювався.",
+    "not_gives": "Надсилання кадру все одно може чекати на фоновий перегляд.",
+    "risks": "З DIRECT_READ звільнення пам’яті грою чекає на вихід читачів (дивитися «frees that waited»).",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_DIRECT_READ",
@@ -1489,28 +1794,36 @@
    "ru": {
     "title": "Чтение текстур на месте",
     "what": "Просмотренные текстуры читаются на месте, а не через ядро.",
-    "gives": "Измерен только в связке четырёх флагов: шум. Работает и без STREAM_FAST (счётчики no_stream_fast, A/B 11.12).",
+    "gives": "На прежних сборках, вместе с другими ключами, разницы не было видно. На нынешней сборке заново не измерялся. Работает и без STREAM_FAST.",
     "not_gives": "—",
     "risks": "С BG_REFRESH: см. BG_REFRESH.",
-    "source": "легенда 5.1; compare.py"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Leitura direta de texturas",
     "what": "As texturas vistas são lidas no lugar, não pelo kernel.",
-    "gives": "Medido só junto com quatro chaves: ruído. Funciona também sem STREAM_FAST (contadores do no_stream_fast, A/B 11/12).",
+    "gives": "Em versões anteriores, junto com outras opções, não se via diferença. Na versão atual não foi medido de novo. Funciona também sem STREAM_FAST.",
     "not_gives": "—",
     "risks": "Com BG_REFRESH: veja BG_REFRESH.",
-    "source": "legenda 5.1; compare.py"
+    "source": "—"
    },
    "en-GB": {
     "title": "Direct texture reads",
     "what": "Viewed textures are read in place, not through the kernel.",
-    "gives": "Measured only as part of four switches: noise. Works without STREAM_FAST too (no_stream_fast counters, A/B 11 Dec).",
+    "gives": "On earlier builds, together with other switches, no difference was seen. Not measured again on the present build. Works without STREAM_FAST too.",
     "not_gives": "—",
     "risks": "With BG_REFRESH: see BG_REFRESH.",
-    "source": "legend 5.1; compare.py"
+    "source": "—"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Читання текстур на місці",
+    "what": "Переглянуті текстури читаються на місці, а не через ядро.",
+    "gives": "На попередніх збірках, разом з іншими ключами, різниці не було видно. На нинішній збірці заново не вимірювався. Працює й без STREAM_FAST.",
+    "not_gives": "—",
+    "risks": "З BG_REFRESH: див. BG_REFRESH.",
+    "source": "—"
+   }
   },
   {
    "name": "VICTORY_METAL_VIEWED_FAST",
@@ -1527,35 +1840,44 @@
      "why": {
       "ru": "без UPLOAD_QUEUE (STREAM_FAST) ожидание heap sync не снимается",
       "pt-BR": "sem UPLOAD_QUEUE (STREAM_FAST) a espera do heap sync não sai",
-      "en-GB": "without UPLOAD_QUEUE (STREAM_FAST) the heap sync wait stays"
+      "en-GB": "without UPLOAD_QUEUE (STREAM_FAST) the heap sync wait stays",
+      "uk": "без UPLOAD_QUEUE (STREAM_FAST) очікування heap sync не знімається"
      }
     }
    ],
    "ru": {
     "title": "Пропуск неизменённых текстур",
     "what": "Пропускает просмотр текстур без изменившихся страниц.",
-    "gives": "Измерен только в связке четырёх флагов: шум. Работает и без STREAM_FAST (счётчики no_stream_fast, A/B 11.12).",
+    "gives": "На прежних сборках, вместе с другими ключами, разницы не было видно. На нынешней сборке заново не измерялся. Работает и без STREAM_FAST.",
     "not_gives": "—",
     "risks": "—",
-    "source": "легенда 5.1, 5.3 п.7"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Pular texturas sem mudança",
     "what": "Pula a varredura de texturas sem páginas alteradas.",
-    "gives": "Medido só junto com quatro chaves: ruído. Funciona também sem STREAM_FAST (contadores do no_stream_fast, A/B 11/12).",
+    "gives": "Em versões anteriores, junto com outras opções, não se via diferença. Na versão atual não foi medido de novo. Funciona também sem STREAM_FAST.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legenda 5.1, 5.3.7"
+    "source": "—"
    },
    "en-GB": {
     "title": "Skip unchanged textures",
     "what": "Skips the look at textures with no changed pages.",
-    "gives": "Measured only as part of four switches: noise. Works without STREAM_FAST too (no_stream_fast counters, A/B 11 Dec).",
+    "gives": "On earlier builds, together with other switches, no difference was seen. Not measured again on the present build. Works without STREAM_FAST too.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legend 5.1, 5.3.7"
+    "source": "—"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Пропуск незмінених текстур",
+    "what": "Пропускає перегляд текстур без змінених сторінок.",
+    "gives": "На попередніх збірках, разом з іншими ключами, різниці не було видно. На нинішній збірці заново не вимірювався. Працює й без STREAM_FAST.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "—"
+   }
   },
   {
    "name": "VICTORY_HEAP_LOCKS",
@@ -1568,27 +1890,35 @@
    "group": "heap_sync",
    "ru": {
     "title": "Замки слотов кучи",
-    "what": "Слоты кучи дескрипторов под своими замками. В профиле Max его нет (раньше ставили скрипты запуска).",
-    "gives": "Не измерено. heap_sync — 8–10 мс за кадр, крупнейшая статья CPU (A/B 11.12).",
+    "what": "Слоты кучи дескрипторов под своими замками. В профиле Quality его нет (раньше ставили скрипты запуска).",
+    "gives": "Не измерено.",
     "not_gives": "—",
     "risks": "Гонки в куче: средний.",
-    "source": "slots.rs; ab_results раздел 8"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Travas dos slots do heap",
-    "what": "Slots do heap de descritores com travas próprias. Fora do perfil Max (antes os scripts de execução o definiam).",
-    "gives": "Não medido. heap_sync leva 8–10 ms por quadro, o maior item de CPU (A/B 11/12).",
+    "what": "Slots do heap de descritores com travas próprias. Fora do perfil Quality (antes os scripts de execução o definiam).",
+    "gives": "Não medido.",
     "not_gives": "—",
     "risks": "Corridas no heap: médio.",
-    "source": "slots.rs; ab_results seção 8"
+    "source": "—"
    },
    "en-GB": {
     "title": "Heap slot locks",
-    "what": "Descriptor heap slots under their own locks. Not in the Max profile (the launch scripts set it before).",
-    "gives": "Not measured. heap_sync is 8–10 ms a frame, the largest CPU item (A/B 11 Dec).",
+    "what": "Descriptor heap slots under their own locks. Not in the Quality profile (the launch scripts set it before).",
+    "gives": "Not measured.",
     "not_gives": "—",
     "risks": "Heap races: medium.",
-    "source": "slots.rs; ab_results section 8"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Блокування комірок купи",
+    "what": "Комірки купи дескрипторів під власними блокуваннями. У профілі Quality його немає (раніше ставили скрипти запуску).",
+    "gives": "Не виміряно.",
+    "not_gives": "—",
+    "risks": "Гонитва потоків у купі: середній.",
+    "source": "—"
    }
   },
   {
@@ -1607,33 +1937,42 @@
      "why": {
       "ru": "без HEAP_LOCKS=1 остаётся выключенным",
       "pt-BR": "sem HEAP_LOCKS=1 fica desligado",
-      "en-GB": "stays off without HEAP_LOCKS=1"
+      "en-GB": "stays off without HEAP_LOCKS=1",
+      "uk": "без HEAP_LOCKS=1 лишається вимкненим"
      }
     }
    ],
    "ru": {
     "title": "Потоки синхронизации кучи",
-    "what": "Изменённые слоты прохода делаются на нескольких потоках. В профиле Max его нет (раньше ставили скрипты запуска).",
+    "what": "Изменённые слоты прохода делаются на нескольких потоках. В профиле Quality его нет (раньше ставили скрипты запуска).",
     "gives": "Не измерено; судить по heap_sync_ms.",
     "not_gives": "—",
     "risks": "Средний.",
-    "source": "pool.rs; ab_results раздел 8"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Threads de sincronização do heap",
-    "what": "Os slots alterados de um pass são feitos em várias threads. Fora do perfil Max (antes os scripts de execução o definiam).",
+    "what": "Os slots alterados de um pass são feitos em várias threads. Fora do perfil Quality (antes os scripts de execução o definiam).",
     "gives": "Não medido; avalie por heap_sync_ms.",
     "not_gives": "—",
     "risks": "Médio.",
-    "source": "pool.rs; ab_results seção 8"
+    "source": "—"
    },
    "en-GB": {
     "title": "Heap sync threads",
-    "what": "A pass's changed slots are done on several threads. Not in the Max profile (the launch scripts set it before).",
+    "what": "A pass's changed slots are done on several threads. Not in the Quality profile (the launch scripts set it before).",
     "gives": "Not measured; judge by heap_sync_ms.",
     "not_gives": "—",
     "risks": "Medium.",
-    "source": "pool.rs; ab_results section 8"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Потоки синхронізації купи",
+    "what": "Змінені комірки проходу робляться на кількох потоках. У профілі Quality його немає (раніше ставили скрипти запуску).",
+    "gives": "Не виміряно; судити за heap_sync_ms.",
+    "not_gives": "—",
+    "risks": "Середній.",
+    "source": "—"
    }
   },
   {
@@ -1647,27 +1986,35 @@
    "group": "heap_sync",
    "ru": {
     "title": "Быстрая синхронизация кучи",
-    "what": "Heap sync пачками грязных страниц, CopyDescriptorsSimple через буфер, обновление слотов на месте. В профиле Max его нет (раньше ставили скрипты запуска).",
+    "what": "Heap sync пачками грязных страниц, CopyDescriptorsSimple через буфер, обновление слотов на месте. В профиле Quality его нет (раньше ставили скрипты запуска).",
     "gives": "Не измерено.",
     "not_gives": "—",
     "risks": "Средний.",
-    "source": "mac_switches.rs (строка лога); легенда 5.4"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Sincronização rápida do heap",
-    "what": "Heap sync em lotes de páginas sujas, CopyDescriptorsSimple por um buffer, slots atualizados no lugar. Fora do perfil Max (antes os scripts de execução o definiam).",
+    "what": "Heap sync em lotes de páginas sujas, CopyDescriptorsSimple por um buffer, slots atualizados no lugar. Fora do perfil Quality (antes os scripts de execução o definiam).",
     "gives": "Não medido.",
     "not_gives": "—",
     "risks": "Médio.",
-    "source": "mac_switches.rs (linha do log); legenda 5.4"
+    "source": "—"
    },
    "en-GB": {
     "title": "Fast heap sync",
-    "what": "Heap sync in batches of dirty pages, CopyDescriptorsSimple through a buffer, slots updated in place. Not in the Max profile (the launch scripts set it before).",
+    "what": "Heap sync in batches of dirty pages, CopyDescriptorsSimple through a buffer, slots updated in place. Not in the Quality profile (the launch scripts set it before).",
     "gives": "Not measured.",
     "not_gives": "—",
     "risks": "Medium.",
-    "source": "mac_switches.rs (log line); legend 5.4"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Швидка синхронізація купи",
+    "what": "Heap sync пакетами змінених сторінок, CopyDescriptorsSimple через буфер, оновлення комірок на місці. У профілі Quality його немає (раніше ставили скрипти запуску).",
+    "gives": "Не виміряно.",
+    "not_gives": "—",
+    "risks": "Середній.",
+    "source": "—"
    }
   },
   {
@@ -1683,7 +2030,8 @@
      "label": {
       "ru": "выкл.",
       "pt-BR": "desligado",
-      "en-GB": "off"
+      "en-GB": "off",
+      "uk": "вимк."
      }
     },
     {
@@ -1691,7 +2039,8 @@
      "label": {
       "ru": "1 — константные буферы",
       "pt-BR": "1 — buffers de constantes",
-      "en-GB": "1 — constant buffers"
+      "en-GB": "1 — constant buffers",
+      "uk": "1 — константні буфери"
      }
     },
     {
@@ -1699,33 +2048,42 @@
      "label": {
       "ru": "all — и представления размещённой памяти",
       "pt-BR": "all — também views de memória posicionada",
-      "en-GB": "all — placed-memory views too"
+      "en-GB": "all — placed-memory views too",
+      "uk": "all — і подання розміщеної пам’яті"
      }
     }
    ],
    "ru": {
     "title": "Представления в записи",
-    "what": "Представления записываются целиком в записи, без таблицы и её замка. Стоит в профиле Max.",
-    "gives": "Комментарий скрипта: M5 Pro 24 ГБ, тяжёлая сцена 91,6 → 45,9 мс (не наш Mac).",
+    "what": "Представления записываются целиком в записи, без таблицы и её замка.",
+    "gives": "На другом Mac ускорял кадр.",
     "not_gives": "На M1 Max не измерено.",
     "risks": "Низкий.",
-    "source": "список профиля Max"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Views embutidas",
-    "what": "As views são gravadas inteiras nos registros, sem a tabela e a sua trava. Está no perfil Max.",
-    "gives": "Comentário do script: M5 Pro 24 GB, cena pesada 91,6 → 45,9 ms (não é o nosso Mac).",
+    "what": "As views são gravadas inteiras nos registros, sem a tabela e a sua trava.",
+    "gives": "Em outro Mac acelerava o quadro.",
     "not_gives": "Não medido no M1 Max.",
     "risks": "Baixo.",
-    "source": "lista do perfil Max"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Inline views",
-    "what": "Views are written whole into records, without the table and its lock. In the Max profile.",
-    "gives": "The script's comment: M5 Pro 24 GB, heavy scene 91.6 → 45.9 ms (not our Mac).",
+    "what": "Views are written whole into records, without the table and its lock.",
+    "gives": "On another Mac it made the frame faster.",
     "not_gives": "Not measured on the M1 Max.",
     "risks": "Low.",
-    "source": "the Max profile's list"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Подання в записі",
+    "what": "Подання записуються повністю в записі, без таблиці та її блокування.",
+    "gives": "На іншому Mac пришвидшував кадр.",
+    "not_gives": "На M1 Max не виміряно.",
+    "risks": "Низький.",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -1744,33 +2102,42 @@
      "why": {
       "ru": "работает на пропатченных ожиданиях PATCH_AMD",
       "pt-BR": "funciona nas esperas corrigidas pelo PATCH_AMD",
-      "en-GB": "works on the waits PATCH_AMD patches"
+      "en-GB": "works on the waits PATCH_AMD patches",
+      "uk": "працює на пропатчених очікуваннях PATCH_AMD"
      }
     }
    ],
    "ru": {
     "title": "Сон пропатченных ожиданий",
-    "what": "Пропатченные ожидания забора спят до записи вместо опроса. Стоит в профиле Max.",
+    "what": "Пропатченные ожидания забора спят до записи вместо опроса. Стоит в профиле Quality.",
     "gives": "Не измерено.",
     "not_gives": "—",
     "risks": "Низкий.",
-    "source": "victory-loader amd; легенда 5.2"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Esperas corrigidas dormem",
-    "what": "As esperas de fence corrigidas dormem até a escrita em vez de ficar consultando. Está no perfil Max.",
+    "what": "As esperas de fence corrigidas dormem até a escrita em vez de ficar consultando. Está no perfil Quality.",
     "gives": "Não medido.",
     "not_gives": "—",
     "risks": "Baixo.",
-    "source": "victory-loader amd; legenda 5.2"
+    "source": "—"
    },
    "en-GB": {
     "title": "Patched waits sleep",
-    "what": "Patched fence waits sleep until the write instead of polling. In the Max profile.",
+    "what": "Patched fence waits sleep until the write instead of polling. In the Quality profile.",
     "gives": "Not measured.",
     "not_gives": "—",
     "risks": "Low.",
-    "source": "victory-loader amd; legend 5.2"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Сон пропатчених очікувань",
+    "what": "Пропатчені очікування fence сплять до запису замість опитування. Стоїть у профілі Quality.",
+    "gives": "Не виміряно.",
+    "not_gives": "—",
+    "risks": "Низький.",
+    "source": "—"
    }
   },
   {
@@ -1789,7 +2156,8 @@
      "why": {
       "ru": "имеет смысл с MWAITX_WAKE",
       "pt-BR": "faz sentido com MWAITX_WAKE",
-      "en-GB": "makes sense with MWAITX_WAKE"
+      "en-GB": "makes sense with MWAITX_WAKE",
+      "uk": "має сенс із MWAITX_WAKE"
      }
     }
    ],
@@ -1799,7 +2167,7 @@
     "gives": "Не измерено.",
     "not_gives": "—",
     "risks": "Низкий.",
-    "source": "victory-loader amd"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Duração do sono da espera, µs",
@@ -1807,7 +2175,7 @@
     "gives": "Não medido.",
     "not_gives": "—",
     "risks": "Baixo.",
-    "source": "victory-loader amd"
+    "source": "—"
    },
    "en-GB": {
     "title": "Wait sleep, µs",
@@ -1815,7 +2183,15 @@
     "gives": "Not measured.",
     "not_gives": "—",
     "risks": "Low.",
-    "source": "victory-loader amd"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Тривалість сну очікування, мкс",
+    "what": "Скільки мкс спить пропатчене очікування (0 — один yield).",
+    "gives": "Не виміряно.",
+    "not_gives": "—",
+    "risks": "Низький.",
+    "source": "—"
    }
   },
   {
@@ -1831,7 +2207,8 @@
      "label": {
       "ru": "не задано",
       "pt-BR": "não definido",
-      "en-GB": "not set"
+      "en-GB": "not set",
+      "uk": "не задано"
      }
     },
     {
@@ -1839,33 +2216,42 @@
      "label": {
       "ru": "wait",
       "pt-BR": "wait",
-      "en-GB": "wait"
+      "en-GB": "wait",
+      "uk": "wait"
      }
     }
    ],
    "ru": {
     "title": "Патч AMD-ожиданий",
     "what": "Патч AMD-инструкций ожидания (mwaitx) игры. Ставит forjavi-play.sh.",
-    "gives": "В логе 11.12: 2 ожидания забора.",
+    "gives": "Под Rosetta такие команды больше не тормозят игру.",
     "not_gives": "—",
-    "risks": "Без него под Rosetta инструкция недоступна.",
-    "source": "легенда 5.2"
+    "risks": "Без него под Rosetta каждая такая команда обходится дорого.",
+    "source": "—"
    },
    "pt-BR": {
     "title": "Patch das esperas AMD",
     "what": "Corrige as instruções de espera AMD do jogo (mwaitx). Definido pelo forjavi-play.sh.",
-    "gives": "Legenda: 2 esperas de fence no log.",
+    "gives": "No Rosetta essas instruções deixam de travar o jogo.",
     "not_gives": "—",
-    "risks": "Sem ele a instrução não existe no Rosetta.",
-    "source": "legenda 5.2"
+    "risks": "Sem ele, no Rosetta, cada uma dessas instruções sai cara.",
+    "source": "—"
    },
    "en-GB": {
     "title": "AMD wait patch",
     "what": "Patches the game's AMD wait instructions (mwaitx). Set by forjavi-play.sh.",
-    "gives": "Legend: 2 fence waits in the log.",
+    "gives": "Under Rosetta such instructions no longer slow the game down.",
     "not_gives": "—",
-    "risks": "Without it the instruction is not available under Rosetta.",
-    "source": "legend 5.2"
+    "risks": "Without it each such instruction costs dear under Rosetta.",
+    "source": "—"
+   },
+   "uk": {
+    "title": "Патч AMD-очікувань",
+    "what": "Патч AMD-інструкцій очікування (mwaitx) гри. Ставить forjavi-play.sh.",
+    "gives": "Під Rosetta такі команди більше не гальмують гру.",
+    "not_gives": "—",
+    "risks": "Без нього під Rosetta кожна така команда обходиться дорого.",
+    "source": "—"
    }
   },
   {
@@ -1879,27 +2265,35 @@
    "status": "unproven",
    "ru": {
     "title": "Высокий приоритет потоков моста",
-    "what": "Потоки отправки и завершения (и пул текстур) с THREAD_PRIORITY_HIGHEST. Стоит в профиле Max.",
+    "what": "Потоки отправки и завершения (и пул текстур) с THREAD_PRIORITY_HIGHEST. Стоит в профиле Quality.",
     "gives": "Не измерено; судить по submit.",
     "not_gives": "—",
     "risks": "Нет.",
-    "source": "легенда 5.2"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Threads da ponte com prioridade alta",
-    "what": "As threads de submit e de conclusão (e o pool de texturas) com THREAD_PRIORITY_HIGHEST. Está no perfil Max.",
+    "what": "As threads de submit e de conclusão (e o pool de texturas) com THREAD_PRIORITY_HIGHEST. Está no perfil Quality.",
     "gives": "Não medido; avalie pelo submit.",
     "not_gives": "—",
     "risks": "Nenhum.",
-    "source": "legenda 5.2"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "High-priority bridge threads",
-    "what": "Submit and completion threads (and the texture pool) at THREAD_PRIORITY_HIGHEST. In the Max profile.",
+    "what": "Submit and completion threads (and the texture pool) at THREAD_PRIORITY_HIGHEST. In the Quality profile.",
     "gives": "Not measured; judge by submit.",
     "not_gives": "—",
     "risks": "None.",
-    "source": "legend 5.2"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Високий пріоритет потоків моста",
+    "what": "Потоки надсилання й завершення (і пул текстур) із THREAD_PRIORITY_HIGHEST. Стоїть у профілі Quality.",
+    "gives": "Не виміряно; судити за submit.",
+    "not_gives": "—",
+    "risks": "Немає.",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -1918,33 +2312,42 @@
      "why": {
       "ru": "RESIDENCY_BATCH чинит его ошибку: без него фоновая фиксация могла не запросить резидентность",
       "pt-BR": "RESIDENCY_BATCH corrige o seu erro: sem ele o commit em segundo plano podia não pedir residência",
-      "en-GB": "RESIDENCY_BATCH fixes its bug: without it the background commit could miss the residency request"
+      "en-GB": "RESIDENCY_BATCH fixes its bug: without it the background commit could miss the residency request",
+      "uk": "RESIDENCY_BATCH виправляє його помилку: без нього фонова фіксація могла не запросити резидентність"
      }
     }
    ],
    "ru": {
     "title": "Фоновая резидентность",
-    "what": "Новые выделения вносятся в набор резидентности фоновым потоком через ~2 мс. Стоит в профиле Max.",
-    "gives": "Ожидается меньше submit в смене сцены. На M1 Max не измерено.",
+    "what": "Новые выделения вносятся в набор резидентности фоновым потоком чуть позже.",
+    "gives": "Ожидается меньше работы при отправке кадра в смене сцены; не измерено.",
     "not_gives": "—",
-    "risks": "Гонка резидентности даёт именно page fault (code 3): подозреваемый.",
-    "source": "metal-bridge.sh; ab_results раздел 8"
+    "risks": "Был под подозрением при сбоях видеокарты; что причина в нём, не доказано.",
+    "source": "—"
    },
    "pt-BR": {
     "title": "Residência em segundo plano",
-    "what": "Novas alocações entram no conjunto de residência por uma thread de fundo após ~2 ms. Está no perfil Max.",
-    "gives": "Esperado: menos submit nas trocas de cena. Não medido no M1 Max.",
+    "what": "Novas alocações entram no conjunto de residência um pouco depois, por uma thread de fundo.",
+    "gives": "Espera-se menos trabalho no envio do quadro ao mudar de cena; não medido.",
     "not_gives": "—",
-    "risks": "Uma corrida de residência dá justamente page fault (code 3): suspeito.",
-    "source": "metal-bridge.sh; ab_results seção 8"
+    "risks": "Esteve sob suspeita em falhas da GPU; não está provado que seja a causa.",
+    "source": "—"
    },
    "en-GB": {
     "title": "Background residency",
-    "what": "New allocations join the residency set from a background thread after ~2 ms. In the Max profile.",
-    "gives": "Expected: less submit time on scene changes. Not measured on the M1 Max.",
+    "what": "New allocations join the residency set a little later, from a background thread.",
+    "gives": "Less work is expected in submitting a frame at a change of scene; not measured.",
     "not_gives": "—",
-    "risks": "A residency race gives exactly a page fault (code 3): a suspect.",
-    "source": "metal-bridge.sh; ab_results section 8"
+    "risks": "It was under suspicion for GPU faults; that it is the cause is not proven.",
+    "source": "—"
+   },
+   "uk": {
+    "title": "Фонова резидентність",
+    "what": "Нові виділення вносяться в набір резидентності фоновим потоком трохи пізніше.",
+    "gives": "Очікується менше роботи під час надсилання кадру на зміні сцени; не виміряно.",
+    "not_gives": "—",
+    "risks": "Був під підозрою під час збоїв відеокарти; що причина в ньому, не доведено.",
+    "source": "—"
    }
   },
   {
@@ -1962,7 +2365,7 @@
     "gives": "Чинит пропуск запроса резидентности при ASYNC_RESIDENCY.",
     "not_gives": "—",
     "risks": "Снимать не рекомендуется.",
-    "source": "metal-bridge.sh"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Residência em lotes",
@@ -1970,7 +2373,7 @@
     "gives": "Corrige um pedido de residência perdido com ASYNC_RESIDENCY.",
     "not_gives": "—",
     "risks": "Não é recomendado remover.",
-    "source": "metal-bridge.sh"
+    "source": "—"
    },
    "en-GB": {
     "title": "Residency in batches",
@@ -1978,7 +2381,15 @@
     "gives": "Fixes a missed residency request with ASYNC_RESIDENCY.",
     "not_gives": "—",
     "risks": "Removing it is not advised.",
-    "source": "metal-bridge.sh"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Резидентність пакетами",
+    "what": "Звільнені виділення виходять із набору резидентності пакетами (до 2 разів на секунду); фіксація одразу запитує резидентність. Ставить forjavi-play.sh.",
+    "gives": "Виправляє пропуск запиту резидентності за ASYNC_RESIDENCY.",
+    "not_gives": "—",
+    "risks": "Знімати не рекомендовано.",
+    "source": "—"
    }
   },
   {
@@ -1992,26 +2403,34 @@
    "ru": {
     "title": "Удержание освобождённых объектов",
     "what": "Освобождённые объекты держатся, пока GPU их не пройдёт (command buffer без удержания ссылок).",
-    "gives": "Защита от обращения GPU к освобождённому (легенда: НУЖЕН, стабильность).",
-    "not_gives": "Скорость ~0. Code 3 случался и с ним (10.12).",
+    "gives": "Защита от обращения видеокарты к освобождённому: нужен для устойчивости.",
+    "not_gives": "Скорости. Сбои видеокарты бывали и с ним.",
     "risks": "Снимать опасно.",
-    "source": "легенда 5.1, 5.4, 5.6"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Segurar objetos liberados",
     "what": "Objetos liberados ficam retidos até a GPU passar por eles (command buffers não guardam referências).",
-    "gives": "Protege contra a GPU acessar objetos liberados (legenda: NECESSÁRIO, estabilidade).",
-    "not_gives": "Velocidade ~0. Code 3 aconteceu com ele também (10/12).",
+    "gives": "Protege contra a GPU acessar o que já foi liberado: necessário para a estabilidade.",
+    "not_gives": "Velocidade. Houve falhas da GPU também com ele.",
     "risks": "Remover é perigoso.",
-    "source": "legenda 5.1, 5.4, 5.6"
+    "source": "—"
    },
    "en-GB": {
     "title": "Hold released objects",
     "what": "Released objects are held until the GPU has passed them (command buffers keep no references).",
-    "gives": "Protects against the GPU touching freed objects (legend: NEEDED, stability).",
-    "not_gives": "Speed ~0. Code 3 happened with it too (10 Dec).",
+    "gives": "Keeps the GPU from reaching what was given up: needed for stability.",
+    "not_gives": "Speed. There were GPU faults with it too.",
     "risks": "Removing it is dangerous.",
-    "source": "legend 5.1, 5.4, 5.6"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Утримання звільнених об’єктів",
+    "what": "Звільнені об’єкти тримаються, доки GPU їх не пройде (command buffer без утримання посилань).",
+    "gives": "Захист від звертання відеокарти до звільненого: потрібен для стійкості.",
+    "not_gives": "Швидкості. Збої відеокарти траплялися й з ним.",
+    "risks": "Знімати небезпечно.",
+    "source": "—"
    }
   },
   {
@@ -2026,26 +2445,34 @@
    "ru": {
     "title": "Алиас памяти на запись",
     "what": "Память игры отображается второй раз на запись, и Metal оборачивает этот алиас. Ставит forjavi-play.sh.",
-    "gives": "Комментарий моста: без него Metal молча теряет записи GPU в страницы только для чтения (измерено на M2 Pro).",
+    "gives": "Без него Metal молча теряет записи видеокарты в страницы только для чтения.",
     "not_gives": "Скорости.",
     "risks": "Без него мусор на экране. Не тестировать.",
-    "source": "metal-bridge.sh"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Alias de memória gravável",
     "what": "A memória do jogo é mapeada uma segunda vez como gravável, e o Metal embrulha esse alias. Definido pelo forjavi-play.sh.",
-    "gives": "Comentário da ponte: sem ele o Metal perde em silêncio escritas da GPU em páginas só de leitura (medido num M2 Pro).",
+    "gives": "Sem ele o Metal perde em silêncio o que a GPU escreve em páginas só de leitura.",
     "not_gives": "Velocidade.",
     "risks": "Sem ele, lixo na tela. Não testar.",
-    "source": "metal-bridge.sh"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Writable memory alias",
     "what": "Game memory is mapped a second time as writable, and Metal wraps that alias. Set by forjavi-play.sh.",
-    "gives": "The bridge's comment: without it Metal silently loses GPU writes to read-only pages (measured on an M2 Pro).",
+    "gives": "Without it Metal silently loses what the GPU writes into read-only pages.",
     "not_gives": "Speed.",
     "risks": "Without it, garbage on screen. Do not test.",
-    "source": "metal-bridge.sh"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Аліас пам’яті на запис",
+    "what": "Пам’ять гри відображається вдруге на запис, і Metal обгортає цей аліас. Ставить forjavi-play.sh.",
+    "gives": "Без нього Metal мовчки губить записи відеокарти в сторінки лише для читання.",
+    "not_gives": "Швидкості.",
+    "risks": "Без нього сміття на екрані. Не тестувати.",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -2057,26 +2484,34 @@
    "ru": {
     "title": "Бюджет памяти Metal, ГБ",
     "what": "Выше этого размера устройства пустые кучи Metal отдаются сразу. forjavi-play.sh ставит 45% памяти Mac на машинах с 32 ГБ и меньше (на 32 ГБ — 14,4); это правило скрипта, не строка профиля.",
-    "gives": "A/B 11.12: в игре устройство держит 17–19 ГиБ, бюджет превышен всегда. Порога по памяти для code 3 нет (сбои при 13,8–18,2 ГиБ, без сбоев до 19,1).",
-    "not_gives": "Память не ограничивает. A/B 11.12, 22 против 14,4: heap_sync, upload, хвосты — шум. Вердикт: не поднимать; бюджет решает только, держать ли до 5 пустых куч (≤ 0,6 ГиБ).",
-    "risks": "Скрипт пишет «14,4» с запятой при русской локали; мост читает atof → 14.",
-    "source": "metal-bridge.sh; ab_results раздел 7"
+    "gives": "Решает только, держать ли в запасе до пяти пустых куч.",
+    "not_gives": "Память не ограничивает: игра держит больше этого размера.",
+    "risks": "Низкий.",
+    "source": "—"
    },
    "pt-BR": {
     "title": "Orçamento de memória Metal, GB",
     "what": "Acima desse tamanho do dispositivo, heaps Metal vazios são devolvidos na hora. O forjavi-play.sh define 45% da memória do Mac em máquinas com 32 GB ou menos (14,4 em 32 GB); é uma regra do script, não uma linha do perfil.",
-    "gives": "A/B 11/12: no jogo o dispositivo segura 17–19 GiB, o orçamento é sempre excedido. Sem limiar de memória para o code 3 (falhas com 13,8–18,2 GiB, nenhuma até 19,1).",
-    "not_gives": "Não limita a memória. A/B 11/12, 22 contra 14,4: heap_sync, upload, caudas — ruído. Veredito: não aumentar; o orçamento só decide se guarda até 5 heaps vazios (≤ 0,6 GiB).",
-    "risks": "O script escreve «14,4» com vírgula numa localidade russa; o atof da ponte lê 14. O ZverDVD sempre escreve com ponto.",
-    "source": "metal-bridge.sh; ab_results seção 7"
+    "gives": "Decide apenas se até cinco heaps vazios ficam de reserva.",
+    "not_gives": "Não limita a memória: o jogo mantém mais do que esse tamanho.",
+    "risks": "Baixo.",
+    "source": "—"
    },
    "en-GB": {
     "title": "Metal memory budget, GB",
     "what": "Above this device size, empty Metal heaps are returned at once. forjavi-play.sh sets 45% of the Mac's memory on Macs with 32 GB or less (14.4 on 32 GB); a rule of the script, not a line of the profile.",
-    "gives": "A/B 11 Dec: in game the device holds 17–19 GiB, the budget is always exceeded. No memory threshold for code 3 (failures at 13.8–18.2 GiB, none up to 19.1).",
-    "not_gives": "Does not limit memory. A/B 11 Dec, 22 against 14.4: heap_sync, upload, tails — noise. Verdict: do not raise; the budget only decides whether up to 5 empty heaps (≤ 0.6 GiB) are kept.",
-    "risks": "The script writes «14,4» with a comma in a Russian locale; the bridge's atof reads 14. ZverDVD always writes a point.",
-    "source": "metal-bridge.sh; ab_results section 7"
+    "gives": "Decides only whether up to five empty heaps are kept in reserve.",
+    "not_gives": "Does not limit memory: the game holds more than this size.",
+    "risks": "Low.",
+    "source": "—"
+   },
+   "uk": {
+    "title": "Бюджет пам’яті Metal, ГБ",
+    "what": "Вище цього розміру пристрою порожні купи Metal віддаються одразу. forjavi-play.sh ставить 45% пам’яті Mac на машинах із 32 ГБ і менше (на 32 ГБ — 14,4); це правило скрипту, не рядок профілю.",
+    "gives": "Вирішує лише, чи тримати в запасі до п’яти порожніх куп.",
+    "not_gives": "Пам’ять не обмежує: гра тримає більше за цей розмір.",
+    "risks": "Низький.",
+    "source": "—"
    }
   },
   {
@@ -2090,28 +2525,36 @@
    "ru": {
     "title": "Общая таблица видов",
     "what": "Потоки, которые записывают кадр, читают описания видов из одной таблицы, а не держат каждый свою копию.",
-    "gives": "Замер 25.12: через 15 минут поездки копии занимали около 460 МиБ и росли. Общая таблица — около 16 МиБ (расчёт).",
+    "gives": "Меньше памяти в долгой поездке: копии у каждого потока со временем росли.",
     "not_gives": "Скорость: чтение не дороже, чем из копий.",
-    "risks": "Один заезд 25.12, 13 минут, M1 Max.",
-    "source": "docs/macos.md; замер 25.12"
+    "risks": "Проверен в одной поездке на M1 Max.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Tabela comum de views",
     "what": "As threads que gravam o quadro leem as descrições das views de uma só tabela, em vez de cada uma manter a sua cópia.",
-    "gives": "Medição de 25/12: após 15 minutos dirigindo as cópias ocupavam cerca de 460 MiB e cresciam. A tabela comum ocupa cerca de 16 MiB (calculado).",
+    "gives": "Menos memória num passeio longo: as cópias de cada thread cresciam com o tempo.",
     "not_gives": "Velocidade: a leitura não custa mais que a das cópias.",
-    "risks": "Uma sessão em 25/12, 13 minutos, M1 Max.",
-    "source": "docs/macos.md; medição de 25/12"
+    "risks": "Testado em um só passeio num M1 Max.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Shared table of views",
     "what": "The threads that record the frame read the views' descriptions from one table instead of keeping a copy each.",
-    "gives": "Measured 25 Dec: after 15 minutes of driving the copies held about 460 MiB and kept growing. The one table takes about 16 MiB (computed).",
+    "gives": "Less memory on a long drive: the copies of every thread grew with time.",
     "not_gives": "Speed: reading costs no more than from the copies.",
-    "risks": "One drive of 25 Dec, 13 minutes, M1 Max.",
-    "source": "docs/macos.md; measured 25 Dec"
+    "risks": "Tried in one drive on an M1 Max.",
+    "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Спільна таблиця видів",
+    "what": "Потоки, що записують кадр, читають описи видів з однієї таблиці, а не тримають кожен власну копію.",
+    "gives": "Менше пам’яті в довгій поїздці: копії в кожного потоку з часом зростали.",
+    "not_gives": "Швидкість: читання не дорожче, ніж із копій.",
+    "risks": "Перевірений в одній поїздці на M1 Max.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_TYPED_VIEW_SWEEP",
@@ -2128,35 +2571,44 @@
      "why": {
       "ru": "без режима thread2 ничего не убирает",
       "pt-BR": "sem o modo thread2 não remove nada",
-      "en-GB": "removes nothing without the thread2 mode"
+      "en-GB": "removes nothing without the thread2 mode",
+      "uk": "без режиму thread2 нічого не прибирає"
      }
     }
    ],
    "ru": {
     "title": "Чистка видов буферов, кадров",
-    "what": "Раз в столько кадров убирает мелкие объекты Metal, на которые больше никто не ссылается. 0 — не убирать; для игры 1200, около минуты при 20 fps.",
-    "gives": "Память перестаёт расти от этих объектов. Замер 25.12: за 7 минут поездки их стало больше на 68 тысяч, это около 89 из 91 МиБ прироста. Сколько вернётся, не измерено.",
+    "what": "Раз в столько кадров убирает мелкие объекты Metal, на которые больше никто не ссылается. 0 — не убирать.",
+    "gives": "Память перестаёт расти от этих объектов.",
     "not_gives": "Первая память возвращается не раньше второй чистки: каждый объект проверяется дважды.",
-    "risks": "Один заезд 25.12, 13 минут, M1 Max: ошибок нет, рывков от чистки не видно.",
-    "source": "docs/macos.md; замер 25.12"
+    "risks": "Проверен в одной поездке на M1 Max: ошибок не было.",
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Limpeza de views de buffer, quadros",
-    "what": "A cada tantos quadros remove os pequenos objetos Metal que ninguém mais usa. 0 — não remove; para o jogo 1200, cerca de um minuto a 20 fps.",
-    "gives": "A memória para de crescer por causa desses objetos. Medição de 25/12: em 7 minutos dirigindo surgiram mais 68 mil, cerca de 89 dos 91 MiB de aumento. Quanto volta não foi medido.",
+    "what": "A cada tantos quadros retira pequenos objetos do Metal aos quais nada mais se refere. 0: não retirar.",
+    "gives": "A memória deixa de crescer por causa desses objetos.",
     "not_gives": "A primeira memória só volta na segunda limpeza: cada objeto é verificado duas vezes.",
-    "risks": "Uma sessão em 25/12, 13 minutos, M1 Max: sem erros, sem engasgos visíveis causados pela limpeza.",
-    "source": "docs/macos.md; medição de 25/12"
+    "risks": "Testado em um só passeio num M1 Max: sem erros.",
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Buffer view sweep, frames",
-    "what": "Every this many frames the small Metal objects nothing refers to any more are removed. 0 — never; 1200 for the game, about a minute at 20 fps.",
-    "gives": "Memory stops growing by these objects. Measured 25 Dec: 7 minutes of driving added 68 thousand, about 89 of the 91 MiB of growth. How much comes back is not measured.",
+    "what": "Once in so many frames it clears away small Metal objects nothing refers to any more. 0 is not to.",
+    "gives": "Memory stops growing from these objects.",
     "not_gives": "The first memory comes back at the second sweep at the earliest: each object is checked twice.",
-    "risks": "One drive of 25 Dec, 13 minutes, M1 Max: no errors, no hitches seen from the sweeps.",
-    "source": "docs/macos.md; measured 25 Dec"
+    "risks": "Tried in one drive on an M1 Max: no errors.",
+    "source": "docs/macos.md"
    },
-   "script_default": "1200"
+   "script_default": "1200",
+   "uk": {
+    "title": "Чищення видів буферів, кадрів",
+    "what": "Раз на стільки кадрів прибирає дрібні об’єкти Metal, на які більше ніхто не посилається. 0 — не прибирати.",
+    "gives": "Пам’ять перестає рости від цих об’єктів.",
+    "not_gives": "Перша пам’ять повертається не раніше другого чищення: кожен об’єкт перевіряється двічі.",
+    "risks": "Перевірений в одній поїздці на M1 Max: помилок не було.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_METAL_CONCURRENT_PIPES",
@@ -2174,33 +2626,42 @@
      "why": {
       "ru": "при SERIAL_COMPUTE=0 мёртв",
       "pt-BR": "morto com SERIAL_COMPUTE=0",
-      "en-GB": "dead with SERIAL_COMPUTE=0"
+      "en-GB": "dead with SERIAL_COMPUTE=0",
+      "uk": "за SERIAL_COMPUTE=0 не діє"
      }
     }
    ],
    "ru": {
     "title": "Свои энкодеры для пайплайнов",
-    "what": "Пайплайны (fnv) из списка получают свой параллельный энкодер в серийном режиме. Стоит в профиле Max.",
-    "gives": "Только в серийном режиме. A/B 11.12 (serial): в параллельных энкодерах 11 барьеров за кадр.",
-    "not_gives": "Сам серийный режим с ним на 19,5 мс gpu_ms хуже.",
-    "risks": "Нет. Вердикт: убрать из профиля.",
-    "source": "A/B 11.12; легенда 5.3 п.1"
+    "what": "Пайплайны (fnv) из списка получают свой параллельный энкодер в серийном режиме. Стоит в профиле Quality.",
+    "gives": "Действует только в серийном режиме.",
+    "not_gives": "Сам серийный режим медленнее и с ним.",
+    "risks": "Нет.",
+    "source": "—"
    },
    "pt-BR": {
     "title": "Encoders próprios para pipelines",
-    "what": "Os pipelines (fnv) da lista ganham um encoder concorrente próprio no modo serial. Está no perfil Max.",
-    "gives": "Só no modo serial. A/B 11/12 (serial): 11 barreiras por quadro nos encoders concorrentes.",
-    "not_gives": "O próprio modo serial fica 19,5 ms de gpu_ms pior com ele.",
-    "risks": "Nenhum. Veredito: tirar do perfil.",
-    "source": "A/B 11/12; legenda 5.3.1"
+    "what": "Os pipelines (fnv) da lista ganham um encoder concorrente próprio no modo serial. Está no perfil Quality.",
+    "gives": "Só tem efeito no modo em série.",
+    "not_gives": "O próprio modo em série é mais lento, mesmo com ele.",
+    "risks": "Nenhum.",
+    "source": "—"
    },
    "en-GB": {
     "title": "Own encoders for pipelines",
-    "what": "Pipelines (fnv) on the list get their own concurrent encoder in serial mode. In the Max profile.",
-    "gives": "Serial mode only. A/B 11 Dec (serial): 11 barriers a frame in concurrent encoders.",
-    "not_gives": "Serial mode itself is 19.5 ms of gpu_ms worse with it.",
-    "risks": "None. Verdict: remove from the profile.",
-    "source": "A/B 11 Dec; legend 5.3.1"
+    "what": "Pipelines (fnv) on the list get their own concurrent encoder in serial mode. In the Quality profile.",
+    "gives": "Has an effect in serial mode only.",
+    "not_gives": "Serial mode itself is slower even with it.",
+    "risks": "None.",
+    "source": "—"
+   },
+   "uk": {
+    "title": "Власні енкодери для конвеєрів",
+    "what": "Конвеєри (fnv) зі списку отримують власний паралельний енкодер у послідовному режимі. Стоїть у профілі Quality.",
+    "gives": "Діє лише в послідовному режимі.",
+    "not_gives": "Сам послідовний режим повільніший і з ним.",
+    "risks": "Немає.",
+    "source": "—"
    }
   },
   {
@@ -2221,33 +2682,42 @@
      "why": {
       "ru": "при SERIAL_COMPUTE=0 мёртв",
       "pt-BR": "morto com SERIAL_COMPUTE=0",
-      "en-GB": "dead with SERIAL_COMPUTE=0"
+      "en-GB": "dead with SERIAL_COMPUTE=0",
+      "uk": "за SERIAL_COMPUTE=0 не діє"
      }
     }
    ],
    "ru": {
     "title": "Серии dispatch в параллельный энкодер",
-    "what": "Серия из n и более dispatch уходит в параллельный энкодер (серийный режим). Стоит в профиле Max.",
-    "gives": "Только в серийном режиме; отдельного счётчика нет.",
+    "what": "Серия из n и более dispatch уходит в параллельный энкодер (серийный режим). Стоит в профиле Quality.",
+    "gives": "Действует только в серийном режиме.",
     "not_gives": "—",
-    "risks": "Нет. Вердикт: убрать из профиля.",
-    "source": "A/B 11.12; список профиля Max"
+    "risks": "Нет.",
+    "source": "—"
    },
    "pt-BR": {
     "title": "Sequências de dispatch para encoder concorrente",
-    "what": "Uma sequência de n ou mais dispatches vai para um encoder concorrente (modo serial). Está no perfil Max.",
-    "gives": "Só no modo serial; não tem contador próprio.",
+    "what": "Uma sequência de n ou mais dispatches vai para um encoder concorrente (modo serial). Está no perfil Quality.",
+    "gives": "Só tem efeito no modo em série.",
     "not_gives": "—",
-    "risks": "Nenhum. Veredito: tirar do perfil.",
-    "source": "A/B 11/12; lista do perfil Max"
+    "risks": "Nenhum.",
+    "source": "—"
    },
    "en-GB": {
     "title": "Dispatch runs to a concurrent encoder",
-    "what": "A run of n or more dispatches goes to a concurrent encoder (serial mode). In the Max profile.",
-    "gives": "Serial mode only; it has no counter of its own.",
+    "what": "A run of n or more dispatches goes to a concurrent encoder (serial mode). In the Quality profile.",
+    "gives": "Has an effect in serial mode only.",
     "not_gives": "—",
-    "risks": "None. Verdict: remove from the profile.",
-    "source": "A/B 11 Dec; the Max profile's list"
+    "risks": "None.",
+    "source": "—"
+   },
+   "uk": {
+    "title": "Серії dispatch у паралельний енкодер",
+    "what": "Серія з n і більше dispatch іде в паралельний енкодер (послідовний режим). Стоїть у профілі Quality.",
+    "gives": "Діє лише в послідовному режимі.",
+    "not_gives": "—",
+    "risks": "Немає.",
+    "source": "—"
    }
   },
   {
@@ -2267,33 +2737,42 @@
      "why": {
       "ru": "при SERIAL_COMPUTE=0 мёртв",
       "pt-BR": "morto com SERIAL_COMPUTE=0",
-      "en-GB": "dead with SERIAL_COMPUTE=0"
+      "en-GB": "dead with SERIAL_COMPUTE=0",
+      "uk": "за SERIAL_COMPUTE=0 не діє"
      }
     }
    ],
    "ru": {
     "title": "Без лишних барьеров в серийном режиме",
     "what": "В серийном энкодере лишний барьер памяти не отправляется. Ставит forjavi-play.sh.",
-    "gives": "A/B 11.12 (serial): пропущено 533 барьера за кадр, отправлено 11.",
+    "gives": "Действует только в серийном режиме. Пропускает почти все барьеры.",
     "not_gives": "Серийный режим целиком медленнее.",
-    "risks": "Нет. Вердикт: убрать из профиля.",
-    "source": "A/B 11.12"
+    "risks": "Нет.",
+    "source": "—"
    },
    "pt-BR": {
     "title": "Sem barreiras extras no modo serial",
     "what": "Num encoder serial a barreira de memória extra não é enviada. Definido pelo forjavi-play.sh.",
-    "gives": "A/B 11/12 (serial): 533 barreiras por quadro puladas, 11 enviadas.",
+    "gives": "Só tem efeito no modo em série. Pula quase todas as barreiras.",
     "not_gives": "O modo serial como um todo é mais lento.",
-    "risks": "Nenhum. Veredito: tirar do perfil.",
-    "source": "A/B 11/12"
+    "risks": "Nenhum.",
+    "source": "—"
    },
    "en-GB": {
     "title": "No extra barriers in serial mode",
     "what": "In a serial encoder the extra memory barrier is not sent. Set by forjavi-play.sh.",
-    "gives": "A/B 11 Dec (serial): 533 barriers a frame left out, 11 sent.",
+    "gives": "Has an effect in serial mode only. Leaves out almost all barriers.",
     "not_gives": "Serial mode as a whole is slower.",
-    "risks": "None. Verdict: remove from the profile.",
-    "source": "A/B 11 Dec"
+    "risks": "None.",
+    "source": "—"
+   },
+   "uk": {
+    "title": "Без зайвих бар’єрів у послідовному режимі",
+    "what": "У послідовному енкодері зайвий бар’єр пам’яті не надсилається. Ставить forjavi-play.sh.",
+    "gives": "Діє лише в послідовному режимі. Пропускає майже всі бар’єри.",
+    "not_gives": "Послідовний режим загалом повільніший.",
+    "risks": "Немає.",
+    "source": "—"
    }
   },
   {
@@ -2311,7 +2790,7 @@
     "gives": "На Metal ничего.",
     "not_gives": "—",
     "risks": "—",
-    "source": "легенда 5.4"
+    "source": "—"
    },
    "pt-BR": {
     "title": "D3D12: submit assíncrono",
@@ -2319,7 +2798,7 @@
     "gives": "Nada no Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legenda 5.4"
+    "source": "—"
    },
    "en-GB": {
     "title": "D3D12: async submit",
@@ -2327,7 +2806,15 @@
     "gives": "Nothing on Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legend 5.4"
+    "source": "—"
+   },
+   "uk": {
+    "title": "D3D12: асинхронне надсилання",
+    "what": "D3D12-шлях: асинхронне надсилання.",
+    "gives": "На Metal нічого.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "—"
    }
   },
   {
@@ -2345,7 +2832,7 @@
     "gives": "На Metal ничего.",
     "not_gives": "—",
     "risks": "—",
-    "source": "легенда 5.4"
+    "source": "—"
    },
    "pt-BR": {
     "title": "D3D12: pré-aquecimento",
@@ -2353,7 +2840,7 @@
     "gives": "Nada no Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legenda 5.4"
+    "source": "—"
    },
    "en-GB": {
     "title": "D3D12: prewarm",
@@ -2361,7 +2848,15 @@
     "gives": "Nothing on Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legend 5.4"
+    "source": "—"
+   },
+   "uk": {
+    "title": "D3D12: прогрів",
+    "what": "D3D12-шлях: прогрів.",
+    "gives": "На Metal нічого.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "—"
    }
   },
   {
@@ -2379,7 +2874,7 @@
     "gives": "На Metal ничего.",
     "not_gives": "—",
     "risks": "—",
-    "source": "легенда 5.4"
+    "source": "—"
    },
    "pt-BR": {
     "title": "D3D12: heap sync antecipado",
@@ -2387,7 +2882,7 @@
     "gives": "Nada no Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legenda 5.4"
+    "source": "—"
    },
    "en-GB": {
     "title": "D3D12: heap sync ahead",
@@ -2395,7 +2890,15 @@
     "gives": "Nothing on Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legend 5.4"
+    "source": "—"
+   },
+   "uk": {
+    "title": "D3D12: heap sync заздалегідь",
+    "what": "D3D12-шлях: heap sync попереду надсилання.",
+    "gives": "На Metal нічого.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "—"
    }
   },
   {
@@ -2413,7 +2916,7 @@
     "gives": "На Metal ничего.",
     "not_gives": "—",
     "risks": "—",
-    "source": "легенда 5.4"
+    "source": "—"
    },
    "pt-BR": {
     "title": "D3D12: sinais assíncronos",
@@ -2421,7 +2924,7 @@
     "gives": "Nada no Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legenda 5.4"
+    "source": "—"
    },
    "en-GB": {
     "title": "D3D12: async signals",
@@ -2429,7 +2932,15 @@
     "gives": "Nothing on Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legend 5.4"
+    "source": "—"
+   },
+   "uk": {
+    "title": "D3D12: асинхронні сигнали",
+    "what": "D3D12-шлях: асинхронні сигнали.",
+    "gives": "На Metal нічого.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "—"
    }
   },
   {
@@ -2447,7 +2958,7 @@
     "gives": "На Metal ничего.",
     "not_gives": "—",
     "risks": "—",
-    "source": "легенда 5.4"
+    "source": "—"
    },
    "pt-BR": {
     "title": "D3D12: settle all",
@@ -2455,7 +2966,7 @@
     "gives": "Nada no Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legenda 5.4"
+    "source": "—"
    },
    "en-GB": {
     "title": "D3D12: settle all",
@@ -2463,7 +2974,15 @@
     "gives": "Nothing on Metal.",
     "not_gives": "—",
     "risks": "—",
-    "source": "legend 5.4"
+    "source": "—"
+   },
+   "uk": {
+    "title": "D3D12: settle all",
+    "what": "D3D12-шлях: settle all.",
+    "gives": "На Metal нічого.",
+    "not_gives": "—",
+    "risks": "—",
+    "source": "—"
    }
   },
   {
@@ -2478,7 +2997,8 @@
      "label": {
       "ru": "0 — выкл.",
       "pt-BR": "0 — desligado",
-      "en-GB": "0 — off"
+      "en-GB": "0 — off",
+      "uk": "0 — вимк."
      }
     },
     {
@@ -2486,33 +3006,42 @@
      "label": {
       "ru": "1 — по часам",
       "pt-BR": "1 — pelo relógio",
-      "en-GB": "1 — by the clock"
+      "en-GB": "1 — by the clock",
+      "uk": "1 — за годинником"
      }
     }
    ],
    "ru": {
     "title": "Экспозиция по реальному времени",
-    "what": "Адаптация экспозиции по реальному времени кадра. В профиле Max его нет: действует умолчание кода, 0.",
+    "what": "Адаптация экспозиции по реальному времени кадра. В профиле Quality его нет: действует умолчание кода, 0.",
     "gives": "Не измерено.",
     "not_gives": "—",
     "risks": "Картинка: скорость привыкания глаза при низком fps.",
-    "source": "легенда 5.2"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Exposição em tempo real",
-    "what": "Adaptação de exposição pelo tempo real do quadro. Fora do perfil Max: vale o padrão do código, 0.",
+    "what": "Adaptação de exposição pelo tempo real do quadro. Fora do perfil Quality: vale o padrão do código, 0.",
     "gives": "Não medido.",
     "not_gives": "—",
     "risks": "Imagem: a velocidade de adaptação do olho com fps baixo.",
-    "source": "legenda 5.2"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Real-time exposure",
-    "what": "Exposure adaptation by the real frame time. Not in the Max profile: the code's default, 0, stands.",
+    "what": "Exposure adaptation by the real frame time. Not in the Quality profile: the code's default, 0, stands.",
     "gives": "Not measured.",
     "not_gives": "—",
     "risks": "Picture: how fast the eye adapts at low fps.",
-    "source": "legend 5.2"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Експозиція за реальним часом",
+    "what": "Адаптація експозиції за реальним часом кадру. У профілі Quality його немає: діє типове значення коду, 0.",
+    "gives": "Не виміряно.",
+    "not_gives": "—",
+    "risks": "Зображення: швидкість звикання ока за низького fps.",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -2530,7 +3059,8 @@
      "why": {
       "ru": "без ALIAS_SHARE память и так не общая",
       "pt-BR": "sem ALIAS_SHARE a memória já não é dividida",
-      "en-GB": "without ALIAS_SHARE nothing shares memory anyway"
+      "en-GB": "without ALIAS_SHARE nothing shares memory anyway",
+      "uk": "без ALIAS_SHARE пам’ять і так не спільна"
      }
     }
    ],
@@ -2539,7 +3069,7 @@
     "what": "Картинки, где игра держит свет в стекле, больше не делят видеопамять с другими.",
     "gives": "Попытка убрать красные стёкла машин и витрин. Что причина именно в общей памяти, не доказано.",
     "not_gives": "Скорость. Занимает примерно на 11–13 МиБ больше (расчёт).",
-    "risks": "Один заезд 25.12, 13 минут, M1 Max.",
+    "risks": "Проверен в одной поездке на M1 Max.",
     "source": "docs/macos.md"
    },
    "pt-BR": {
@@ -2547,7 +3077,7 @@
     "what": "As imagens em que o jogo guarda a luz no vidro deixam de dividir memória de vídeo com outras.",
     "gives": "Uma tentativa de eliminar os vidros vermelhos de carros e vitrines. Não está provado que a memória dividida seja a causa.",
     "not_gives": "Velocidade. Ocupa cerca de 11–13 MiB a mais (calculado).",
-    "risks": "Uma sessão em 25/12, 13 minutos, M1 Max.",
+    "risks": "Testado em um só passeio num M1 Max.",
     "source": "docs/macos.md"
    },
    "en-GB": {
@@ -2555,10 +3085,18 @@
     "what": "The images the game keeps the light in glass in no longer share video memory with others.",
     "gives": "A try at the red glass of cars and shop windows. That the sharing is its cause is not proven.",
     "not_gives": "Speed. Takes about 11–13 MiB more (computed).",
-    "risks": "One drive of 25 Dec, 13 minutes, M1 Max.",
+    "risks": "Tried in one drive on an M1 Max.",
     "source": "docs/macos.md"
    },
-   "script_default": "1"
+   "script_default": "1",
+   "uk": {
+    "title": "Світло у склі окремо",
+    "what": "Зображення, де гра тримає світло у склі, більше не ділять відеопам’ять з іншими.",
+    "gives": "Спроба прибрати червоне скло машин і вітрин. Що причина саме у спільній пам’яті, не доведено.",
+    "not_gives": "Швидкість. Займає приблизно на 11–13 МіБ більше (розрахунок).",
+    "risks": "Перевірений в одній поїздці на M1 Max.",
+    "source": "docs/macos.md"
+   }
   },
   {
    "name": "VICTORY_FRAMEGEN_RIM",
@@ -2575,32 +3113,41 @@
      "why": {
       "ru": "действует только на сгенерированные кадры",
       "pt-BR": "age só nos quadros gerados",
-      "en-GB": "acts on generated frames only"
+      "en-GB": "acts on generated frames only",
+      "uk": "діє лише на згенеровані кадри"
      }
     }
    ],
    "ru": {
     "title": "Генерация: без линии по краю",
     "what": "Убирает тонкую светлую линию у боков и нижнего края сгенерированных кадров при езде вперёд.",
-    "gives": "На нарисованных сценах 1664x936 линии нет; цена 0,00 мс на кадр с HDR и 0,02 без него.",
+    "gives": "При езде вперёд линии нет, а цена почти нулевая.",
     "not_gives": "Задний ход и дальняя сторона поворота — как раньше. Дорога у краёв остаётся мягче.",
-    "risks": "Один заезд 25.12, 13 минут, M1 Max.",
+    "risks": "Проверен в одной поездке на M1 Max.",
     "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Geração: sem linha na borda",
     "what": "Remove a linha clara e fina nas laterais e na borda inferior dos quadros gerados ao dirigir para a frente.",
-    "gives": "Em cenas desenhadas a 1664x936 a linha some; custo de 0,00 ms por quadro com HDR e 0,02 sem.",
+    "gives": "Ao dirigir para a frente a linha some, e o custo é quase zero.",
     "not_gives": "A ré e o outro lado da curva ficam como antes. A pista perto das bordas continua mais suave.",
-    "risks": "Uma sessão em 25/12, 13 minutos, M1 Max.",
+    "risks": "Testado em um só passeio num M1 Max.",
     "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Generation: no line at the rim",
     "what": "Removes the thin light line along the sides and the lower edge of generated frames when driving ahead.",
-    "gives": "On drawn scenes at 1664x936 the line is gone; it costs 0.00 ms a frame with HDR and 0.02 without.",
+    "gives": "On a drive ahead the line is gone, at next to no cost.",
     "not_gives": "Reversing and a turn's other side are as before. The road stays softer near the edges.",
-    "risks": "One drive of 25 Dec, 13 minutes, M1 Max.",
+    "risks": "Tried in one drive on an M1 Max.",
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Генерація: без лінії по краю",
+    "what": "Прибирає тонку світлу лінію біля боків і нижнього краю згенерованих кадрів під час їзди вперед.",
+    "gives": "Під час їзди вперед лінії немає, а ціна майже нульова.",
+    "not_gives": "Задній хід і дальній бік повороту — як раніше. Дорога біля країв лишається м’якшою.",
+    "risks": "Перевірений в одній поїздці на M1 Max.",
     "source": "docs/macos.md"
    }
   },
@@ -2613,30 +3160,38 @@
    "category": "input",
    "status": "proven",
    "ru": {
-    "title": "Автовождение с мыши",
-    "what": "Режим вождения с мыши: включается сам после 0,8 с вибрации курка без стрельбы. 0 — выключено.",
-    "gives": "В базе 0 (легенда: НУЖЕН, ввод).",
+    "title": "Автовождение с клавиатуры",
+    "what": "Режим вождения с клавиатуры: включается сам после 0,8 с вибрации курка без стрельбы. 0 — выключено.",
+    "gives": "При 0 вибрация курков не переключает клавиатуру на вождение.",
     "not_gives": "На GPU не влияет.",
     "risks": "—",
-    "source": "gameinput.rs; легенда 5.1"
+    "source": "—"
    },
    "pt-BR": {
-    "title": "Direção automática pelo mouse",
-    "what": "Modo de direção pelo mouse: liga sozinho após 0,8 s de vibração do gatilho sem atirar. 0 — desligado.",
-    "gives": "0 na base (legenda: NECESSÁRIO, entrada).",
+    "title": "Direção automática pelo teclado",
+    "what": "Modo de direção pelo teclado: liga sozinho após 0,8 s de vibração do gatilho sem atirar. 0 — desligado.",
+    "gives": "Com 0, a vibração dos gatilhos não passa o teclado para a direção.",
     "not_gives": "Não afeta a GPU.",
     "risks": "—",
-    "source": "gameinput.rs; legenda 5.1"
+    "source": "—"
    },
    "en-GB": {
-    "title": "Auto drive from the mouse",
-    "what": "Mouse driving mode: switches itself on after 0.8 s of trigger rumble without firing. 0 — off.",
-    "gives": "0 in the base (legend: NEEDED, input).",
+    "title": "Auto drive from the keyboard",
+    "what": "Keyboard driving mode: switches itself on after 0.8 s of trigger rumble without firing. 0 — off.",
+    "gives": "With 0, rumble of the triggers does not turn the keyboard to driving.",
     "not_gives": "No effect on the GPU.",
     "risks": "—",
-    "source": "gameinput.rs; legend 5.1"
+    "source": "—"
    },
-   "script_default": "0"
+   "script_default": "0",
+   "uk": {
+    "title": "Автоводіння з клавіатури",
+    "what": "Режим водіння з клавіатури: вмикається сам після 0,8 с вібрації курка без стрільби. 0 — вимкнено.",
+    "gives": "За 0 вібрація курків не перемикає клавіатуру на водіння.",
+    "not_gives": "На GPU не впливає.",
+    "risks": "—",
+    "source": "—"
+   }
   },
   {
    "name": "VICTORY_METAL_CPU_TIMES",
@@ -2652,7 +3207,7 @@
     "gives": "Счётчики CPU моста (барьеры, submit, резидентность) для разбора.",
     "not_gives": "—",
     "risks": "Включается любым значением, и =0 тоже: выключить можно только не задавая.",
-    "source": "легенда 5.1"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Linha de CPU da ponte",
@@ -2660,7 +3215,7 @@
     "gives": "Contadores de CPU da ponte (barreiras, submit, residência) para análise.",
     "not_gives": "—",
     "risks": "Qualquer valor liga, =0 também: só desliga sem definir.",
-    "source": "legenda 5.1"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "Bridge CPU line",
@@ -2668,7 +3223,15 @@
     "gives": "The bridge's CPU counters (barriers, submit, residency) for analysis.",
     "not_gives": "—",
     "risks": "Any value turns it on, =0 too: it can only be turned off by not setting it.",
-    "source": "legend 5.1"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Рядок CPU моста",
+    "what": "Рядок «cpu in calls» кожні 5 с.",
+    "gives": "Лічильники CPU моста (бар’єри, submit, резидентність) для розбору.",
+    "not_gives": "—",
+    "risks": "Вмикається будь-яким значенням, і =0 теж: вимкнути можна, лише не задаючи.",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -2682,26 +3245,34 @@
    "ru": {
     "title": "Счётчики GPU",
     "what": "Счётчики GPU на каждый command buffer (compute, render, проходы).",
-    "gives": "comp_ms / rend_ms для compare.py.",
+    "gives": "Время вычислений и отрисовки на видеокарте отдельно.",
     "not_gives": "—",
     "risks": "Лишний blit и буфер при mesh-отрисовке. Включается любым значением.",
-    "source": "легенда 5.1"
+    "source": "docs/macos.md"
    },
    "pt-BR": {
     "title": "Contadores de GPU",
     "what": "Contadores de GPU para cada command buffer (compute, render, passes).",
-    "gives": "comp_ms / rend_ms para o compare.py.",
+    "gives": "O tempo de compute e de render na GPU, em separado.",
     "not_gives": "—",
     "risks": "Um blit e um buffer extras nos draws mesh. Qualquer valor liga.",
-    "source": "legenda 5.1"
+    "source": "docs/macos.md"
    },
    "en-GB": {
     "title": "GPU counters",
     "what": "GPU counters for every command buffer (compute, render, passes).",
-    "gives": "comp_ms / rend_ms for compare.py.",
+    "gives": "The GPU's time for compute and for rendering, apart.",
     "not_gives": "—",
     "risks": "An extra blit and buffer on mesh draws. Any value turns it on.",
-    "source": "legend 5.1"
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Лічильники GPU",
+    "what": "Лічильники GPU на кожен command buffer (compute, render, проходи).",
+    "gives": "Час обчислень і малювання на відеокарті окремо.",
+    "not_gives": "—",
+    "risks": "Зайвий blit і буфер під час mesh-малювання. Вмикається будь-яким значенням.",
+    "source": "docs/macos.md"
    }
   },
   {
@@ -2715,26 +3286,34 @@
    "ru": {
     "title": "Статистика очередей",
     "what": "Строка «metal queue stats» каждые 5 с (draws, dispatches, проходы).",
-    "gives": "Нагрузка сцены для поправки в compare.py.",
+    "gives": "Видно, насколько тяжёлая сцена.",
     "not_gives": "—",
     "risks": "Дёшево.",
-    "source": "легенда 5.1"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Estatísticas das filas",
     "what": "Uma linha «metal queue stats» a cada 5 s (draws, dispatches, passes).",
-    "gives": "Carga da cena para a correção do compare.py.",
+    "gives": "Mostra o quanto a cena é pesada.",
     "not_gives": "—",
     "risks": "Barato.",
-    "source": "legenda 5.1"
+    "source": "—"
    },
    "en-GB": {
     "title": "Queue statistics",
     "what": "A «metal queue stats» line every 5 s (draws, dispatches, passes).",
-    "gives": "Scene load for compare.py's correction.",
+    "gives": "Shows how heavy the scene is.",
     "not_gives": "—",
     "risks": "Cheap.",
-    "source": "legend 5.1"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Статистика черг",
+    "what": "Рядок «metal queue stats» кожні 5 с (draws, dispatches, проходи).",
+    "gives": "Видно, наскільки важка сцена.",
+    "not_gives": "—",
+    "risks": "Дешево.",
+    "source": "—"
    }
   },
   {
@@ -2747,27 +3326,35 @@
    "status": "diag",
    "ru": {
     "title": "Лог памяти",
-    "what": "Память устройства в лог каждые 5 с. В профиле Max его нет (раньше ставили скрипты запуска).",
+    "what": "Память устройства в лог каждые 5 с. В профиле Quality его нет (раньше ставили скрипты запуска).",
     "gives": "Пиковая память и память при сбое.",
     "not_gives": "—",
     "risks": "Нет.",
-    "source": "forjavi-play.sh"
+    "source": "—"
    },
    "pt-BR": {
     "title": "Log de memória",
-    "what": "Memória do dispositivo no log a cada 5 s. Fora do perfil Max (é um instrumento).",
+    "what": "Memória do dispositivo no log a cada 5 s. Fora do perfil Quality (é um instrumento).",
     "gives": "Memória de pico e memória na falha.",
     "not_gives": "—",
     "risks": "Nenhum.",
-    "source": "forjavi-play.sh"
+    "source": "—"
    },
    "en-GB": {
     "title": "Memory log",
-    "what": "Device memory to the log every 5 s. Not in the Max profile (an instrument).",
+    "what": "Device memory to the log every 5 s. Not in the Quality profile (an instrument).",
     "gives": "Peak memory and memory at a failure.",
     "not_gives": "—",
     "risks": "None.",
-    "source": "forjavi-play.sh"
+    "source": "—"
+   },
+   "uk": {
+    "title": "Журнал пам’яті",
+    "what": "Пам’ять пристрою в журнал кожні 5 с. У профілі Quality його немає (раніше ставили скрипти запуску).",
+    "gives": "Пікова пам’ять і пам’ять під час збою.",
+    "not_gives": "—",
+    "risks": "Немає.",
+    "source": "—"
    }
   }
  ],
@@ -2787,9 +3374,10 @@
     }
    ],
    "message": {
-    "ru": "SERIAL_COMPUTE=0 глушит CONCURRENT_PIPES, CONCURRENT_RUN и SERIAL_NO_BARRIER: они ничего не делают (мост пишет WARNING). Они стоят в профиле Max.",
-    "pt-BR": "SERIAL_COMPUTE=0 anula CONCURRENT_PIPES, CONCURRENT_RUN e SERIAL_NO_BARRIER: não fazem nada (a ponte escreve WARNING). Estão no perfil Max.",
-    "en-GB": "SERIAL_COMPUTE=0 silences CONCURRENT_PIPES, CONCURRENT_RUN and SERIAL_NO_BARRIER: they do nothing (the bridge writes a WARNING). The Max profile sets them."
+    "ru": "SERIAL_COMPUTE=0 глушит CONCURRENT_PIPES, CONCURRENT_RUN и SERIAL_NO_BARRIER: они ничего не делают (мост пишет WARNING). Они стоят в профиле Quality.",
+    "pt-BR": "SERIAL_COMPUTE=0 anula CONCURRENT_PIPES, CONCURRENT_RUN e SERIAL_NO_BARRIER: não fazem nada (a ponte escreve WARNING). Estão no perfil Quality.",
+    "en-GB": "SERIAL_COMPUTE=0 silences CONCURRENT_PIPES, CONCURRENT_RUN and SERIAL_NO_BARRIER: they do nothing (the bridge writes a WARNING). The Quality profile sets them.",
+    "uk": "SERIAL_COMPUTE=0 глушить CONCURRENT_PIPES, CONCURRENT_RUN і SERIAL_NO_BARRIER: вони нічого не роблять (міст пише WARNING). Вони стоять у профілі Quality."
    }
   },
   {
@@ -2804,9 +3392,10 @@
     }
    ],
    "message": {
-    "ru": "MERGE_DRAWS при MESH_PULL=1: выигрыша нет (A/B 11.12, шум), а ~2 050 лишних пайплайнов.",
-    "pt-BR": "MERGE_DRAWS com MESH_PULL=1: sem ganho (A/B 11/12, ruído) e ~2.050 pipelines a mais.",
-    "en-GB": "MERGE_DRAWS with MESH_PULL=1: no gain (A/B 11 Dec, noise) and ~2,050 extra pipelines."
+    "ru": "MERGE_DRAWS при MESH_PULL=1: выигрыша нет, а пайплайнов почти вдвое больше.",
+    "pt-BR": "MERGE_DRAWS com MESH_PULL=1: nenhum ganho, e quase o dobro de pipelines.",
+    "en-GB": "MERGE_DRAWS with MESH_PULL=1: no gain, and almost twice as many pipelines.",
+    "uk": "MERGE_DRAWS за MESH_PULL=1: виграшу немає, а конвеєрів майже вдвічі більше."
    }
   },
   {
@@ -2817,9 +3406,10 @@
     }
    ],
    "message": {
-    "ru": "Серийный режим compute: A/B 11.12 — кадр +14,4 мс, gpu_ms +19,5 мс; в забеге было 2 × code 3.",
-    "pt-BR": "Modo serial de compute: A/B 11/12 — quadro +14,4 ms, gpu_ms +19,5 ms; a execução teve 2 × code 3.",
-    "en-GB": "Serial compute mode: A/B 11 Dec — frame +14.4 ms, gpu_ms +19.5 ms; the run had 2 × code 3."
+    "ru": "Серийный режим compute медленнее, и в нём бывали сбои видеокарты.",
+    "pt-BR": "O modo de compute em série é mais lento, e nele houve falhas da GPU.",
+    "en-GB": "Serial compute mode is slower, and there were GPU faults in it.",
+    "uk": "Послідовний режим compute повільніший, і в ньому траплялися збої відеокарти."
    }
   },
   {
@@ -2835,9 +3425,10 @@
    ],
    "level": "info",
    "message": {
-    "ru": "DIRECT_READ + BG_REFRESH: освобождение памяти игрой ждёт, пока читатели выйдут (легенда 5.3 п.9).",
-    "pt-BR": "DIRECT_READ + BG_REFRESH: a liberação de memória pelo jogo espera os leitores saírem (legenda 5.3.9).",
-    "en-GB": "DIRECT_READ + BG_REFRESH: the game freeing memory waits for readers to leave (legend 5.3.9)."
+    "ru": "DIRECT_READ + BG_REFRESH: освобождение памяти игрой ждёт, пока читатели выйдут.",
+    "pt-BR": "DIRECT_READ + BG_REFRESH: a liberação de memória pelo jogo espera os leitores saírem.",
+    "en-GB": "DIRECT_READ + BG_REFRESH: the game freeing memory waits for readers to leave.",
+    "uk": "DIRECT_READ + BG_REFRESH: звільнення пам’яті грою чекає, доки читачі вийдуть."
    }
   }
  ],
@@ -2847,12 +3438,14 @@
    "title": {
     "ru": "Рекомендованный",
     "pt-BR": "Recomendado",
-    "en-GB": "Recommended"
+    "en-GB": "Recommended",
+    "uk": "Рекомендований"
    },
    "description": {
-    "ru": "Выбранный профиль как есть: лаунчер не ставит ни одного ключа, весь набор задают список профиля и правила скрипта запуска. Замеры на M1 Max, версия 0.4, 23.12: Max 19,4 fps в 1080p, Pro 23,1 fps в 720p. Сцены разные: в Pro вдвое меньше людей и машин.",
-    "pt-BR": "O perfil escolhido como está: o launcher não define nenhuma opção, todo o conjunto vem da lista do perfil e das regras do script de execução. Medições em um M1 Max, versão 0.4, 23/12: Max 19,4 fps em 1080p, Pro 23,1 fps em 720p. As cenas são diferentes: o Pro tem metade das pessoas e dos carros.",
-    "en-GB": "The profile chosen as it is: the launcher sets no switch, the whole set is that of the profile's list and the launch script's rules. Measured on an M1 Max, version 0.4, 23 Dec: Max 19.4 fps at 1080p, Pro 23.1 fps at 720p. The scenes differ: Pro has half the people and cars."
+    "ru": "Выбранный профиль как есть: лаунчер не ставит ни одного ключа, весь набор задают список профиля и правила скрипта запуска. В Balanced и Speed вдвое меньше людей и машин.",
+    "pt-BR": "O perfil escolhido como está: o launcher não define nenhuma opção, todo o conjunto vem da lista do perfil e das regras do script de execução. O Balanced e o Speed têm metade das pessoas e dos carros.",
+    "en-GB": "The profile chosen as it is: the launcher sets no switch, the whole set is that of the profile's list and the launch script's rules. Balanced and Speed have half the people and cars.",
+    "uk": "Вибраний профіль як є: лаунчер не ставить жодного ключа, увесь набір задають список профілю та правила скрипту запуску. У Balanced і Speed удвічі менше людей і машин."
    },
    "provisional": false,
    "graphics": {
@@ -2867,12 +3460,14 @@
    "title": {
     "ru": "Стабильный",
     "pt-BR": "Estável",
-    "en-GB": "Stable"
+    "en-GB": "Stable",
+    "uk": "Стабільний"
    },
    "description": {
     "ru": "Пока равен рекомендуемому.",
     "pt-BR": "Por enquanto igual ao recomendado.",
-    "en-GB": "Equal to the recommended one for now."
+    "en-GB": "Equal to the recommended one for now.",
+    "uk": "Поки що дорівнює рекомендованому."
    },
    "provisional": true,
    "base": "recommended",
@@ -2883,12 +3478,14 @@
    "title": {
     "ru": "Диагностика",
     "pt-BR": "Diagnóstico",
-    "en-GB": "Diagnostics"
+    "en-GB": "Diagnostics",
+    "uk": "Діагностика"
    },
    "description": {
     "ru": "Рекомендуемый + CPU_TIMES, GPU_TIMES, QUEUE_STATS: строки времени процессора, видеокарты и очередей в логе.",
     "pt-BR": "Recomendado + CPU_TIMES, GPU_TIMES, QUEUE_STATS: as linhas de tempo de CPU, GPU e filas no log.",
-    "en-GB": "Recommended + CPU_TIMES, GPU_TIMES, QUEUE_STATS: the log's lines of CPU, GPU and queue time."
+    "en-GB": "Recommended + CPU_TIMES, GPU_TIMES, QUEUE_STATS: the log's lines of CPU, GPU and queue time.",
+    "uk": "Рекомендований + CPU_TIMES, GPU_TIMES, QUEUE_STATS: рядки часу процесора, відеокарти й черг у журналі."
    },
    "provisional": false,
    "base": "recommended",
@@ -2903,12 +3500,14 @@
    "title": {
     "ru": "Пользовательский",
     "pt-BR": "Personalizado",
-    "en-GB": "Custom"
+    "en-GB": "Custom",
+    "uk": "Користувацький"
    },
    "description": {
     "ru": "Свои значения: любая правка флага переводит сюда.",
     "pt-BR": "Valores próprios: qualquer mudança de flag vem para cá.",
-    "en-GB": "Your own values: any change to a flag lands here."
+    "en-GB": "Your own values: any change to a flag lands here.",
+    "uk": "Власні значення: будь-яка зміна ключа переводить сюди."
    },
    "provisional": false,
    "values": {}

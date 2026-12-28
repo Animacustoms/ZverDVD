@@ -28,7 +28,7 @@ struct ZverDVDApp: App {
         Window(Text(model.t("flags.window")), id: "flags") {
             FlagsView(model: model).disabled(model.settings.playNow)
         }
-        .defaultSize(width: 1040, height: 780)
+        .defaultSize(width: 1040, height: min(780, Room.height))
         Settings {
             AppSettingsView(model: model)
         }
@@ -72,6 +72,7 @@ struct AppSettingsView: View {
         case .ru: "Русский"
         case .ptBR: "Português (Brasil)"
         case .enGB: "English (UK)"
+        case .uk: "Українська"
         }
     }
 }
@@ -88,8 +89,11 @@ struct MainWithWindows: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        MainView(model: model) { openWindow(id: "advanced") }
+        Group {
+            if model.setup.open || model.preparing != nil { SetupView(model: model, setup: model.setup) } else { MainView(model: model) { openWindow(id: "advanced") } }
+        }
             .task {
+                if Snapshot.folder == nil { model.setup.begin() }
                 if let dir = Snapshot.folder { await Snapshot.take(model: model, into: dir) }
             }
     }
@@ -129,14 +133,14 @@ enum Snapshot {
         if let exe { model.settings.exePath = exe }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         try? await Task.sleep(for: .milliseconds(400))
-        // "i just want to play now" first, with its command (compare-play-now.sh); then Max.
+        // "Recommended" first, with its command (compare-play-now.sh); then "Quality".
         for lang in Lang.allCases {
             model.settings.language = lang.rawValue
             render(MainView(model: model) {}, to: dir + "/main_\(lang.rawValue)_play.png")
             render(FoldersView(model: model), to: dir + "/folders_\(lang.rawValue).png")
         }
         try? (model.command + "\n").write(toFile: dir + "/command-play.txt", atomically: true, encoding: .utf8)
-        let states = states(model: model, into: dir)
+        let states = [Lang.ru, .uk].flatMap { Self.states(model: model, in: $0, into: dir) }
         model.mode = .max
         // What "Copy the command" gives for the default (Recommended) settings, to check against a dry run.
         try? (model.command + "\n").write(toFile: dir + "/command.txt", atomically: true, encoding: .utf8)
@@ -171,34 +175,40 @@ enum Snapshot {
             written.append("main_\(lang.rawValue)_pro")
         }
         model.settings.language = Lang.ru.rawValue
-        model.resolution = "720p"
-        render(MainView(model: model) {}, to: dir + "/main_ru_pro_720p.png")
-        written.append("main_ru_pro_720p")
-        model.resolution = "1080p"
         try? (model.command + "\n").write(toFile: dir + "/command-pro.txt", atomically: true, encoding: .utf8)
+        model.mode = .speed
+        for lang in Lang.allCases {
+            model.settings.language = lang.rawValue
+            render(MainView(model: model) {}, to: dir + "/main_\(lang.rawValue)_speed.png")
+            written.append("main_\(lang.rawValue)_speed")
+        }
+        model.settings.language = Lang.ru.rawValue
+        try? (model.command + "\n").write(toFile: dir + "/command-speed.txt", atomically: true, encoding: .utf8)
         model.settings.profile = ScriptProfile.name
         written += benchmark(model: model, into: dir)
+        written += setup(model: model, into: dir)
         print("snapshot: wrote \(written.count) pictures to \(dir)")
         NSApp.terminate(nil)
     }
 
     /// The first mode, in Russian, in the states a person can meet: ready, the game running, a file missing, a run that
-    /// ended with an error, HDR turned off, a screen without HDR, a Mac with 24 GB or less; and Advanced as that mode locks it. Made up, all of
+    /// ended with an error, HDR turned off, a screen without HDR, each level of Mac; and Advanced as that mode locks it. Made up, all of
     /// it: nothing is started, and the model is as it was afterwards.
     @MainActor
-    static func states(model: LauncherModel, into dir: String) -> [String] {
+    static func states(model: LauncherModel, in lang: Lang, into dir: String) -> [String] {
         let (settings, screens, running, lastExit, failed) = (model.settings, model.screens, model.running, model.lastExit, model.failed)
         var written: [String] = []
         func draw(_ name: String, _ view: some View) {
-            render(view, to: dir + "/state-\(name)_ru.png")
-            written.append("state-\(name)_ru")
+            render(view, to: dir + "/state-\(name)_\(lang.rawValue).png")
+            written.append("state-\(name)_\(lang.rawValue)")
         }
         func reset() {
             (model.settings, model.running, model.lastExit, model.failed) = (settings, false, nil, false)
-            model.settings.language = Lang.ru.rawValue
+            model.settings.language = lang.rawValue
             model.settings.playNow = true
-            model.settings.playHDR = true
-            model.asSmallMac = false
+            (model.settings.playHDR, model.settings.playFrameGen) = (true, true)
+            model.asMac = MacLevel(chip: "Apple M1 Max", gpuCores: 32, memory: 64 << 30)
+            model.asRoom = nil
             model.screens = [HDRScreen(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), potential: 16)]
         }
         reset()
@@ -210,21 +220,102 @@ enum Snapshot {
         draw("missing", MainView(model: model) {})
         draw("missing-folders", FoldersView(model: model))
         reset()
+        // Saves of the Wine before, which a run would not use: with the two buttons.
+        model.asOtherSaves = ("/Users/player/ZverDVD/target/wineprefix-play/drive_c/users/crossover/AppData/Local/victory/data", 12)
+        draw("other-saves", FoldersView(model: model))
+        model.asOtherSaves = nil
         (model.lastExit, model.failed) = (model.t("run.exit", 1), true)
         draw("failed", MainView(model: model) {})
         reset()
         model.settings.playHDR = false
         draw("hdr-off", MainView(model: model) {})
         reset()
+        model.settings.playFrameGen = false
+        draw("framegen-off", MainView(model: model) {})
+        model.asMac = MacLevel(chip: "Apple M2", gpuCores: 10, memory: 16 << 30)
+        draw("framegen-off-base", MainView(model: model) {})
+        reset()
         model.screens = [HDRScreen(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080), potential: 1)]
         draw("no-hdr-screen", MainView(model: model) {})
         reset()
-        model.asSmallMac = true
-        draw("small-mac", MainView(model: model) {})
+        // Each level of Mac (`MacLevel`) in the modes it is offered.
+        for (name, chip, cores, gib) in [("max", "Apple M2 Max", 38, 32), ("pro", "Apple M1 Pro", 16, 32), ("base", "Apple M2", 10, 16)] as [(String, String, Int, UInt64)] {
+            model.asMac = MacLevel(chip: chip, gpuCores: cores, memory: gib << 30)
+            for mode in model.level.offer.modes {
+                model.mode = mode
+                draw("level-\(name)-\(mode.rawValue)", MainView(model: model) {})
+            }
+        }
         reset()
         draw("advanced-locked", AdvancedView(model: model) {}.frame(width: 1080))
-        model.asSmallMac = nil
+        // "Quality" chosen in Advanced on a base Mac: the main window, and Advanced itself.
+        model.asMac = MacLevel(chip: "Apple M2", gpuCores: 10, memory: 16 << 30)
+        model.chooseByHand(.max)
+        draw("own-settings", MainView(model: model) {})
+        draw("own-settings-advanced", AdvancedView(model: model) {}.frame(width: 1080))
+        // The highest windows as a 13-inch Air has room for them: 1440x900 less the menu bar, a large Dock and the title.
+        reset()
+        model.asRoom = air
+        draw("air-advanced-locked", AdvancedView(model: model) {}.frame(width: 1080))
+        model.settings.exePath = "/no/such/folder/game.exe"
+        model.asOtherSaves = ("/Users/player/ZverDVD/target/wineprefix-play/drive_c/users/crossover/AppData/Local/victory/data", 12)
+        model.lastExit = model.t("run.exit", 1)
+        draw("air-folders", FoldersView(model: model))
+        model.asOtherSaves = nil
+        model.asMac = MacLevel(chip: "Apple M2", gpuCores: 10, memory: 16 << 30)
+        model.chooseByHand(.max)
+        draw("air-own-settings-advanced", AdvancedView(model: model) {}.frame(width: 1080))
+        reset()
+        model.asMac = nil
         (model.settings, model.screens, model.running, model.lastExit, model.failed) = (settings, screens, running, lastExit, failed)
+        return written
+    }
+
+    static let air: CGFloat = 740
+
+    /// Setup's pages in each language, in the states the approved pictures have. Made up, all of it.
+    @MainActor
+    static func setup(model: LauncherModel, into dir: String) -> [String] {
+        let setup = model.setup
+        var written: [String] = []
+        let progress = { (lines: [String]) in lines.reduce(into: EngineProgress()) { $0.read($1) } }
+        let kit = Toolkit(path: "/Downloads/Game_Porting_Toolkit_4.0_beta_4.dmg", kind: .ok, version: "4.0 beta 4")
+        let mac = SetupModel.MacCheck(macOS: "27.3", systemOK: true, freeGB: 212, rosetta: nil)
+        for lang in Lang.allCases {
+            model.settings.language = lang.rawValue
+            func draw(_ name: String) {
+                render(SetupView(model: model, setup: setup), to: dir + "/setup-\(name)_\(lang.rawValue).png")
+                written.append("setup-\(name)_\(lang.rawValue)")
+            }
+            setup.pretend(.mac, check: mac)
+            draw("01-mac")
+            setup.pretend(.mac, check: .init(macOS: "26.4", systemOK: true, freeGB: 148, rosetta: false))
+            draw("01b-rosetta")
+            setup.pretend(.toolkit)
+            draw("02-toolkit")
+            setup.pretend(.toolkit, toolkit: Toolkit(path: "/x.dmg", kind: .old, version: "4.0 beta 3"))
+            draw("02b-toolkit-old")
+            setup.pretend(.engine, toolkit: kit, progress: progress(["STEP 1 5 x", "PROGRESS 77"]), install: .running)
+            draw("03-download")
+            setup.pretend(.engine, toolkit: kit, progress: progress(["STEP 1 5 x", "PROGRESS 77"]), install: .paused)
+            draw("03-paused")
+            setup.pretend(.engine, toolkit: kit, progress: progress(["STEP 5 5 x"]), install: .running)
+            draw("03b-first-start")
+            setup.pretend(.game, toolkit: kit)
+            draw("04-game")
+            setup.pretend(.ready, toolkit: kit)
+            draw("05-ready")
+            model.preparing = 0.41
+            draw("06-shaders")
+            model.preparing = nil
+            for word in ["network", "start", "checksum"] {
+                setup.pretend(.engine, toolkit: kit, progress: progress(["STEP 1 5 x", "PROGRESS 62"]), install: .failed(word))
+                draw("07-\(word)")
+            }
+            setup.pretend(.engine, updating: true, toolkit: kit)
+            draw("08-update")
+        }
+        setup.close()
         return written
     }
 

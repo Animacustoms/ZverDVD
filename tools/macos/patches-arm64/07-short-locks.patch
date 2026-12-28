@@ -1,0 +1,41 @@
+ntdll: look for a few microseconds whether a lock of the Unix side comes free, before going to sleep for it.
+
+From:     WinMac Hybrid
+Changed:  new here
+
+Measured on an M5 Pro with four and eight threads that change the protection of pages all the time: as fast as CrossOver
+Preview's Wine. The original WinMac has another patch for this (wine-ntdll-arm64ec-crossarch-protect-lock.patch), which
+takes the change out of the lock of Apple's translator. The threads then meet at Wine's own lock and sleep there, and the
+same test takes three to four times as long, so it is not used here.
+
+Taken from: WinMac Hybrid (HybridMac) 9921af4, tools/macos/patches-arm64/50-short-locks.patch, unchanged.
+SHA-256 of the patch: 1f9e7c25cf0a10f8cd19de93859dbed90f055d39477e1c836167047c24fabcea
+
+Author:   bobaknabe (HybridMac, https://github.com/TheHandsomeShr3k/HybridMac)
+Licence:  LGPL-2.1-or-later, as Wine
+---
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 81b54718fff44f947df152ff7880da5fe83b0c53..10939b522979e5fc79c7030bcc57f924b8525c7d 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -494,7 +494,19 @@ static inline CLIENT_ID make_client_id( ULONG pid, ULONG tid )
+ 
+ static inline void mutex_lock( pthread_mutex_t *mutex )
+ {
+-    if (!process_exiting) pthread_mutex_lock( mutex );
++    if (process_exiting) return;
++#if defined(__APPLE__) && defined(__aarch64__)
++    /* winmac-macos: these locks are held for a microsecond or two, mostly
++     * around one mprotect. macOS puts a waiting thread to sleep at once, and
++     * putting it to sleep and waking it takes several times as long. Look
++     * again for a few microseconds first. */
++    for (unsigned int i = 0; i < 64; i++)
++    {
++        if (!pthread_mutex_trylock( mutex )) return;
++        for (unsigned int k = 0; k < 8; k++) __asm__ __volatile__( "isb" );
++    }
++#endif
++    pthread_mutex_lock( mutex );
+ }
+ 
+ static inline void mutex_unlock( pthread_mutex_t *mutex )

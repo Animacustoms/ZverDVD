@@ -14,7 +14,8 @@
 //! code the table names. Whether this build of the title is that code is
 //! the one thing the rest stands on, and a run says it at no risk.
 
-use victory_game::pager::{Entry, Pager};
+use victory_game::pager::{Entry, Pager, SIGNATURE_LEN, SIGNATURES};
+use victory_loader::title_code::Code;
 
 /// The switch.
 pub const SWITCH: &str = "VICTORY_PAGER_ARENA";
@@ -100,10 +101,18 @@ pub unsafe fn at_start(base: usize, size: usize, table: &Pager) -> String {
 /// Each entry's first 24 bytes in `image` against this build's
 /// (`victory_game::pager::SIGNATURES`): the names of those that differ.
 pub fn signatures_differ(image: &[u8], table: &Pager) -> Vec<&'static str> {
+    differ(image, table, SIGNATURES)
+}
+
+/// The names of the entries whose first [`SIGNATURE_LEN`] bytes have not these `hashes`.
+fn differ(image: &[u8], table: &Pager, hashes: [&'static str; 5]) -> Vec<&'static str> {
     entries(table)
         .into_iter()
-        .zip(victory_game::pager::SIGNATURES)
-        .filter(|(entry, signature)| image.get(entry.rva..entry.rva + signature.len()).is_none_or(|bytes| bytes != signature))
+        .zip(hashes)
+        .filter(|&(entry, hash)| {
+            let code = Code { at: entry.rva, len: SIGNATURE_LEN, hash };
+            image.get(entry.rva..entry.rva + SIGNATURE_LEN).is_none_or(|bytes| !code.is(bytes))
+        })
         .map(|(entry, _)| entry.name)
         .collect()
 }
@@ -127,8 +136,8 @@ pub mod check {
     static BASE: AtomicUsize = AtomicUsize::new(0);
     static TABLE: std::sync::OnceLock<&'static Pager> = std::sync::OnceLock::new();
     static ALLOC: AtomicUsize = AtomicUsize::new(0);
-    static FREE: AtomicUsize = AtomicUsize::new(0);
-    static INNER: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static FREE: AtomicUsize = AtomicUsize::new(0);
+    pub(super) static INNER: AtomicUsize = AtomicUsize::new(0);
     /// The inner release's calls from outside the two wrapped entries, so far (the first few are said with their callers).
     static OUTSIDE: AtomicUsize = AtomicUsize::new(0);
 
@@ -161,15 +170,15 @@ pub mod check {
     /// In place of the inner release: called from outside a map's allocation
     /// or release, the shadow is told (and the first few are said with who
     /// called); then the title's.
-    extern "system" fn inner_release(at: u64, bytes: u64) {
+    pub(super) extern "system" fn inner_release(at: u64, bytes: u64) -> u64 {
         if IN_MAP.with(std::cell::Cell::get) == 0 {
             let base = BASE.load(Relaxed);
             let back = if OUTSIDE.fetch_add(1, Relaxed) < 8 { shadow::callers() } else { [0; 3] };
             shadow::inner_release(at, bytes, back.map(|at| at.saturating_sub(base)));
         }
         // SAFETY: the title's function as it was, with its own arguments.
-        let original: extern "system" fn(u64, u64) = unsafe { std::mem::transmute(INNER.load(Relaxed)) };
-        original(at, bytes);
+        let original: extern "system" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(INNER.load(Relaxed)) };
+        original(at, bytes)
     }
 
     fn global(rva: usize) -> u64 {
@@ -203,14 +212,14 @@ pub mod check {
         ok
     }
 
-    /// In place of the map's release: the shadow's look at the map as it is, then the title's.
-    extern "system" fn free_map(cmds: usize, map: *mut u8) {
+    /// In place of the map's release: the shadow's look at the map as it is, then the title's, whose answer the caller gets.
+    pub(super) extern "system" fn free_map(cmds: usize, map: *mut u8) -> u64 {
         // SAFETY: the title's map, alive and as it was handed out.
         unsafe { shadow::releasing(map) };
         // SAFETY: the title's function as it was, with its own arguments.
-        let original: extern "system" fn(usize, *mut u8) = unsafe { std::mem::transmute(FREE.load(Relaxed)) };
+        let original: extern "system" fn(usize, *mut u8) -> u64 = unsafe { std::mem::transmute(FREE.load(Relaxed)) };
         let _in = in_map();
-        original(cmds, map);
+        original(cmds, map)
     }
 
     /// Wraps the two entries in the image at `base`. Both or neither is
@@ -362,27 +371,29 @@ pub mod arena {
         u64::from(unsafe { victory_gpu::pager::alloc_map(map) })
     }
 
-    /// In place of `xmem_pager_free_resource_map(cmds, map)`.
-    extern "system" fn pager_free_map(_cmds: usize, map: *mut u8) {
+    /// In place of `xmem_pager_free_resource_map(cmds, map)`, which does not
+    /// run: what it answers, if anything, is not known, and the answer is 0.
+    extern "system" fn pager_free_map(_cmds: usize, map: *mut u8) -> u64 {
         // SAFETY: as above.
-        unsafe { victory_gpu::pager::free_map(map) }
+        unsafe { victory_gpu::pager::free_map(map) };
+        0
     }
 
     /// The title's inner release of a block as it was (ours; see `check`).
-    static INNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    pub(super) static INNER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// Round the title's inner release of one block (ours: the source does
     /// not know this way; functions of the title's that are not replaced
     /// call it past the map's release): a block of the arena goes back to
     /// the layer's allocator, not into the title's tables; any other is the
-    /// title's own.
-    extern "system" fn inner_release(at: u64, bytes: u64) {
+    /// title's own. The caller gets the title's answer, 0 for a block of ours.
+    pub(super) extern "system" fn inner_release(at: u64, bytes: u64) -> u64 {
         if victory_gpu::pager::inner_release(at as usize, bytes) {
-            return;
+            return 0;
         }
         // SAFETY: the title's function as it was, with its own arguments.
-        let original: extern "system" fn(u64, u64) = unsafe { std::mem::transmute(INNER.load(std::sync::atomic::Ordering::Relaxed)) };
-        original(at, bytes);
+        let original: extern "system" fn(u64, u64) -> u64 = unsafe { std::mem::transmute(INNER.load(std::sync::atomic::Ordering::Relaxed)) };
+        original(at, bytes)
     }
 
     /// In place of `xmem_pager_span_encode(address, size)`: no span of pool
@@ -496,26 +507,77 @@ mod tests {
         assert_eq!(arena::refused(true, Some(" 1 ")), None);
     }
 
-    /// This build's signatures begin with the table's entries, and an
-    /// image with them is this build's; one byte past an entry's short
-    /// pattern names that entry.
+    /// The callers of the title's releases get what those answer, by the
+    /// check's hooks and by the replacement's.
+    #[cfg(windows)]
+    #[test]
+    fn the_releases_callers_get_the_titles_answers() {
+        use std::sync::atomic::Ordering::Relaxed;
+        const ANSWER: u64 = 0xA5A5_0004_0000_0000;
+        extern "system" fn block(at: u64, bytes: u64) -> u64 {
+            ANSWER + 10 * at + bytes
+        }
+        extern "system" fn whole(cmds: usize, map: *mut u8) -> u64 {
+            assert!(!map.is_null());
+            ANSWER + cmds as u64
+        }
+        check::INNER.store(block as *const () as usize, Relaxed);
+        check::FREE.store(whole as *const () as usize, Relaxed);
+        arena::INNER.store(block as *const () as usize, Relaxed);
+        // A map of no chunks.
+        let mut map = [0u64; 8];
+        assert_eq!(check::free_map(5, map.as_mut_ptr().cast()), ANSWER + 5);
+        assert_eq!([check::inner_release(4, 5), arena::inner_release(4, 5)], [ANSWER + 45; 2]);
+    }
+
+    /// Behind the table's short entries, here with bytes of our own, every byte
+    /// of the 24 counts: one that is another, or not there, names that entry,
+    /// which the short patterns alone do not see. This build's are not ours.
     #[test]
     fn the_signatures_run_on_from_the_tables_entries() {
         let table = victory_game::pager::pager();
         let all = entries(table);
-        for (entry, signature) in all.iter().zip(victory_game::pager::SIGNATURES) {
-            assert!(signature.starts_with(entry.entry), "{}", entry.name);
-        }
-        let end = all.iter().map(|e| e.rva + 24).max().expect("entries");
+        let end = all.iter().map(|e| e.rva + SIGNATURE_LEN).max().expect("entries");
         let mut image = vec![0u8; end];
-        for (entry, signature) in all.iter().zip(victory_game::pager::SIGNATURES) {
-            image[entry.rva..entry.rva + 24].copy_from_slice(&signature);
-        }
-        assert!(signatures_differ(&image, table).is_empty());
+        let hashes = all.map(|entry| {
+            let ours: [u8; SIGNATURE_LEN] = std::array::from_fn(|i| entry.entry.get(i).copied().unwrap_or(0x90 ^ i as u8));
+            image[entry.rva..entry.rva + SIGNATURE_LEN].copy_from_slice(&ours);
+            &*Box::leak(blake3::hash(&ours).to_hex()[..16].to_owned().into_boxed_str())
+        });
+        assert!(differ(&image, table, hashes).is_empty());
         assert!(compare(&image, table).iter().all(|c| c.same));
+        assert_eq!(signatures_differ(&image, table), all.map(|e| e.name), "ours are not this build's");
+        for entry in all {
+            for at in entry.rva..entry.rva + SIGNATURE_LEN {
+                image[at] ^= 1;
+                assert_eq!(differ(&image, table, hashes), [entry.name], "byte {}", at - entry.rva);
+                image[at] ^= 1;
+            }
+        }
         image[table.alloc_map.rva + 20] ^= 1;
-        assert_eq!(signatures_differ(&image, table), ["xmem_pager_alloc_resource_map"]);
         assert!(compare(&image, table).iter().all(|c| c.same), "the short patterns alone do not see it");
+        image[table.alloc_map.rva + 20] ^= 1;
+        let last = all.iter().max_by_key(|e| e.rva).expect("entries");
+        assert_eq!(differ(&image[..end - 1], table, hashes), [last.name], "an image that ends before the last byte");
+    }
+
+    /// The user's copy of the image (`VICTORY_TEST_TITLE_IMAGE`; skipped
+    /// without it) has the five signatures at the table's offsets.
+    #[test]
+    fn the_signatures_are_the_titles() {
+        let Some(path) = std::env::var_os("VICTORY_TEST_TITLE_IMAGE").filter(|p| !p.is_empty()) else {
+            println!("SKIPPED the_signatures_are_the_titles: VICTORY_TEST_TITLE_IMAGE names no image");
+            return;
+        };
+        let file = std::fs::read(path).expect("the image");
+        let info = victory_pe::ImageInfo::parse(&file).expect("a PE image");
+        let table = victory_game::pager::pager();
+        for (entry, hash) in entries(table).into_iter().zip(SIGNATURES) {
+            let from = info.rva_to_file_offset(entry.rva as u32).expect("a section") as usize;
+            let code = |len: usize| Code { at: entry.rva, len, hash }.is(&file[from..from + len]);
+            assert!(code(SIGNATURE_LEN) && !code(SIGNATURE_LEN - 1) && !code(SIGNATURE_LEN + 1), "{}", entry.name);
+            assert!(file[from..].starts_with(entry.entry), "{}", entry.name);
+        }
     }
 
     /// Every entry is compared by its own bytes at its own offset: an

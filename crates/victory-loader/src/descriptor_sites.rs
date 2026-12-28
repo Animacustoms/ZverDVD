@@ -8,9 +8,9 @@
 //! draw's and each dispatch's descriptor tables are taken from its frame
 //! allocator, whose memory is the placed shader-visible view heap, and
 //! filled by two functions, +0x4d9efd0 (graphics) and +0x4eec8e0 (compute),
-//! three loops each, one record at a time: `and r, 7FE0h` (the slot's byte
-//! offset in the table), `vmovups ymm0, [record]`, `vmovups [table + r],
-//! ymm0`. The fork found them from the write faults they take and says a
+//! three loops each, one record at a time: the slot's byte offset in the
+//! table is masked, the record's 32 bytes are loaded and stored there by one
+//! instruction each. The fork found them from the write faults they take and says a
 //! search of all of the code for that instruction shape finds these six
 //! stores and no other.
 //!
@@ -33,8 +33,11 @@
 //! already patched by `VICTORY_PATCH_MASKED=<rva>`) none is patched and
 //! the reason is returned.
 //!
-//! Only offsets and short byte patterns of the build are stored here
-//! (docs/asset-policy.md).
+//! Only offsets and hashes of the build are stored here
+//! (docs/asset-policy.md): the store that our code repeats is taken from the
+//! image, once the hash says that its window is the known one.
+
+use crate::title_code::Code;
 
 /// The switch (its forms are `victory-gpu`'s).
 pub const SWITCH: &str = "VICTORY_HEAP_REPORTS";
@@ -45,78 +48,25 @@ pub const SWITCH: &str = "VICTORY_HEAP_REPORTS";
 /// map of chunks (a byte for 128 slots).
 pub const MARKS_LEN: usize = 32;
 
-/// A store of the title's to hook: the window's offset in the image, the
-/// store's offset in the window and its length, and the window's bytes
-/// (from the `and` to the `cmp`).
+/// A store of the title's to hook: the window around it (from the offset's
+/// mask to the comparison that sets the flags), the store's offset in the
+/// window and its length.
 pub struct Site {
-    pub window: usize,
+    pub window: Code,
     pub store: usize,
     pub len: usize,
-    pub bytes: &'static [u8],
 }
 
 /// The six record stores of the table fillers (image offsets).
 pub const SITES: [Site; 6] = [
-    // +0x4d9efd0, loop 1: [rcx+rsi]
-    Site {
-        window: 0x4d9f04f,
-        store: 10,
-        len: 5,
-        bytes: &[
-            0x81, 0xe1, 0xe0, 0x7f, 0x00, 0x00, 0xc5, 0xfc, 0x10, 0x00, 0xc5, 0xfc, 0x11, 0x04, 0x31, 0x0f, 0xb6,
-            0x47, 0x0b, 0x39, 0xc5,
-        ],
-    },
-    // loop 2: [rcx+rsi]
-    Site {
-        window: 0x4d9f10d,
-        store: 10,
-        len: 5,
-        bytes: &[
-            0x81, 0xe1, 0xe0, 0x7f, 0x00, 0x00, 0xc5, 0xfc, 0x10, 0x00, 0xc5, 0xfc, 0x11, 0x04, 0x31, 0x0f, 0xb6,
-            0x47, 0x0f, 0x41, 0x39, 0xc5,
-        ],
-    },
-    // loop 3: [r9+rsi]
-    Site {
-        window: 0x4d9f19c,
-        store: 12,
-        len: 6,
-        bytes: &[
-            0x41, 0x81, 0xe1, 0xe0, 0x7f, 0x00, 0x00, 0xc4, 0xc1, 0x7c, 0x10, 0x02, 0xc4, 0xc1, 0x7c, 0x11, 0x04,
-            0x31, 0x44, 0x0f, 0xb6, 0x4f, 0x0d, 0x44, 0x39, 0xc8,
-        ],
-    },
-    // +0x4eec8e0, loop 1: [r9+r8]
-    Site {
-        window: 0x4eec95d,
-        store: 11,
-        len: 6,
-        bytes: &[
-            0x41, 0x81, 0xe1, 0xe0, 0x7f, 0x00, 0x00, 0xc5, 0xfc, 0x10, 0x00, 0xc4, 0x81, 0x7c, 0x11, 0x04, 0x01,
-            0x0f, 0xb6, 0x42, 0x0b, 0x39, 0xc5,
-        ],
-    },
-    // loop 2: [rdi+r8]
-    Site {
-        window: 0x4eeca08,
-        store: 10,
-        len: 6,
-        bytes: &[
-            0x81, 0xe7, 0xe0, 0x7f, 0x00, 0x00, 0xc5, 0xfc, 0x10, 0x06, 0xc4, 0xa1, 0x7c, 0x11, 0x04, 0x07, 0x0f,
-            0xb6, 0x72, 0x0d, 0x39, 0xf0,
-        ],
-    },
-    // loop 3: [r10+r8]
-    Site {
-        window: 0x4eeca82,
-        store: 11,
-        len: 6,
-        bytes: &[
-            0x41, 0x81, 0xe2, 0xe0, 0x7f, 0x00, 0x00, 0xc5, 0xfc, 0x10, 0x00, 0xc4, 0x81, 0x7c, 0x11, 0x04, 0x02,
-            0x0f, 0xb6, 0x42, 0x0f, 0x41, 0x39, 0xc6,
-        ],
-    },
+    // +0x4d9efd0, its three loops.
+    Site { window: Code { at: 0x4d9f04f, len: 21, hash: "41d6f591bbddaa24" }, store: 10, len: 5 },
+    Site { window: Code { at: 0x4d9f10d, len: 22, hash: "44979624e469c401" }, store: 10, len: 5 },
+    Site { window: Code { at: 0x4d9f19c, len: 26, hash: "30f1290e6342125d" }, store: 12, len: 6 },
+    // +0x4eec8e0, its three loops.
+    Site { window: Code { at: 0x4eec95d, len: 23, hash: "4c0037f090c87348" }, store: 11, len: 6 },
+    Site { window: Code { at: 0x4eeca08, len: 22, hash: "4eda30400962feda" }, store: 10, len: 6 },
+    Site { window: Code { at: 0x4eeca82, len: 24, hash: "b1f5b86c9b4bfecc" }, store: 11, len: 6 },
 ];
 
 /// `lea rax, [base+index]` for a `vmovups [base+index], ymm0` (VEX, ModRM
@@ -219,17 +169,18 @@ pub unsafe fn apply(base: usize, size: usize, marks: usize, sites: &[Site]) -> R
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
     // Every window first: nothing is written unless all are as expected.
+    let mut stores: Vec<Vec<u8>> = Vec::with_capacity(sites.len());
     for site in sites {
-        if site.window.checked_add(site.bytes.len()).is_none_or(|end| end > size)
-            || site.store + site.len > site.bytes.len()
+        if site.window.at.checked_add(site.window.len).is_none_or(|end| end > size)
+            || site.store + site.len > site.window.len
         {
             return Err(Refused::Outside);
         }
         // SAFETY: inside the mapped image (checked above).
-        let there = unsafe { std::slice::from_raw_parts((base + site.window) as *const u8, site.bytes.len()) };
-        if there != site.bytes {
-            return Err(Refused::Differs(site.window));
-        }
+        let Some(window) = (unsafe { site.window.bytes_in(base) }) else {
+            return Err(Refused::Differs(site.window.at));
+        };
+        stores.push(window[site.store..site.store + site.len].to_vec());
     }
     // One page of code within reach of a rel32 jump: below the image, as
     // the other patches' code; above it if nothing is free below (an image
@@ -253,14 +204,13 @@ pub unsafe fn apply(base: usize, size: usize, marks: usize, sites: &[Site]) -> R
     // The code of every store, then the jumps to it.
     let mut code: Vec<u8> = Vec::new();
     let mut jumps: Vec<(usize, Vec<u8>)> = Vec::new();
-    for site in sites {
-        let at = base + site.window + site.store;
+    for (site, store) in sites.iter().zip(&stores) {
+        let at = base + site.window.at + site.store;
         let to = page as usize + code.len();
-        let store = &site.bytes[site.store..site.store + site.len];
         let (Some(body), Some(jump)) =
             (stub(store, at as u64, to as u64, marks as u64), crate::masked::jump(at as u64, site.len, to as u64))
         else {
-            return Err(Refused::Form(site.window + site.store));
+            return Err(Refused::Form(site.window.at + site.store));
         };
         code.extend(body);
         code.resize(code.len().next_multiple_of(16), 0xcc);
@@ -294,32 +244,86 @@ pub unsafe fn apply(base: usize, size: usize, marks: usize, sites: &[Site]) -> R
     Ok(jumps.len())
 }
 
+/// The six windows in an image's code (`VICTORY_TEST_TITLE_IMAGE`): those and no other, of the shape our code is written
+/// for, and each hooked in a copy does what it did and marks its slot. For the test of all guards
+/// ([`crate::title_guards`]).
+#[cfg(all(test, windows))]
+pub(crate) fn known_in<'a>(code: impl Fn(usize, usize) -> &'a [u8]) {
+    for site in &SITES {
+        let bytes = code(site.window.at, site.window.len);
+        site.window.is_only(bytes);
+        tests::has_the_shape(site, bytes);
+        tests::stores_and_marks(site, bytes);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A window of our own that does what the title's do, with other registers, another mask and another byte compared:
+    /// `base` holds the offset, `index` the table, `record` the record; `rdx` and `ecx` are read at the end.
+    fn window(at: usize, base: u8, index: u8, record: u8) -> (Site, Vec<u8>) {
+        let mut w = Vec::new();
+        // and base, 3FE0h
+        if base > 7 {
+            w.push(0x41);
+        }
+        w.extend([0x81, 0xe0 | base & 7]);
+        w.extend(0x3fe0u32.to_le_bytes());
+        // vmovups ymm0, [record]
+        if record > 7 {
+            w.extend([0xc4, 0xc1, 0x7c, 0x10, record & 7]);
+        } else {
+            w.extend([0xc5, 0xfc, 0x10, record]);
+        }
+        // vmovups [base+index], ymm0
+        let store = w.len();
+        let sib = (index & 7) << 3 | base & 7;
+        if base > 7 || index > 7 {
+            w.extend([0xc4, 0x81 | u8::from(index < 8) << 6 | u8::from(base < 8) << 5, 0x7c, 0x11, 0x04, sib]);
+        } else {
+            w.extend([0xc5, 0xfc, 0x11, 0x04, sib]);
+        }
+        let len = w.len() - store;
+        w.extend([0x0f, 0xb6, 0x42, 0x13]); // movzx eax, byte [rdx+13h]
+        w.extend([0x39, 0xc1]); // cmp ecx, eax
+        (Site { window: Code::of(at, &w), store, len }, w)
+    }
+
+    /// One of each form of the store: neither register, the base, the index, both of the upper eight.
+    fn ours() -> [(Site, Vec<u8>); 4] {
+        [window(0x1000, 7, 6, 1), window(0x2000, 11, 6, 0), window(0x3000, 1, 9, 8), window(0x4000, 10, 9, 1)]
+    }
+
+    /// The window starts with the mask that makes the offset a slot's, the store follows the record's load, and a movzx
+    /// and the cmp that sets the flags follow the store, which has room for the jump.
+    pub(super) fn has_the_shape(site: &Site, bytes: &[u8]) {
+        assert!(lea_of(&bytes[site.store..site.store + site.len]).is_some());
+        let rex = usize::from(bytes[0] == 0x41);
+        let mask = u32::from_le_bytes(bytes[rex + 2..rex + 6].try_into().unwrap());
+        assert_eq!((bytes[rex], mask & 0x1f, mask >> 16), (0x81, 0, 0));
+        let after = &bytes[site.store + site.len..];
+        let movzx = usize::from(after[0] != 0x0f);
+        assert_eq!(&after[movzx..movzx + 2], &[0x0f, 0xb6]);
+        assert_eq!(after[after.len() - 2], 0x39, "cmp");
+        assert!(site.len >= 5);
+    }
+
     #[test]
     fn the_sites_lea_their_stores_address() {
-        let leas: Vec<[u8; 4]> = SITES.iter().map(|s| lea_of(&s.bytes[s.store..s.store + s.len]).unwrap()).collect();
-        assert_eq!(leas[0], [0x48, 0x8d, 0x04, 0x31]); // lea rax, [rcx+rsi]
-        assert_eq!(leas[1], [0x48, 0x8d, 0x04, 0x31]);
-        assert_eq!(leas[2], [0x49, 0x8d, 0x04, 0x31]); // [r9+rsi]
-        assert_eq!(leas[3], [0x4b, 0x8d, 0x04, 0x01]); // [r9+r8]
-        assert_eq!(leas[4], [0x4a, 0x8d, 0x04, 0x07]); // [rdi+r8]
-        assert_eq!(leas[5], [0x4b, 0x8d, 0x04, 0x02]); // [r10+r8]
-        for s in &SITES {
-            // The window starts with the `and r, 7FE0h` that makes the
-            // offset a slot's, the store follows the record's load, and a
-            // movzx and the cmp that sets the flags follow the store.
-            let rex = usize::from(s.bytes[0] == 0x41);
-            assert_eq!((s.bytes[rex], &s.bytes[rex + 2..rex + 6]), (0x81, &[0xe0, 0x7f, 0x00, 0x00][..]));
-            let after = &s.bytes[s.store + s.len..];
-            let movzx = if after[0] == 0x0f { 0 } else { 1 };
-            assert_eq!(&after[movzx..movzx + 2], &[0x0f, 0xb6]);
-            assert_eq!(after[after.len() - 2], 0x39, "cmp");
-            // Room for the jump.
-            assert!(s.len >= 5);
+        let ours = ours();
+        let leas = ours.each_ref().map(|(s, bytes)| lea_of(&bytes[s.store..s.store + s.len]).unwrap());
+        assert_eq!(leas[0], [0x48, 0x8d, 0x04, 0x37]); // lea rax, [rdi+rsi]
+        assert_eq!(leas[1], [0x49, 0x8d, 0x04, 0x33]); // [r11+rsi]
+        assert_eq!(leas[2], [0x4a, 0x8d, 0x04, 0x09]); // [rcx+r9]
+        assert_eq!(leas[3], [0x4b, 0x8d, 0x04, 0x0a]); // [r10+r9]
+        for (site, bytes) in &ours {
+            has_the_shape(site, bytes);
+            site.window.is_only(bytes);
         }
+        // Every site's store and its room lie in its window.
+        assert!(SITES.iter().all(|s| s.len >= 5 && s.store + s.len < s.window.len && s.window.hash.len() == 16));
         // A store with a displacement, of the stack, of another kind: not taken.
         assert!(lea_of(&[0xc5, 0xfc, 0x11, 0x44, 0x31, 0x08]).is_none());
         assert!(lea_of(&[0xc5, 0xfc, 0x11, 0x04, 0x24]).is_none());
@@ -331,9 +335,9 @@ mod tests {
     /// behind the store; out of a jump's reach there is none.
     #[test]
     fn the_code_does_the_store_first_and_comes_back_behind_it() {
-        for s in &SITES {
-            let store = &s.bytes[s.store..s.store + s.len];
-            let (at, to, marks) = (0x1_4000_0000u64 + s.window as u64, 0x1_3ff0_0040u64, 0x7ff6_1234_5678u64);
+        for (s, bytes) in &ours() {
+            let store = &bytes[s.store..s.store + s.len];
+            let (at, to, marks) = (0x1_4000_0000u64 + s.window.at as u64, 0x1_3ff0_0040u64, 0x7ff6_1234_5678u64);
             let code = stub(store, at, to, marks).expect("the store's form");
             assert_eq!(&code[..s.len], store, "the store itself, unchanged");
             assert_eq!(code[s.len], 0x50, "then rax is saved");
@@ -361,94 +365,99 @@ mod tests {
         chunks: *mut u8,
     }
 
-    /// Each site's window in code of a test's, twice, one copy hooked, both
+    #[cfg(windows)]
+    #[test]
+    fn a_hooked_site_stores_and_marks_its_slot() {
+        for (site, bytes) in &ours() {
+            stores_and_marks(site, bytes);
+        }
+    }
+
+    /// The site's window in code of a test's, twice, one copy hooked, both
     /// run (under Wine: by Rosetta): the record is stored as before, the
     /// registers the window leaves are the same, and the slot and its chunk
     /// are marked when the table is in the heap, not otherwise. (The
     /// fork's test, with this line's `apply`.)
     #[cfg(windows)]
-    #[test]
-    fn a_hooked_site_stores_and_marks_its_slot() {
+    pub(super) fn stores_and_marks(site: &Site, bytes: &[u8]) {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
         // mov to, from (64 bits)
         let mov = |to: u8, from: u8| [0x48 | (from >> 3) << 2 | (to >> 3), 0x89, 0xc0 | (from & 7) << 3 | (to & 7)];
-        for site in &SITES {
-            let store = &site.bytes[site.store..site.store + site.len];
-            let lea = lea_of(store).unwrap();
-            let base = lea[3] & 7 | (lea[0] & 1) << 3;
-            let index = lea[3] >> 3 & 7 | (lea[0] & 2) << 2;
-            let load_at = site.store - if site.bytes[site.store - 5] == 0xc4 { 5 } else { 4 };
-            let load = &site.bytes[load_at..site.store];
-            let load_reg = if load[0] == 0xc4 { load[4] & 7 | 8 } else { load[3] & 7 };
-            // fn(offset: rcx, table: rdx, record: r8, scratch: r9) -> rax:
-            // the store's address as the window leaves its registers.
-            let mut code: Vec<u8> = vec![0x56, 0x57, 0x53]; // push rsi ; push rdi ; push rbx
-            code.extend(mov(11, 1)); // r11 = offset
-            code.extend(mov(3, 2)); // rbx = table
-            code.extend(mov(6, 8)); // rsi = record
-            for scratch in [7, 10, 2] {
-                code.extend(mov(scratch, 9)); // rdi, r10, rdx: what the movzx reads
+        let store = &bytes[site.store..site.store + site.len];
+        let lea = lea_of(store).unwrap();
+        let base = lea[3] & 7 | (lea[0] & 1) << 3;
+        let index = lea[3] >> 3 & 7 | (lea[0] & 2) << 2;
+        let load_at = site.store - if bytes[site.store - 5] == 0xc4 { 5 } else { 4 };
+        let load = &bytes[load_at..site.store];
+        let load_reg = if load[0] == 0xc4 { load[4] & 7 | 8 } else { load[3] & 7 };
+        // fn(offset: rcx, table: rdx, record: r8, scratch: r9) -> rax:
+        // the store's address as the window leaves its registers.
+        let mut code: Vec<u8> = vec![0x56, 0x57, 0x53]; // push rsi ; push rdi ; push rbx
+        code.extend(mov(11, 1)); // r11 = offset
+        code.extend(mov(3, 2)); // rbx = table
+        code.extend(mov(6, 8)); // rsi = record
+        for scratch in [7, 10, 2] {
+            code.extend(mov(scratch, 9)); // rdi, r10, rdx: what the movzx reads
+        }
+        // The window's `and` masks the offset's register; the table is in
+        // the other. (The record first: rsi may be one of them.)
+        let rex = usize::from(bytes[0] == 0x41);
+        let offset = bytes[rex + 1] & 7 | if rex == 1 { 8 } else { 0 };
+        assert!(offset == base || offset == index);
+        let table = if offset == base { index } else { base };
+        code.extend(mov(load_reg, 6));
+        code.extend(mov(table, 3));
+        code.extend(mov(offset, 11));
+        let at = code.len();
+        code.extend(bytes);
+        code.extend(lea); // lea rax, [base+index]
+        code.extend([0x5b, 0x5f, 0x5e]); // pop rbx ; pop rdi ; pop rsi
+        code.extend([0xc5, 0xf8, 0x77, 0xc3]); // vzeroupper ; ret
+        type F = unsafe extern "system" fn(u64, *mut u8, *const u8, *mut u8) -> u64;
+        // SAFETY: fresh memory for code and data, one copy changed before it runs.
+        unsafe {
+            let place = VirtualAlloc(std::ptr::null(), 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+            assert_ne!(place, 0);
+            let (plain, hooked) = (place + 0x100 - at, place + 0x1100 - at);
+            std::ptr::copy_nonoverlapping(code.as_ptr(), plain as *mut u8, code.len());
+            std::ptr::copy_nonoverlapping(code.as_ptr(), hooked as *mut u8, code.len());
+            let heap = VirtualAlloc(std::ptr::null(), 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
+            let scratch = [0u8; 64];
+            let (mut slots, mut chunks) = (vec![0u8; 0x8000 / 32], vec![0u8; 0x8000 / 32 / 128]);
+            let marks = Box::new(Marks { start: heap as u64 + 0x2000, len: 0x8000, slots: slots.as_mut_ptr(), chunks: chunks.as_mut_ptr() });
+            let mine = [Site { window: Code { at: 0x1100, ..site.window }, ..*site }];
+            assert_eq!(apply(place, 0x10000, &raw const *marks as usize, &mine), Ok(1));
+            assert_eq!(*((place + 0x1100 + site.store) as *const u8), 0xe9);
+            let (plain, hooked): (F, F) = (std::mem::transmute(plain), std::mem::transmute(hooked));
+            let record: [u8; 32] = std::array::from_fn(|k| k as u8 ^ 0x5a);
+            // In the heap: slot 0x40 + 3 of its start.
+            let table = heap.add(0x2000 + 0x40 * 32);
+            let first = plain(0x60 | 0x8000_0000, table.add(0x4000), record.as_ptr(), scratch.as_ptr().cast_mut());
+            let second = hooked(0x60 | 0x8000_0000, table, record.as_ptr(), scratch.as_ptr().cast_mut());
+            assert_eq!(first.wrapping_sub(0x4000), second, "the registers the window leaves");
+            assert_eq!(std::slice::from_raw_parts(table.add(0x60), 32), &record);
+            assert_eq!(std::slice::from_raw_parts(table.add(0x4060), 32), &record);
+            let slot = 0x40 + 3;
+            assert_eq!(slots[slot], 1);
+            assert_eq!(slots.iter().filter(|&&b| b != 0).count(), 1);
+            assert_eq!(chunks[slot / 128], 1);
+            // Before the heap, and past it: stored, not marked.
+            slots.fill(0);
+            chunks.fill(0);
+            for outside in [heap.add(0x1000), heap.add(0x2000 + 0x8000)] {
+                hooked(0x20, outside, record.as_ptr(), scratch.as_ptr().cast_mut());
+                assert_eq!(std::slice::from_raw_parts(outside.add(0x20), 32), &record);
+                assert!(slots.iter().chain(&chunks).all(|&b| b == 0));
             }
-            // The window's `and` masks the offset's register; the table is in
-            // the other. (The record first: rsi may be one of them.)
-            let rex = usize::from(site.bytes[0] == 0x41);
-            let offset = site.bytes[rex + 1] & 7 | if rex == 1 { 8 } else { 0 };
-            assert!(offset == base || offset == index);
-            let table = if offset == base { index } else { base };
-            code.extend(mov(load_reg, 6));
-            code.extend(mov(table, 3));
-            code.extend(mov(offset, 11));
-            let at = code.len();
-            code.extend(site.bytes);
-            code.extend(lea); // lea rax, [base+index]
-            code.extend([0x5b, 0x5f, 0x5e]); // pop rbx ; pop rdi ; pop rsi
-            code.extend([0xc5, 0xf8, 0x77, 0xc3]); // vzeroupper ; ret
-            type F = unsafe extern "system" fn(u64, *mut u8, *const u8, *mut u8) -> u64;
-            // SAFETY: fresh memory for code and data, one copy changed before it runs.
-            unsafe {
-                let place = VirtualAlloc(std::ptr::null(), 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
-                assert_ne!(place, 0);
-                let (plain, hooked) = (place + 0x100 - at, place + 0x1100 - at);
-                std::ptr::copy_nonoverlapping(code.as_ptr(), plain as *mut u8, code.len());
-                std::ptr::copy_nonoverlapping(code.as_ptr(), hooked as *mut u8, code.len());
-                let heap = VirtualAlloc(std::ptr::null(), 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
-                let scratch = [0u8; 64];
-                let (mut slots, mut chunks) = (vec![0u8; 0x8000 / 32], vec![0u8; 0x8000 / 32 / 128]);
-                let marks = Box::new(Marks { start: heap as u64 + 0x2000, len: 0x8000, slots: slots.as_mut_ptr(), chunks: chunks.as_mut_ptr() });
-                let mine = [Site { window: 0x1100, ..*site }];
-                assert_eq!(apply(place, 0x10000, &raw const *marks as usize, &mine), Ok(1));
-                assert_eq!(*((place + 0x1100 + site.store) as *const u8), 0xe9);
-                let (plain, hooked): (F, F) = (std::mem::transmute(plain), std::mem::transmute(hooked));
-                let record: [u8; 32] = std::array::from_fn(|k| k as u8 ^ 0x5a);
-                // In the heap: slot 0x40 + 3 of its start.
-                let table = heap.add(0x2000 + 0x40 * 32);
-                let first = plain(0x60 | 0x8000_0000, table.add(0x4000), record.as_ptr(), scratch.as_ptr().cast_mut());
-                let second = hooked(0x60 | 0x8000_0000, table, record.as_ptr(), scratch.as_ptr().cast_mut());
-                assert_eq!(first.wrapping_sub(0x4000), second, "the registers the window leaves");
-                assert_eq!(std::slice::from_raw_parts(table.add(0x60), 32), &record);
-                assert_eq!(std::slice::from_raw_parts(table.add(0x4060), 32), &record);
-                let slot = 0x40 + 3;
-                assert_eq!(slots[slot], 1);
-                assert_eq!(slots.iter().filter(|&&b| b != 0).count(), 1);
-                assert_eq!(chunks[slot / 128], 1);
-                // Before the heap, and past it: stored, not marked.
-                slots.fill(0);
-                chunks.fill(0);
-                for outside in [heap.add(0x1000), heap.add(0x2000 + 0x8000)] {
-                    hooked(0x20, outside, record.as_ptr(), scratch.as_ptr().cast_mut());
-                    assert_eq!(std::slice::from_raw_parts(outside.add(0x20), 32), &record);
-                    assert!(slots.iter().chain(&chunks).all(|&b| b == 0));
-                }
-                // No heap named (length 0): stored, not marked.
-                let none = Box::new(Marks { start: 0, len: 0, slots: std::ptr::null_mut(), chunks: std::ptr::null_mut() });
-                let copy = place + 0x2100 - at;
-                std::ptr::copy_nonoverlapping(code.as_ptr(), copy as *mut u8, code.len());
-                assert_eq!(apply(place, 0x10000, &raw const *none as usize, &[Site { window: 0x2100, ..*site }]), Ok(1));
-                let unnamed: F = std::mem::transmute(copy);
-                unnamed(0x40, table, record.as_ptr(), scratch.as_ptr().cast_mut());
-                assert_eq!(std::slice::from_raw_parts(table.add(0x40), 32), &record);
-                drop((marks, none));
-            }
+            // No heap named (length 0): stored, not marked.
+            let none = Box::new(Marks { start: 0, len: 0, slots: std::ptr::null_mut(), chunks: std::ptr::null_mut() });
+            let copy = place + 0x2100 - at;
+            std::ptr::copy_nonoverlapping(code.as_ptr(), copy as *mut u8, code.len());
+            assert_eq!(apply(place, 0x10000, &raw const *none as usize, &[Site { window: Code { at: 0x2100, ..site.window }, ..*site }]), Ok(1));
+            let unnamed: F = std::mem::transmute(copy);
+            unnamed(0x40, table, record.as_ptr(), scratch.as_ptr().cast_mut());
+            assert_eq!(std::slice::from_raw_parts(table.add(0x40), 32), &record);
+            drop((marks, none));
         }
     }
 
@@ -460,16 +469,19 @@ mod tests {
         // SAFETY: fresh memory of our own.
         unsafe {
             let place = VirtualAlloc(std::ptr::null(), 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
-            let good = SITES[0].bytes;
-            let mut bad = SITES[1].bytes.to_vec();
-            bad[3] = 0x7e; // and ecx, 7EE0h
+            let ((one, good), (two, other)) = (window(0x100, 7, 6, 1), window(0x200, 10, 9, 1));
             std::ptr::copy_nonoverlapping(good.as_ptr(), place.add(0x100), good.len());
-            std::ptr::copy_nonoverlapping(bad.as_ptr(), place.add(0x200), bad.len());
-            let mine = [Site { window: 0x100, ..SITES[0] }, Site { window: 0x200, ..SITES[1] }];
-            assert_eq!(apply(place as usize, 0x10000, 0, &mine), Err(Refused::Differs(0x200)));
-            assert_eq!(std::slice::from_raw_parts(place.add(0x100), good.len()), good, "the good one is not patched");
-            assert_eq!(std::slice::from_raw_parts(place.add(0x200), bad.len()), &bad[..]);
-            let outside = [Site { window: 0xfff0, ..SITES[0] }];
+            let mine = [one, two];
+            // Any byte of it, the store's and those around it.
+            for i in 0..other.len() {
+                let mut bad = other.clone();
+                bad[i] ^= 0x10;
+                std::ptr::copy_nonoverlapping(bad.as_ptr(), place.add(0x200), bad.len());
+                assert_eq!(apply(place as usize, 0x10000, 0, &mine), Err(Refused::Differs(0x200)), "byte {i}");
+                assert_eq!(std::slice::from_raw_parts(place.add(0x100), good.len()), &good[..], "the good one is not patched");
+                assert_eq!(std::slice::from_raw_parts(place.add(0x200), bad.len()), &bad[..]);
+            }
+            let outside = [Site { window: Code { at: 0xfff0, ..mine[0].window }, ..mine[0] }];
             assert_eq!(apply(place as usize, 0x10000, 0, &outside), Err(Refused::Outside));
         }
     }

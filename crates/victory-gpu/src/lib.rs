@@ -43,6 +43,12 @@ mod alias_physical;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod alias_plan;
+// mac: `VICTORY_ASKED_COUNT=1`, log only.
+mod asked;
+// mac: `VICTORY_IMPORT_COUNT=1`, log only.
+pub mod import_count;
+// mac: `VICTORY_RECORD_COUNT=1`, log only.
+mod record_count;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod batch;
@@ -80,7 +86,7 @@ mod mask_count;
 // everywhere.
 mod render_size;
 // mac: `VICTORY_EXPOSURE_REALTIME`; plain std, so its tests run everywhere.
-mod exposure_rate;
+pub mod exposure_rate;
 #[cfg(windows)]
 pub mod external;
 pub mod fence;
@@ -96,13 +102,29 @@ mod flicker;
 #[cfg(any(windows, test))]
 mod placed_read;
 pub mod frame;
+// mac: `VICTORY_SLOT_RETURN`; its queue is plain std, so its tests run everywhere.
+#[cfg(any(windows, test))]
+pub mod slot_return;
 /// mac (`VICTORY_HAIR_TABLES=1`, off by default; from vodka-macos 31c12b6).
 #[cfg(windows)]
 mod hairtables;
+/// mac: one dispatch of a program recorded whole, to be run again outside the
+/// game (`VICTORY_RECORD_PASS`, off by default; after Florida Driving Sim).
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pass_record;
 // mac: the concrete road's normal maps read softer (`VICTORY_ROAD_NORMAL_BIAS=<n>`, off by default;
 // after vodka-macos 1951ae2 and 31f7b40).
 #[cfg(any(windows, test))]
 mod road_normals;
+// mac: the same maps read with gradients made before their branches (`VICTORY_ROAD_GRADIENTS=1`, off by default; after
+// vodka-macos 643a8c3c), and with `2` the layers' other twelve reads.
+#[cfg(any(windows, test))]
+mod road_gradients;
+// mac: two of the sun's shadow programs find a tile's depths over the whole wave (`VICTORY_SHADOW_TILE_WAVES=1`, off by
+// default).
+#[cfg(any(windows, test))]
+mod shadow_tile;
 mod hold;
 #[cfg(windows)]
 mod host;
@@ -138,8 +160,15 @@ mod debug_delay;
 mod ab_frames;
 // mac: what the title's enhanced barrier calls say, counted (`VICTORY_METAL_BARRIER_RUNS=1`); log only.
 mod barrier_classes;
+// mac: those of them that order nothing are left out (`VICTORY_METAL_BARRIER_FILTER=1|2|count`).
+mod barrier_filter;
+// mac: a dispatch that need not wait for the barrier before it goes ahead of it (`VICTORY_METAL_BARRIER_REACH=1|count`).
+#[cfg(windows)]
+mod barrier_reach;
 // mac: slots mirrored while recording and the waits for BUILDING (`VICTORY_MIRROR_COVER=1`); counts only.
 mod mirror_cover;
+// mac: BUILDING, one lock or a lane for each thread (`VICTORY_BUILDING_LANES=1`); plain std, so its tests run everywhere.
+mod gate;
 // mac: what a frame of 100 ms or more was made of; a line.
 mod slow_frame;
 /// mac: the mip handles' locks, counted (`VICTORY_METAL_DELIVERY_LOG=1`).
@@ -173,6 +202,8 @@ mod primitive;
 pub mod profile;
 pub mod query;
 mod queries;
+// mac: `VICTORY_METAL_OCCLUSION_QUERIES`.
+mod occlusion;
 pub mod queue;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
@@ -200,6 +231,9 @@ mod shadow;
 mod copy_back_spans;
 #[cfg(any(windows, test))]
 mod snapshot_spans;
+// mac: who called, in place of the system's walk of the stack.
+#[cfg(windows)]
+pub mod stack;
 pub mod signature;
 // mac: the serial path's clocks (`notes/serial-path-budget.md`), log only;
 // plain std, so its tests run everywhere.
@@ -226,7 +260,11 @@ mod nmt_pages;
 // `VICTORY_PREP_NULLS`, `VICTORY_PREP_GATHER`, `notes/prep-cut.md`), and
 // their line; plain std, so its tests run everywhere.
 mod prep_cut;
+// mac: `VICTORY_THREAD_CLASS`, the priority of our own threads a frame waits for.
+#[cfg(any(windows, test))]
+pub mod thread_class;
 mod mac_switches;
+mod postfx_kept;
 // mac (prep115): the read and write marks' switches (`VICTORY_READ_MARKS`,
 // `VICTORY_WRITE_MARKS`) and the read marks the host sets; plain std, so
 // its tests run everywhere.
@@ -287,7 +325,7 @@ mod widened;
 /// the import resolver need of it.
 #[cfg(windows)]
 pub mod heap_reports {
-    pub use crate::descriptor::reports::{MARKS_LEN, Mode, hooked, import, marks_address, mode, wanted};
+    pub use crate::descriptor::reports::{MARKS_LEN, Mode, bound_to_bytes, copies_told, hooked, import, mark_written, marks_address, marks_bounds, mode, wanted};
 }
 
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -343,6 +381,14 @@ mod exit_by_host_tests {
         panic!("the call came back: the switch is not set, or there is no Metal bridge");
     }
 }
+
+/// mac (`VICTORY_XMEM_RESERVATIONS=1`): `[from, to)` is a new reservation: no direct-mapped one listed before has it.
+#[cfg(windows)]
+pub fn metal_physical_gone(from: usize, to: usize) {
+    watch::metal_physical_gone(from, to);
+}
+#[cfg(windows)]
+pub use watch::forget_reserved;
 
 /// Removes the direct-mapped Metal physical-page reservation starting at `base`.
 #[cfg(windows)]
@@ -421,6 +467,17 @@ pub fn title_memory_committed_with(at: usize, len: usize, cpu_only: bool) {
     }
 }
 
+/// mac (`VICTORY_METAL_SUBMIT_AHEAD=1`; two loads without it): returns once
+/// the title's submissions so far are made. For a caller about to unmap
+/// memory with a lock of its own: the unmapping waits for them in any case,
+/// and then finds few or none left.
+#[cfg(windows)]
+pub fn metal_submissions_made() {
+    if metal::on() {
+        metal::submit_ahead::drain(metal::submit_ahead::Why::BeforeUnmap);
+    }
+}
+
 /// Unwraps title memory `[at, at + len)` before it is freed or unmapped under Metal.
 #[cfg(windows)]
 pub fn metal_memory_unmapping(at: usize, len: usize) {
@@ -449,6 +506,60 @@ pub fn metal_thread_cpu_ns() -> Option<u64> {
     if metal::on() { metal::thread_cpu_ns() } else { None }
 }
 
+/// mac (`VICTORY_MOUSE=direct`): what the mouse did since the last call, as
+/// AppKit has it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MousePoll {
+    /// The motion in points, right and down; only while captured.
+    pub dx: f64,
+    pub dy: f64,
+    /// Up is positive: notches of a wheel, or points when `scroll_precise`
+    /// (a trackpad).
+    pub scroll_y: f64,
+    pub scroll_precise: bool,
+    /// The pointer's place in the picture, 0 to 1 right and down, while it
+    /// is over it and a menu is up.
+    pub cursor: Option<(f32, f32)>,
+    /// 1 left, 2 right, 4 middle, 8 and 16 the side ones.
+    pub buttons: u32,
+    /// The title has the mouse: the pointer is hidden and held.
+    pub captured: bool,
+    /// The Command key is down: keys are the system's.
+    pub command: bool,
+}
+
+/// What the title shows, for [`metal_poll_mouse`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseScreen {
+    /// A menu or the map is up: the pointer is free, its place is told.
+    pub menu: bool,
+    /// A gamepad is in use: the mouse is let go.
+    pub pad: bool,
+    /// The title takes no mouse now: a click does not capture it.
+    pub blocked: bool,
+}
+
+/// The mouse since the last call, from the Metal bridge, whose first call
+/// here has it read AppKit's events; `None` without the bridge or the window.
+#[cfg(windows)]
+pub fn metal_poll_mouse(screen: MouseScreen) -> Option<MousePoll> {
+    if !metal::on() {
+        return None;
+    }
+    let screen = u64::from(screen.menu) | u64::from(screen.pad) << 1 | u64::from(screen.blocked) << 2;
+    let m = metal::poll_mouse(screen)?;
+    Some(MousePoll {
+        dx: m.dx,
+        dy: m.dy,
+        scroll_y: m.scroll_y,
+        scroll_precise: m.scroll_precise != 0,
+        cursor: (m.cursor_valid != 0).then_some((m.cursor_x as f32, m.cursor_y as f32)),
+        buttons: m.buttons as u32,
+        captured: m.captured != 0,
+        command: m.command != 0,
+    })
+}
+
 /// mac: whether the frame now is of half B of `VICTORY_METAL_AB` (every
 /// other 64 frames): for a switch with halves outside this crate
 /// (`victory_hle`'s `VICTORY_THREAD_PRIORITY=idle`).
@@ -461,20 +572,48 @@ pub fn ab_half_b() -> bool {
 /// code reads the key's value on its thread as `gs:[8 * key]`. Asked before
 /// the title's image is loaded, so the bridge is loaded for it alone (no
 /// device is made); `None` without the Metal backend or its library.
+///
+/// In an ARM64 Wine `gs` is the thread's Windows block, as on Windows: a
+/// thread-local slot of Windows' own stands in (the first 64 lie in the
+/// block, at `0x1480`), read by the same instruction. The key is then the
+/// slot's place in words, 656 to 719; the loader is told so apart
+/// ([`crossarch`]), for a pthread key may have such a number too.
 #[cfg(windows)]
 pub fn metal_tls_key() -> Option<u32> {
     if !metal::on() {
         return None;
     }
     static KEY: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    *KEY.get_or_init(|| metal::bridge::Bridge::load().ok()?.tls_key(0, 0).map(|(key, _)| key))
+    *KEY.get_or_init(|| {
+        if watch::crossarch() {
+            // SAFETY: takes nothing; the slot is kept for the process's life.
+            let slot = unsafe { windows_sys::Win32::System::Threading::TlsAlloc() };
+            return (slot < 64).then_some(TLS_SLOTS_AT + slot);
+        }
+        metal::bridge::Bridge::load().ok()?.tls_key(0, 0).map(|(key, _)| key)
+    })
 }
+
+/// `TEB.TlsSlots` (`0x1480`), in words.
+#[cfg(windows)]
+const TLS_SLOTS_AT: u32 = 0x1480 / 8;
 
 /// Tests of `VICTORY_TLS_DIRECT` outside this crate: the calling thread's
 /// value of [`metal_tls_key`] as the system has it, set first if `set`.
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn metal_tls_key_value(set: Option<u64>) -> Option<u64> {
+    if watch::crossarch() {
+        use windows_sys::Win32::System::Threading::{TlsGetValue, TlsSetValue};
+        let slot = metal_tls_key()? - TLS_SLOTS_AT;
+        // SAFETY: a slot of the process's own.
+        return Some(unsafe {
+            if let Some(value) = set {
+                TlsSetValue(slot, value as *const _);
+            }
+            TlsGetValue(slot) as u64
+        });
+    }
     let bridge = metal::bridge::Bridge::load().ok()?;
     if let Some(value) = set {
         bridge.tls_key(1, value)?;
@@ -602,7 +741,9 @@ pub use metal::lazy_sections::{POOL_SECTION_PAGES as alias_lazy_section_pages, p
 /// told of its reservation, and the way to ask what physical pages are
 /// mapped in it (`metal::poolheap`).
 #[cfg(windows)]
-pub use metal::poolheap::{mapped_pages_from as alias_pool_pages_from, reservation as alias_pool_reservation};
+pub use metal::poolheap::{mapped_pages_from as alias_pool_pages_from, pages_changed as title_pages_changed, reservation as alias_pool_reservation};
+/// mac: `VICTORY_METAL_INDIRECT_GONE` (log only): whether it is on.
+pub use metal::indirect_gone::on as indirect_gone_on;
 /// mac: `VICTORY_MEMORY_LEDGER` (log only): whether it is on, and a CPU
 /// cache of a crate above this one for its process line.
 pub use metal::ledger::{cpu_part as ledger_cpu_part, on as ledger_on};
@@ -616,7 +757,7 @@ pub use native_metal::{
 };
 #[cfg(windows)]
 pub use watch::{
-    Writing as KernelWrite, fault_tracking, rosetta, stores_need_patching, title_memory_aliased,
+    Writing as KernelWrite, crossarch, fault_tracking, rosetta, stores_need_patching, title_floor, title_memory_aliased,
     title_memory_remapped, writing as kernel_will_write,
 };
 

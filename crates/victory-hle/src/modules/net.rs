@@ -21,10 +21,11 @@
 
 use std::ffi::{CStr, c_char, c_void};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::SetLastError;
 
+use crate::modules::computer_name::{GetHostNameW, gethostname, replace_narrow, replace_wide};
 use crate::modules::files::host;
 use crate::modules::xgameruntime::wide;
 use crate::{HleExport, HleModule, hle_export};
@@ -67,14 +68,124 @@ const WSAID_WSASENDMSG: Guid = Guid(
 type Socket = usize;
 type Handle = *mut c_void;
 
-/// Logs `what` for `destination` the first time (no payload, ever).
+/// What [`once`] has logged: each text with each destination, as printed.
+static SEEN: Mutex<Vec<(&str, String)>> = Mutex::new(Vec::new());
+
+/// Logs `what` for `destination` the first time (no payload, ever). This
+/// computer's own name is not printed ([`masked`]).
 fn once(what: &'static str, destination: String) {
-    static SEEN: Mutex<Vec<(&str, String)>> = Mutex::new(Vec::new());
+    let destination = masked(destination, own_names);
     let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
     if !seen.iter().any(|(w, d)| *w == what && *d == destination) {
         tracing::info!(%destination, "{what}");
         seen.push((what, destination));
     }
+}
+
+/// What stands in the log for this computer's own name. A Mac is often
+/// named after its owner, the title looks its own name up at every start,
+/// and logs are attached to bug reports.
+const THIS_MAC: &str = "this Mac";
+
+/// A host name as names are compared: lower case, without the final dot and
+/// without `.local`, which macOS adds to a Mac's name.
+fn bare(name: &str) -> String {
+    let name = name.trim_end_matches('.').to_lowercase();
+    name.strip_suffix(".local").unwrap_or(&name).to_string()
+}
+
+/// `destination` (a name or an address, `:port` after it or not) with
+/// [`THIS_MAC`] in place of one of the names `own`; any other as it is. A
+/// network may give the Mac a domain of its own (`<name>.lan`), so a name
+/// that only begins as ours does is ours too, and its domain is kept.
+fn masked(destination: String, own: impl FnOnce() -> Vec<String>) -> String {
+    // An address is not a name, and most of what is refused may be one.
+    if destination.parse::<IpAddr>().is_ok() || destination.parse::<SocketAddr>().is_ok() {
+        return destination;
+    }
+    let (host, port) = match destination.rsplit_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok() => (host, format!(":{port}")),
+        _ => (destination.as_str(), String::new()),
+    };
+    let asked = bare(host);
+    let (first, domain) = asked.split_once('.').unwrap_or((&asked, ""));
+    let own: Vec<_> = own().iter().map(|name| bare(name)).collect();
+    if asked.is_empty() {
+        destination
+    } else if own.contains(&asked) {
+        format!("{THIS_MAC}{port}")
+    } else if own.iter().any(|name| name.split('.').next() == Some(first)) {
+        let dot = if domain.is_empty() { "" } else { "." };
+        format!("{THIS_MAC}{dot}{domain}{port}")
+    } else {
+        destination
+    }
+}
+
+/// Whether `name` is this computer's, under any domain. `localhost` is
+/// every computer's.
+pub(super) fn is_own(name: &str) -> bool {
+    !name.eq_ignore_ascii_case("localhost") && masked(name.into(), own_names) != name
+}
+
+/// With `VICTORY_COMPUTER_NAME=1` (`super::computer_name`): our name in
+/// place of this computer's in an answer of the host's. `offset` is where
+/// `answer` holds the pointer to the name: 0 in a `hostent`, 24 in each
+/// kind of `addrinfo`.
+fn named<T>(answer: *mut c_void, offset: usize, replace: fn(*mut T)) {
+    if !answer.is_null() {
+        // SAFETY: the host's own answer, laid out as Winsock documents.
+        replace(unsafe { answer.byte_add(offset).cast::<*mut T>().read() });
+    }
+}
+
+/// See [`named`]: the first entry of a lookup that worked has the name.
+fn canonical<T>(status: i32, result: *mut *mut c_void, replace: fn(*mut T)) -> i32 {
+    if status == 0 && !result.is_null() {
+        // SAFETY: the caller's output slot, filled by the host.
+        named(unsafe { result.read() }, 24, replace);
+    }
+    status
+}
+
+/// This computer's names: Winsock's (under Wine the Mac's own) and those
+/// Windows keeps. Kept once Winsock has answered, which it does only after
+/// the title has started it.
+fn own_names() -> Vec<String> {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNameDnsFullyQualified, ComputerNameDnsHostname, ComputerNameNetBIOS,
+        GetComputerNameExW,
+    };
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    if let Some(names) = NAMES.get() {
+        return names.clone();
+    }
+    let mut names = Vec::new();
+    for kind in [
+        ComputerNameDnsHostname,
+        ComputerNameDnsFullyQualified,
+        ComputerNameNetBIOS,
+    ] {
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        // SAFETY: the buffer holds `len` units.
+        if unsafe { GetComputerNameExW(kind, buf.as_mut_ptr(), &mut len) } != 0 {
+            names.push(String::from_utf16_lossy(
+                &buf[..(len as usize).min(buf.len())],
+            ));
+        }
+    }
+    names.retain(|name| !name.is_empty());
+    let gethostname = host!("ws2_32.dll", "gethostname": extern "system" fn(*mut u8, i32) -> i32);
+    let mut buf = [0u8; 256];
+    if gethostname(buf.as_mut_ptr(), buf.len() as i32) == 0
+        && let Ok(name) = CStr::from_bytes_until_nul(&buf)
+        && !name.is_empty()
+    {
+        names.push(name.to_string_lossy().into_owned());
+        return NAMES.get_or_init(|| names).clone();
+    }
+    names
 }
 
 fn wsa_error(code: i32) {
@@ -553,9 +664,10 @@ pub extern "system" fn getaddrinfo(
     if !resolvable(narrow(node)) {
         return blocked_lookup(result);
     }
-    host!("ws2_32.dll", "getaddrinfo": extern "system" fn(*const c_char, *const c_char, *const c_void, *mut *mut c_void) -> i32)(
+    let status = host!("ws2_32.dll", "getaddrinfo": extern "system" fn(*const c_char, *const c_char, *const c_void, *mut *mut c_void) -> i32)(
         node, service, hints, result,
-    )
+    );
+    canonical(status, result, replace_narrow)
 }
 
 pub extern "system" fn GetAddrInfoW(
@@ -567,9 +679,10 @@ pub extern "system" fn GetAddrInfoW(
     if !resolvable(wide(node)) {
         return blocked_lookup(result);
     }
-    host!("ws2_32.dll", "GetAddrInfoW": extern "system" fn(*const u16, *const u16, *const c_void, *mut *mut c_void) -> i32)(
+    let status = host!("ws2_32.dll", "GetAddrInfoW": extern "system" fn(*const u16, *const u16, *const c_void, *mut *mut c_void) -> i32)(
         node, service, hints, result,
-    )
+    );
+    canonical(status, result, replace_wide)
 }
 
 pub extern "system" fn GetAddrInfoExA(
@@ -592,9 +705,10 @@ pub extern "system" fn GetAddrInfoExA(
         tracing::warn!("GetAddrInfoExA is missing from the host ws2_32");
         return WSAHOST_NOT_FOUND;
     }
-    host!("ws2_32.dll", "GetAddrInfoExA": extern "system" fn(*const c_char, *const c_char, u32, *const c_void, *const c_void, *mut *mut c_void, *const c_void, *mut c_void, *const c_void, *mut Handle) -> i32)(
+    let status = host!("ws2_32.dll", "GetAddrInfoExA": extern "system" fn(*const c_char, *const c_char, u32, *const c_void, *const c_void, *mut *mut c_void, *const c_void, *mut c_void, *const c_void, *mut Handle) -> i32)(
         name, service, namespace, provider, hints, result, timeout, overlapped, completion, handle,
-    )
+    );
+    canonical(status, result, replace_narrow)
 }
 
 pub extern "system" fn GetAddrInfoExW(
@@ -612,16 +726,21 @@ pub extern "system" fn GetAddrInfoExW(
     if !resolvable(wide(name)) {
         return blocked_lookup(result);
     }
-    host!("ws2_32.dll", "GetAddrInfoExW": extern "system" fn(*const u16, *const u16, u32, *const c_void, *const c_void, *mut *mut c_void, *const c_void, *mut c_void, *const c_void, *mut Handle) -> i32)(
+    let status = host!("ws2_32.dll", "GetAddrInfoExW": extern "system" fn(*const u16, *const u16, u32, *const c_void, *const c_void, *mut *mut c_void, *const c_void, *mut c_void, *const c_void, *mut Handle) -> i32)(
         name, service, namespace, provider, hints, result, timeout, overlapped, completion, handle,
-    )
+    );
+    canonical(status, result, replace_wide)
 }
 
 pub extern "system" fn gethostbyname(name: *const c_char) -> *mut c_void {
     if !resolvable(narrow(name)) {
         return std::ptr::null_mut();
     }
-    host!("ws2_32.dll", "gethostbyname": extern "system" fn(*const c_char) -> *mut c_void)(name)
+    let found = host!("ws2_32.dll", "gethostbyname": extern "system" fn(*const c_char) -> *mut c_void)(
+        name,
+    );
+    named(found, 0, replace_narrow);
+    found
 }
 
 pub extern "system" fn WSAAsyncGetHostByName(
@@ -669,9 +788,11 @@ pub extern "system" fn gethostbyaddr(addr: *const c_char, len: i32, kind: i32) -
         wsa_error(WSAHOST_NOT_FOUND);
         return std::ptr::null_mut();
     }
-    host!("ws2_32.dll", "gethostbyaddr": extern "system" fn(*const c_char, i32, i32) -> *mut c_void)(
+    let found = host!("ws2_32.dll", "gethostbyaddr": extern "system" fn(*const c_char, i32, i32) -> *mut c_void)(
         addr, len, kind,
-    )
+    );
+    named(found, 0, replace_narrow);
+    found
 }
 
 pub extern "system" fn WSAAsyncGetHostByAddr(
@@ -704,9 +825,14 @@ pub extern "system" fn getnameinfo(
     let Some(flags) = name_info_flags(sa, sa_len, !host.is_null(), flags) else {
         return WSAHOST_NOT_FOUND;
     };
-    host!("ws2_32.dll", "getnameinfo": extern "system" fn(*const u8, i32, *mut c_char, u32, *mut c_char, u32, i32) -> i32)(
+    let status = host!("ws2_32.dll", "getnameinfo": extern "system" fn(*const u8, i32, *mut c_char, u32, *mut c_char, u32, i32) -> i32)(
         sa, sa_len, host, host_len, serv, serv_len, flags,
-    )
+    );
+    // (Without room for a name the host writes none.)
+    if status == 0 && host_len != 0 {
+        replace_narrow(host);
+    }
+    status
 }
 
 pub extern "system" fn GetNameInfoW(
@@ -721,9 +847,14 @@ pub extern "system" fn GetNameInfoW(
     let Some(flags) = name_info_flags(sa, sa_len, !host.is_null(), flags) else {
         return WSAHOST_NOT_FOUND;
     };
-    host!("ws2_32.dll", "GetNameInfoW": extern "system" fn(*const u8, i32, *mut u16, u32, *mut u16, u32, i32) -> i32)(
+    let status = host!("ws2_32.dll", "GetNameInfoW": extern "system" fn(*const u8, i32, *mut u16, u32, *mut u16, u32, i32) -> i32)(
         sa, sa_len, host, host_len, serv, serv_len, flags,
-    )
+    );
+    // (Without room for a name the host writes none.)
+    if status == 0 && host_len != 0 {
+        replace_wide(host);
+    }
+    status
 }
 
 // WinHTTP.
@@ -864,6 +995,8 @@ pub(crate) fn module() -> HleModule {
             hle_export!(GetAddrInfoExA),
             hle_export!(GetAddrInfoExW),
             hle_export!(gethostbyname),
+            hle_export!(gethostname),
+            hle_export!(GetHostNameW),
             hle_export!(WSAAsyncGetHostByName),
             hle_export!(WSALookupServiceBeginA),
             hle_export!(WSALookupServiceBeginW),
@@ -884,6 +1017,7 @@ pub(crate) fn module() -> HleModule {
             ordinal("#20", sendto as *const () as usize),
             ordinal("#51", gethostbyaddr as *const () as usize),
             ordinal("#52", gethostbyname as *const () as usize),
+            ordinal("#57", gethostname as *const () as usize),
             ordinal("#102", WSAAsyncGetHostByAddr as *const () as usize),
             ordinal("#103", WSAAsyncGetHostByName as *const () as usize),
         ],
@@ -950,6 +1084,119 @@ mod tests {
                 std::ptr::null_mut(),
             )
         });
+    }
+
+    #[test]
+    fn this_macs_name_is_masked() {
+        let own = [
+            "Ivans-MacBook.local".to_string(),
+            "IVANS-MACBOOK".into(),
+            "mac.home.lan".into(),
+        ];
+        let shown = |name: &str| masked(name.into(), || own.to_vec());
+        for name in [
+            "Ivans-MacBook.local",
+            "ivans-macbook",
+            "IVANS-MACBOOK.LOCAL",
+            "ivans-macbook.local.",
+            "mac.home.lan",
+        ] {
+            assert_eq!(shown(name), "this Mac", "{name}");
+        }
+        assert_eq!(shown("Ivans-MacBook.local:443"), "this Mac:443");
+        assert_eq!(shown("ivans-macbook.Home.lan:80"), "this Mac.home.lan:80");
+        assert_eq!(shown("mac.local"), "this Mac");
+        // Everything else is printed as it came.
+        for name in [
+            "example.com",
+            "Example.COM:443",
+            "example.ivans-macbook.com",
+            "ivans-macbook2.local",
+            "192.0.2.1:80",
+            "[2001:db8::1]:80",
+            "2001:db8::1",
+            "",
+            ".local",
+            "WPAD/PAC",
+            "access type 0",
+        ] {
+            assert_eq!(shown(name), name);
+        }
+        assert_eq!(masked("example.com".into(), Vec::new), "example.com");
+        // For an address nobody is asked.
+        let address = masked("192.0.2.1:80".into(), || unreachable!());
+        assert_eq!(address, "192.0.2.1:80");
+    }
+
+    // Where `VICTORY_COMPUTER_NAME=1` finds the name in the host's answers.
+    #[test]
+    fn our_name_goes_into_the_answers_of_lookups() {
+        use crate::modules::computer_name::{FORCED, NAME};
+        // Starts Winsock.
+        let _listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let own = own_names().pop().unwrap();
+        let expected = &NAME[..own.len().min(NAME.len())];
+        let mut narrow: Vec<u8> = own.bytes().chain([0]).collect();
+        let mut wide: Vec<u16> = own.encode_utf16().chain([0]).collect();
+        // Flags, family, type, protocol; the address's length; the name.
+        let mut info = [0usize; 6];
+        info[3] = narrow.as_mut_ptr() as usize;
+        let mut result: *mut c_void = info.as_mut_ptr().cast();
+        // Without the switch, and after a lookup that failed: as it was.
+        canonical(0, &mut result, replace_narrow);
+        FORCED.set(true);
+        canonical(WSAHOST_NOT_FOUND, &mut result, replace_narrow);
+        assert!(narrow.starts_with(own.as_bytes()));
+        assert_eq!(canonical(0, &mut result, replace_narrow), 0);
+        assert!(CStr::from_bytes_until_nul(&narrow).unwrap().to_str() == Ok(expected));
+        info[3] = wide.as_mut_ptr() as usize;
+        result = info.as_mut_ptr().cast();
+        canonical(0, &mut result, replace_wide);
+        assert!(super::wide(wide.as_ptr()).as_deref() == Some(expected));
+        // A `hostent` begins with the name; one without a name is left.
+        let mut again: Vec<u8> = own.bytes().chain([0]).collect();
+        let mut host = [again.as_mut_ptr() as usize, 0, 0, 0];
+        named(host.as_mut_ptr().cast(), 0, replace_narrow);
+        assert!(CStr::from_bytes_until_nul(&again).unwrap().to_str() == Ok(expected));
+        host[0] = 0;
+        named(host.as_mut_ptr().cast(), 0, replace_narrow);
+        named(std::ptr::null_mut(), 0, replace_narrow);
+        FORCED.set(false);
+    }
+
+    // The real name of the computer the test runs on, through the lookups a
+    // title makes; the name itself is not printed if this fails.
+    #[test]
+    fn a_lookup_of_this_mac_is_logged_without_its_name() {
+        // Starts Winsock.
+        let _listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut buf = [0u8; 256];
+        let gethostname =
+            host!("ws2_32.dll", "gethostname": extern "system" fn(*mut u8, i32) -> i32);
+        assert_eq!(gethostname(buf.as_mut_ptr(), 256), 0);
+        let own = CStr::from_bytes_until_nul(&buf).unwrap();
+        let own = own.to_string_lossy().into_owned();
+        assert!(!own.is_empty());
+        if !resolvable(Some(own.clone())) {
+            assert!(!resolvable(Some(format!("{}.local", bare(&own)))));
+            assert!(!resolvable(Some(own.to_uppercase())));
+        }
+        assert!(!resolvable(Some("not-this-computer.invalid".into())));
+        once("a test's connection", format!("{own}:443"));
+
+        let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let has = |what: &str, shown: &str| seen.iter().any(|(w, d)| *w == what && d == shown);
+        let first = |name: &str| bare(name).split(['.', ':']).next().map(str::to_string);
+        let named = |d: &str| first(d) == first(&own);
+        assert!(has("a test's connection", "this Mac:443"));
+        assert!(has(
+            "network name lookup blocked",
+            "not-this-computer.invalid"
+        ));
+        assert!(
+            !seen.iter().any(|(_, d)| named(d)),
+            "this computer's name is in the log"
+        );
     }
 
     #[test]

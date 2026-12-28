@@ -152,6 +152,7 @@ fn lowered_with(writes: bool, numbers: bool, level0: bool) -> lower::Lowered {
         mac: Mac {
             uav_level0: level0,
             min_gather: false,
+            cube_arrays: false,
             ..Mac::default()
         },
         host_wave32: false,

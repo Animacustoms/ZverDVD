@@ -109,8 +109,8 @@ pub(crate) enum Who {
     Link,
     Other,
 }
-const WHOS: usize = 9;
-const WHO_NAMES: [&str; WHOS] = [
+pub(crate) const WHOS: usize = 9;
+pub(crate) const WHO_NAMES: [&str; WHOS] = [
     "write faults",
     "takes",
     "writes said before",

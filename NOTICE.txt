@@ -1,0 +1,797 @@
+Notices for parts of others in this repository, beyond those docs/CREDITS.md names.
+
+Contains parts of HybridMac by bobaknabe,
+https://github.com/TheHandsomeShr3k/HybridMac
+(GPL-3.0-or-later; taken and changed on 26 December 2026: heap slots made as a
+list closes, and the marks a closing list leaves to a submission, in
+crates/victory-gpu/src/descriptor/slot_late.rs and reports.rs; a stage's slots
+asked for ahead, in crates/victory-gpu/src/list/metal/slot_run.rs; threads'
+priorities, in crates/victory-gpu/src/thread_class.rs; the slot builders'
+lock in lanes, in crates/victory-gpu/src/gate.rs; the idea of the texture
+entries kept by record, in
+crates/victory-gpu/src/descriptor/metal/textures.rs; the Metal bridge for
+an ARM64 Wine, in tools/macos/metal-bridge-arch.sh and metal-bridge.sh, and how
+the program knows such a Wine and where it asks for title memory there, in
+crates/victory-gpu/src/watch.rs.)
+
+Contains further parts of HybridMac
+(GPL-3.0-or-later; taken from 9921af4 and changed on 26 December 2026: the
+narrowing of a 32-bit float to a native 16-bit one and the shader flags it
+needs, in crates/victory-shader/src/emit/lower/host16.rs, bitcode.rs and
+shader.rs; the loop over lamps in which each lane takes its own, in
+crates/victory-shader/src/emit/bitcode/opt/own_lamps.rs; guards that a branch
+settled, in guard_chains.rs beside it; shorter steps of a large commit, in
+crates/victory-gpu/src/metal/lazy_sections.rs and memory.rs.)
+
+Contains further parts of HybridMac
+(GPL-3.0-or-later; taken from a678c62 and changed on 26 December 2026: memory
+of nobody's behind small textures that shaders write, in
+crates/victory-gpu/src/metal/atomic_room.rs and poolheap.rs.)
+
+Contains further parts of HybridMac
+(GPL-3.0-or-later; taken from 9921af4 on 27 December 2026, as they stand there
+but for a head on each and the path of the tables' file: its BCPack decoder
+with wide lanes for NEON and SSE, in
+crates/victory-formats/src/bcpack/hybrid.rs and hybrid/blocks.rs, simd.rs and
+wide.rs. It is run by VICTORY_BCPACK_FAST=check, beside the two other
+decoders, to be timed and compared, and the title gets nothing of it then;
+and by VICTORY_BCPACK_FAST=wide, which is in no profile, where the title gets
+what it makes.)
+
+Contains parts of Florida (florida-driving-sim) v0.10.2,
+https://codeberg.org/RobinWithoutBatman/florida-driving-sim
+(GPL-3.0-or-later; taken and changed on 26 December 2026: the guards for
+faults of the title's own, in crates/victory-loader/src/title_guards.rs; the
+room in the pool of draw records, in crates/victory-loader/src/record_pool.rs;
+the idea of the command buffer cut before a program, in
+crates/victory-gpu/src/metal/cut_before.rs; what a late frame gets from the
+frame generator, in tools/macos/metal-bridge.sh; there too a compute program's
+group size told to Metal (on 27 December); the hash that sees high bytes change, in crates/victory-gpu/src/metal/texture.rs; the idea of pipelines shared
+by their container, in crates/victory-gpu/src/pipeline/shared_pso.rs; the idea
+of the guards' lock in parts by address, in
+crates/victory-gpu/src/watch/parts.rs; the order of the title's real-time reads,
+in crates/victory-hle/src/modules/dstorage.rs; the mouse, its look
+taken straight to the camera, its pointer in the menus and on the map, and its
+capture in AppKit, in crates/victory-hle/src/mouse/,
+crates/victory-hle/src/modules/gameinput_mouse.rs and
+tools/macos/metal-bridge-mouse.sh. The hook of the look and the map's half come
+there from Darner by TrustNo1, the map's by way of larp-macos, the menus' from
+vodka-macos; all GPL-3.0-or-later.)
+
+Contains further parts of Florida (florida-driving-sim), v0.9.1
+(GPL-3.0-or-later; taken and changed on 26 December 2026: the
+addresses of neighbouring reads made by setting bits, in
+crates/victory-shader/src/emit/bitcode/opt/low_or.rs; the table of views read
+before a program branches, in typed_fuse.rs beside it. After its passes, with
+code of our own: lds_bounds.rs and srv_gvn.rs there. After its dispatch capture
+and replay, b47366f, written anew on 27 December 2026: pass_record.rs,
+list/metal/pass_record.rs and metal/replay_tests.rs in crates/victory-gpu/src.)
+
+Contains parts of larp (GPL-3.0-or-later; taken and changed on 26 December
+2026: the bytes a streaming job's count is owed (da3ec4ed), in
+apps/victory/src/mips.rs; the title's image with its sections at whole pages of
+its file (9700eb38), in crates/victory-loader/src/prepare.rs, and the same for
+our own program, in tools/macos/gnullvm-cc.sh; the end of the title's list of
+visible objects (29618fff), in crates/victory-loader/src/instance_list.rs; the
+levels of a streamed texture that did not arrive, read again (09574128,
+35829100), in crates/victory-gpu/src/mips/gap.rs and gap_tests.rs; when the
+picture generated to an early frame is shown (ca06466e), in
+tools/macos/metal-bridge.sh; the title's sound lock given back without a sound
+device (18229595), in crates/victory-loader/src/silent_lock.rs; the title's
+wait events and table locks that do not run out (e87c0bd6), in
+crates/victory-loader/src/wait_events.rs; two of its stops for a debugger gone
+on behind (2c2f3ef3, c469b9a1), in crates/victory-loader/src/title_stops.rs; a job
+whose object is gone left out (f5b81888), in
+crates/victory-loader/src/stale_job.rs; more room for its texture records
+(d5cb16a4), in crates/victory-loader/src/texture_room.rs; a batch of its jobs
+that waits for a free context (bfed0eb9), in
+crates/victory-loader/src/batch_wait.rs; a pass left out of its renderer's
+making anew (b8022984), in crates/victory-loader/src/reset_pass.rs; its reads
+of what is not there answered (797c7e0f, the addresses first by the Coroq
+contributors), in crates/victory-loader/src/empty_reads.rs; nothing taken off a
+texture's first level (da3ec4ed), in crates/victory-loader/src/first_level.rs;
+a missing texture view left alone (eb3e34e5), in apps/victory/src/mips.rs; and
+lists of reservations that follow the system's (dde59866, there from
+skuza-oss/vodka 3d4510e6), in crates/victory-hle/src/modules/xmem.rs, with a port
+of no task queue refused and a path's end not looked for without a bound, in
+xasync.rs and files.rs there.
+From skuza-oss/vodka itself (GPL-3.0-or-later; there from @notgoodatstocks,
+#4882, and Vilocity 85e8db98): more contexts for the title's job batches, in
+crates/victory-loader/src/batch_contexts.rs.
+From larp (GPL-3.0-or-later): where the title binds its shared tables of views, in
+crates/victory-loader/src/table_binds.rs.
+From larp and skuza-oss/vodka (GPL-3.0-or-later): a view slot's return held back
+until no list names it, in crates/victory-gpu/src/slot_return.rs and
+crates/victory-loader/src/view_slots.rs.
+From florida-driving-sim (GPL-3.0-or-later), crates/fds-gpu/src/follow_mip.rs,
+there after srt c9f07c07c by Stefan2142: a texture's uploads go by the levels its
+descriptor slots show now (VICTORY_METAL_FOLLOW_MIPS,
+crates/victory-gpu/src/metal/follow_mips.rs; written anew after their rule).
+
+From florida-driving-sim 0.10.2 (GPL-3.0-or-later): a path node's region that is
+gone, in crates/victory-loader/src/empty_reads.rs.
+From WinMac (GPL-3.0-or-later): a texture row's bounds from its two ends (#497),
+in crates/victory-formats/src/texture.rs; a frame's letting go on a thread of its
+own (#498), in crates/victory-gpu/src/metal/reap_apart.rs.
+From skuza-oss/vodka (LARP_SUBMIT_AHEAD, there from LarpCity #5706;
+GPL-3.0-or-later): submissions on a thread of their own, in
+crates/victory-gpu/src/metal/submit_ahead.rs.
+From BareMetalVI (GPL-3.0-or-later): the idea of render pipelines shared by what
+Metal makes them of (04b53df5), in crates/victory-gpu/src/pipeline/shared_pso.rs.)
+
+Contains parts of WinMac, https://github.com/sahib453/WinMac
+(GPL-3.0-or-later; beyond those docs/CREDITS.md names, taken and changed on 26
+December 2026: a heap's numbers by slot from memory given zeroed (its #571, by
+dartersfloss), in crates/victory-gpu/src/descriptor/metal.rs; on 27 December, from v0.1.19, the
+installing and the packing of a ready-made engine and their tests, in
+tools/macos/install-engine.sh, package-engine.sh, check-engine.py and
+tools/macos/tests/install-engine.sh, and what
+the launcher makes of them, in tools/macos/zverdvd.)
+
+Contains parts of vodka-macos, https://github.com/mathiash98/vodka-macos
+(GPL-3.0-or-later; beyond those docs/CREDITS.md names, taken and changed on 26
+December 2026: the pad's layout by the title's settings, in
+crates/victory-hle/src/mouse/layout.rs; the drill's triggers, in
+crates/victory-hle/src/mouse/screens.rs and
+crates/victory-hle/src/modules/gameinput_mouse.rs; the nine actions of their
+own, in crates/victory-hle/src/mouse/actions.rs.)
+
+The fault VICTORY_ROAD_GRADIENTS is for, the program and its four reads, and that
+the gradients belong where the coordinates are made, are from vodka-macos
+(643a8c3c by skuzadev, adapted from #1566 by @rison1337, GPL-3.0). The code in
+crates/victory-gpu/src/road_gradients.rs is our own.
+
+Contains parts of larp-macos, https://git.gtahub.st/baghdady92usa/larp-macos
+(GPL-3.0-or-later; taken and changed on 26 December 2026: which seat of a
+vehicle the player has, in crates/victory-hle/src/mouse/seat.rs; the title's
+memory read without a fault, in crates/victory-hle/src/mouse/memory.rs; where a
+worn stick rests, in crates/victory-hle/src/modules/gameinput_mouse.rs; the
+title's own keyboard and mouse and its pointer in the menus, in
+crates/victory-hle/src/full/, the clicks on the map, in
+crates/victory-hle/src/mouse/map.rs, and the set of hooks it goes in with, in
+crates/victory-loader/src/hook_set.rs and callhook.rs; the pictures of the keys
+and the mouse and which of them a prompt shows, in
+crates/victory-hle/src/prompts/keys.rs and mouse_icons.rs, and the symbols they
+are added as, in crates/victory-formats/src/gfx.rs; a PlayStation pad's report
+sent again until it goes out, in
+crates/victory-hle/src/modules/gameinput_ds_resend.rs; the pads the Mac does
+not show, in tools/macos/pads/; that
+Metal may be asked to compile on every core, in tools/macos/metal-bridge.sh and
+crates/victory-gpu/src/pipeline/compile_max.rs; taken and changed on 27
+December 2026: the count of how the water pass falls around the turn of its
+disturbers' banks, in crates/victory-loader/src/water_order.rs.)
+
+The fault VICTORY_FAR_TREES_FENCE mends, its cure by fencing buffers where the
+halves of a group meet, and the list of the six programs are from larp-macos
+(50e7f89c, GPL-3.0). The code here is our own, and so is the meeting before the
+batch is closed.
+
+The ideas of VICTORY_FIRST_CASCADE, VICTORY_LAST_STEP and VICTORY_ROOT_POWERS
+(leave the search for a shadow cascade when one is found, carry a slice's
+number to the next step, a power of -1.5 by reciprocal roots) are from
+larp-macos's own forms of two fog programs (7ee22266, 408a6127, GPL-3.0). Here
+they are rules over any translated program (first_cascade.rs, last_step.rs and
+root_powers.rs in crates/victory-shader/src/emit/bitcode/opt); no code and none
+of its shaders is taken.
+
+The idea of VICTORY_FLOAT_LOOSE (fast-math flags on a program's own sums and
+products) is from the WinMac port by TeamConceptKR (its DXIL_FAST_MATH by
+sahib453, GPL-3.0); the flags here are others, and no code is taken.
+
+The idea of VICTORY_LEGACY_ZERO (a plain "legacy" product tested for zero only
+beside a factor the program made of a reciprocal, a reciprocal root or a
+logarithm) is from the WinMac port's #653 by jackforlife101 (GPL-3.0), and
+VICTORY_DXIL_FAST_MATH=full writes the flags of its DXIL_FAST_MATH (sahib453,
+GPL-3.0). The code here is our own.
+
+The idea of VICTORY_NORM_PRODUCTS (a normalized code's number by two products
+with the reciprocal split in two) is from the WinMac port's c497761 by Alexey
+(GPL-3.0), and so is the way its test goes over every code.
+
+crates/victory-shader/src/emit/bitcode/opt/guarded_work.rs is the WinMac port's
+opt/guard.rs (63e3a494, froziik, GPL-3.0-or-later; after nerofrizzy/Whiskey, as
+it says), changed on 26 December 2026.
+
+crates/victory-shader/src/emit/bitcode/opt/flat.rs is from the WinMac port's
+request #611 (6907a377, itar3, GPL-3.0-or-later), taken on 26 December 2026;
+that derivatives and reads at a level of the texture's own choice keep their
+place was added here.
+decided.rs beside it is a rule of HybridMac's opt/gather_opt.rs (9921af4,
+bobaknabe, GPL-3.0-or-later), written anew.
+
+The idea of VICTORY_JOINT_GUARDS (a pixel's history is not read where nothing of
+it counts) is from vodka-macos's own form of the program 34fb51b8a0312e82. Here it
+is a rule over any translated program (joint_arms.rs in
+crates/victory-shader/src/emit/bitcode/opt); no code and none of its shaders is
+taken.
+
+VICTORY_METAL_CONSTANTS (constants of a table or the heap read as Metal's
+constant memory) is from a patch sent to the project on 26 December 2026
+("native constants", ZverDVD-contributor), narrowed to compute programs that do
+not empty their scalar cache.
+
+VICTORY_CUBE_ARRAYS (the far lamps' programs read an array of cubes:
+crates/victory-shader/src/emit/lower/cube_array.rs and emit/cube_array_tests.rs,
+the cube array view of the tests' emit/host.rs) is the WinMac port's request
+#699 (57c102c6, Petre / kali113, GPL-3.0-or-later), taken on 27 December 2026.
+
+The idea of VICTORY_QUAD_SLOPES (the main shading's slopes as derivatives:
+crates/victory-shader/src/emit/bitcode/opt/quad_slopes.rs) is from vodka-macos's
+own form of that program (mathiash98/vodka-macos 1fb9306, GPL-3.0). The rule and
+its tests are our own; no code and none of its shader is taken.
+
+VICTORY_LANE_PAIRS (two console lanes to a thread:
+crates/victory-shader/src/emit/pairs.rs, emit/bitcode/pairs.rs and simt.rs,
+emit/pairs_tests.rs) is from vodka-macos (mathiash98/vodka-macos 1fb9306,
+GPL-3.0; there from skuza-oss/vodka 0.7.2, megafist-dragon and frizzynero), by
+way of a patch sent to the project on 26 December 2026 (ZverDVD-contributor);
+taken on 27 December 2026.
+
+crates/victory-neon/c (blake3_neon.c, blake3_impl.h, blake3.h) is BLAKE3's own C,
+copied unchanged from the blake3 crate 1.8.7 (the BLAKE3 team; CC0-1.0, or
+Apache-2.0, or Apache-2.0 with LLVM exception: LICENSE_CC0 beside it), on
+27 December 2026: built for the native ARM64 build of the program alone, where
+that crate's build script builds no NEON code.
+
+Two clean-up passes over translated programs, bits 32 and 2048 of
+VICTORY_SHADER_CLEAN_PASSES (tables.rs and first.rs in
+crates/victory-shader/src/emit/bitcode/opt), are after the WinMac port by
+sahib453 (its TABLES, 67a7236, and bfe524b, GPL-3.0-or-later) and notmytempo's
+(ryriiiigh) first-lane bit.
+
+The decoder of the console's hardware audio codec has parts of FFmpeg,
+https://ffmpeg.org (LGPL-2.1-or-later, used here under GPL-3.0-or-later as that
+licence allows). The tables in crates/victory-formats/src/xma/tables.rs are
+converted from its libavcodec/wmaprodata.h:
+Copyright (c) 2007 Baptiste Coudurier, Benjamin Larsson, Ulion
+Copyright (c) 2008 - 2009 Sascha Sommer
+From which version they were taken is not recorded; on 27 December 2026 they
+were compared with FFmpeg n7.1 and are equal number for number. The frame
+decoder in crates/victory-formats/src/xma.rs follows its
+libavcodec/wmaprodec.c.
+
+The files below say where they are from, most in their heads, and were not named
+here or in docs/CREDITS.md; they were gone through on 27 December 2026.
+
+From AMD's address library (addrlib), as shipped in Mesa:
+crates/victory-formats/src/texture.rs follows it, and its tables of micro tiles
+are from there. Its notice:
+
+Copyright (C) 2007-2026 Advanced Micro Devices, Inc. All rights reserved.
+SPDX-License-Identifier: MIT
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the
+"Software"), to deal in the Software without restriction, including
+without limitation the rights to use, copy, modify, merge, publish,
+distribute, sublicense, and/or sell copies of the Software, and to permit
+persons to whom the Software is furnished to do so, subject to the
+following conditions: the above copyright notice and this permission
+notice shall be included in all copies or substantial portions of the
+Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED.
+
+From Mesa: the names in crates/victory-shader/src/gfx10/opcodes.rs are
+generated from its src/amd/compiler/aco_opcodes.py (tag mesa-22.3.0). Its
+notice:
+
+Copyright (c) 2018 Valve Corporation
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
+IN THE SOFTWARE.
+
+What crates/victory-shader/src/emit/lower/bvh.rs says of the console's ray
+tracing nodes, and of the instruction as a program, was learned from AMD's
+RDNA2 ISA guide, AMD's GPURT (MIT) and Mesa's RADV (MIT). By its head and its
+form the code is written for this translator; it was not compared with theirs
+line by line.
+
+From WinMac (GPL-3.0-or-later), taken and changed: the arena in place of the
+title's streaming pool (ab1d7f8), in apps/victory/src/pager.rs,
+crates/victory-game/src/pager.rs and crates/victory-gpu/src/pager.rs; the
+title's Sleep without Wine's yield (ab1d7f8), in
+crates/victory-hle/src/modules/sleep_direct.rs; BCPack by the fast-bcpack library
+and its comparison with ours (#263, 5f2e861), in
+crates/victory-formats/src/bcpack/fast.rs and parity.rs and
+crates/victory-hle/src/modules/dstorage/unpack.rs; the title's visibility queries
+(#313, froziiik), in crates/victory-gpu/src/occlusion.rs and
+list/metal/visibility.rs; the wire overlay drawn at the output's size (0e60f97,
+"adapted from earlier GPL-3.0-or-later projects", as it says), in
+crates/victory-gpu/src/metal/wire_overlay.rs; draws the title makes once (#718),
+in crates/victory-gpu/src/pipeline/once.rs; an unmapping without pages (e47a584,
+froziik), in crates/victory-hle/src/modules/xmem/empty_clear.rs; the far corners
+of the full-detail area (#676), in crates/victory-loader/src/cull_area.rs; the
+placing of a detour (525a124), in crates/victory-loader/src/detour.rs; the
+title's frame allocator (#540), in crates/victory-loader/src/frame_alloc.rs; its
+locks, jobs and queues (e1daf9f, bcec7a6, sahib453), in
+crates/victory-loader/src/hot_code.rs; the table of its path search (#584,
+ea2450d), in
+crates/victory-loader/src/path_table.rs; which guarded writes and
+meetings a thread group can do without (#609 and #610, itar3; 16d6c02, sahib453), in
+crates/victory-shader/src/emit/bitcode/opt.rs, opt/meet.rs and opt/check.rs; the
+application bundle for macOS's Game Mode (781ee83, #508), in
+tools/macos/game-app.sh; and two tests in tools/macos/tests: fault-priority.sh
+(#625, mattvicemusic) and picture-fit.sh (after 6d9fb03, 4f233e2).
+After WinMac's switches (GPL-3.0-or-later), the rule or the design theirs, written
+anew here: in crates/victory-gpu/src,
+barrier_reach.rs (31266d0), descriptor/metal/scratch.rs,
+descriptor/sync_small.rs, list/metal/plan.rs (#627, mattvicemusic),
+metal/governor.rs, metal/reaping.rs (#696), metal/texture/dead_targets.rs
+(3b1ecba, d662b0c), pipeline/burst_wait.rs and pipeline/shadow_pairs.rs.
+Its ideas or findings alone: barrier_filter.rs, metal/room.rs (#500, #569, #627),
+metal/viewed_mips.rs (#501) and texback.rs (#533, bgrishin) there, and
+crates/victory-loader/src/shadow_far.rs (#677). The choice of switches in
+tools/macos/profile-zverdvd_eco.txt follows its settings for 16 GB (54821e1).
+
+More from WinMac: whole-number clears of render targets, in
+crates/victory-gpu/src/list/metal/int_clears.rs, and a command buffer's words
+on their way to the submit worker, in metal/queue/packets.rs there (both
+1e076848, which our files call "winmac-macos"); the time a frame waits for
+compute pipelines (#456, ae923b5, munder6, and 5a3113f), in pipeline/make.rs
+there; work held behind a wait looked at every millisecond, in metal/queue.rs
+there; the place in the cache of what buffer holds an address (#328, fc714a1,
+Alexey), in shadow.rs there; a barrier after the programs named (#254,
+3056cd6), in mac_switches.rs there; the noise of the estimated ambient light
+that moves (#616, 2vv22mchg6-star) and its keeping of whole cells (#233, that
+alone), in ambient_estimate_set.rs there; the interface as a plane beside the
+HDR scene (54821e1), in composite.rs and queue.rs there; bytes inside another
+instruction told from a store to be patched, by VEX.vvvv (#277, 6df1e28,
+Denis), in crates/victory-loader/src/masked.rs; which scalar values are copies
+of one another, so that a skipped region is seen not to change them (a8574df,
+TeamConceptKR), in crates/victory-shader/src/ir/walk.rs; numbers of normalized
+formats as two products (after c497761, Alexey), in
+crates/victory-shader/src/emit/lower/buffer.rs.
+
+In the Metal bridge, tools/macos/metal-bridge.sh, from WinMac or after it: the
+priority of the thread that takes page faults under Rosetta (#625,
+mattvicemusic); the picture fitted to a screen of another shape (6d9fb03,
+sces5504; 4f233e2, Farhan Akhtar); no negative colour before the temporal
+scaler (72c1ccb with 97d3794, 722b6dd, 29ce1ba and 7a35ca2, Julian and
+dartersfloss); a barrier left to the encoder's end (after c8757e5, froziik);
+the blur of the sun's shadow by pairs (after WINMAC_SHADOW_26, 313d6f9,
+sahib453); the barriers around a buffer's clear (#254, 3056cd6, dartersfloss);
+indirect mesh draws of (n, 0, 0); arguments bound already and not bound again;
+the residency set off the queue; no App Nap (267d93b); a wrap tried again and
+what a heap answered kept (1e076848); the size of the buffers' heaps; the wire
+overlay's, the visibility queries' and the batched releases' side of the
+bridge; the gathering and the first five savings of the ambient light's passes.
+
+After HybridMac (bobaknabe, GPL-3.0-or-later): the first half of its lean
+draws, in crates/victory-gpu/src/list/metal/draw_lean.rs. Indirect commands
+whose counts are gone (17f0c32): metal/indirect_gone.rs there. After its
+switch: the shadow passes' overlap, only looked at (17f0c32), in
+tools/macos/metal-bridge.sh. Its thought alone:
+crates/victory-shader/src/emit/bitcode/opt/barrier_pairs.rs.
+
+From florida-driving-sim (GPL-3.0-or-later): the numbers of HDR the title is
+given (ab50149), in crates/victory-gpu/src/hdr.rs; how much is let go in a
+frame (v0.10.2), in crates/victory-gpu/src/metal/reaping.rs; the bounds of a
+number (v0.9.1), in crates/victory-shader/src/emit/bitcode/opt/bounds.rs. Its
+idea alone (v0.10.2): crates/victory-gpu/src/watch/subpages.rs. For HDR
+(ab50149) also crates/victory-gpu/src/queue.rs,
+crates/victory-hle/src/modules/display.rs and tools/macos/metal-bridge.sh,
+where its numbers for late frames of the frame generator (v0.10.2, there after
+WinMac #145) are too.
+
+From larp (GPL-3.0-or-later): a compressed stream read once more (1d6b05b7), in
+crates/victory-hle/src/modules/dstorage/reread.rs; the store of unpacked blocks
+(d3ef0dae), in dstorage/store.rs there; the place of a last streamed piece, in
+crates/victory-hle/src/modules/streamed_final.rs; the place of the title's
+asynchronous compute, in crates/victory-loader/src/async_compute.rs; `detour`
+(d3ef0dae), in crates/victory-loader/src/detour.rs; the lock of the title's
+allocator of ranges (d3ef0dae, there from vMohammad24's PR #466), in
+crates/victory-loader/src/range_allocator.rs; shadow maps made smaller by
+drawing (15f42661), in crates/victory-loader/src/shadow_drawing.rs; the watch
+over a process that does not exit (after 7ee22266), in
+tools/macos/stuck-exit.sh. The rule of when a generated picture is shown
+(ca06466e, there after PregantHIppo's larp-amd), in
+tools/macos/metal-bridge.sh. Its scheme alone:
+crates/victory-gpu/src/streamed.rs; its idea alone:
+crates/victory-hle/src/modules/priority.rs.
+
+From vodka-macos (GPL-3.0-or-later): the title's Sleep(0) that may be left out
+(d16acab), in crates/victory-hle/src/modules/sleep_yield.rs and sleep_zero.rs;
+the order of the recording's phases (there after larp-frontier), in
+crates/victory-loader/src/phase_order.rs, and the places counted in
+phase_count.rs there. Its rule alone, the code being ours: pipelines made ahead
+(there after frizzynero's Whiskey v0.1.1), in
+crates/victory-gpu/src/pipeline/related.rs. Its findings alone:
+crates/victory-gpu/src/metal/wide_r8.rs (#53) and
+crates/victory-gpu/src/road_normals.rs (1951ae2, 31f7b40). The effects and the
+haptics of a PlayStation pad, which docs/CREDITS.md credits to it, are there from
+lobomfz/VIctory-xmem#273:
+crates/victory-hle/src/modules/gameinput_ds_effects.rs and
+gameinput_ds_haptics.rs.
+
+From macbox-gdk, https://github.com/srt54558/macbox-gdk (GPL-3.0-or-later; beyond
+those docs/CREDITS.md names): cheaper streaming on the CPU (f69e6ff, 25076a8, 60c3ac4,
+5fc4f60, 68188b2, 7a267fd, 84d59a6, 960466e, 9344fd0, c6b97b8), in
+crates/victory-gpu/src/metal/streaming.rs and memory.rs; what is unpaid before
+an unmapping (after its #268, cfec6bc), in
+crates/victory-gpu/src/metal/unpaid.rs; the options of a translation asked once
+(after #262, b32e877), in crates/victory-gpu/src/lib.rs; one program's pipeline
+repeated (#250, bf3b58a) and compute programs without the converter's bounds
+checks (after #279), in crates/victory-gpu/src/mac_switches.rs; a minimum, a
+maximum or a median as the host's own operation (a7b3583), in
+crates/victory-shader/src/emit/lower/float_readers.rs; of fast_math.rs there,
+only the host that reads denormals as zeros (97e8ef7); the converter set up for
+a program's stage (4f37e27, 69f8ec3, 7bf7c24, a7b3583) and passes merged
+(c6b97b8), in tools/macos/metal-bridge.sh.
+
+From BareMetalVI (GPL-3.0-or-later), a program's own bounds checks (82d2c157,
+6dfc190e, e51943b9, lakshan), in
+crates/victory-shader/src/emit/bitcode/own_checks.rs; and by AnastasisKon the
+screen's peak in nits and the most the title is told of the whole screen (#965,
+83ae7a08), in crates/victory-gpu/src/hdr.rs and tools/macos/metal-bridge.sh.
+
+From Darner by TrustNo1 (v2026.12.04.01): the small hooks in the title's code, in
+crates/victory-loader/src/callhook.rs.
+
+From VIctory-xmem df5e808 (GPL-3.0-or-later; the places from
+ToLIManl/VIctory-Hydra ecbd78be7): the title's level-of-detail settings, in
+crates/victory-loader/src/detail.rs.
+
+The benchmark, crates/victory-loader/src/rush.rs and rush/, is Rush Hour,
+Copyright the PengVIn contributors (GPL-3.0-or-later; pengvin-loader, 786830e6),
+adapted for VODKA and taken from vodka-macos (ee7f16f).
+
+From notmytempo, ryriiiigh's Mac port, with the author's permission, as the
+owner of this port says
+(WHATS-NEW.md, "First pieces from a faster Mac port"), taken or made after it
+by halfwave50 on 29 and 30 November 2026: whole micro tiles, in
+crates/victory-formats/src/texture.rs; the copies, the pages, the textures, the
+relay and the batched dispatches, in crates/victory-gpu/src: nmt_copies.rs,
+nmt_pages.rs, nmt_tex.rs (the giving up of textures from its base, VItoriaBr
+51448180), host/relay.rs, host/relay/ahead.rs, host/present_ahead.rs,
+host/unwaited.rs (which waits are held; the rest of that file is after
+Belobug's fork, below), indirect/dispatch_batch.rs (there adapted from
+avatarmanz/VIctory-7900XTX 037596241 and 8d6b1a6c7), descriptor.rs, host.rs,
+lib.rs, mac_switches.rs, queue.rs, resource.rs, shadow.rs, texture.rs and
+watch.rs; the clean-up passes and faster arithmetic, in
+crates/victory-shader/src/emit: bitcode.rs, bitcode/opt.rs, lower/exchange.rs,
+lower/fast_math.rs, lower/host16.rs, lower/mac.rs, lower/quad_swap.rs, mod.rs
+and shader.rs, with their tests.
+
+What came with the base, ForjaVI and the VIctory ports it builds on, before
+this repository's own work, is from many more hands, and the files say so where
+it stands: hyphennn (fxceless/victory-fork), with Geckomacabre's #999 and,
+ported there in #497, justrealyme's analysis (chippy01/VIctory#1); Belobug;
+avatarmanz (VIctory-7900XTX); 64bitMango; DexNom; trustno1-coder; gdemontalivet
+(VIctory-macOS #462); and the others WHATS-NEW.md thanks. This list does not
+name those files one by one.
+
+------------------------------------------------------------------------------
+The rest of the sources, gone through on 27 December 2026
+------------------------------------------------------------------------------
+
+For each: the project, who wrote it, the commit or request, our files, and
+whether code was taken or the idea alone. What was taken was changed here; the
+files say how. All of it is under GPL-3.0-or-later unless it says otherwise.
+"The last section" at the end tells where each licence was read.
+
+Contains parts of BareMetalVI, https://github.com/BareMetalVI/BareMetalVI
+(GPL-3.0-or-later):
+- by lakshan, 82d2c157, 6dfc190e and e51943b9 (code, changed on 25 and 26
+  December 2026): a program that checks its buffer reads itself, in
+  crates/victory-shader/src/emit/bitcode/own_checks.rs, with its use in
+  crates/victory-gpu/src/pipeline.rs and crates/victory-shader/src/emit/mod.rs
+  (VICTORY_METAL_PULL_OWN_CHECKS).
+- by AnastasisKon, request #965, 83ae7a08 (code and rules, changed on 23
+  December 2026): how bright a display is said to be and what may be cut off
+  above it, for HDR, in crates/victory-gpu/src/hdr.rs and
+  tools/macos/metal-bridge.sh. That commit is not in the copy we have; the
+  licence is the project's.
+- the idea of shared pipelines (04b53df5, lakshan) is named above.
+
+VICTORY_METAL_PULL_SCAN32 (the draws' places of a pulled pass by two 32-lane
+SIMD groups: the kernel in tools/macos/metal-bridge.sh and
+tools/macos/test-pull-scan.py) is from a patch sent to the project, taken on 25
+December 2026 nearly as it was; GPL-3.0-or-later, as the project's owner confirms.
+The kernel clamp_ones of VICTORY_METAL_LEAN_CLAMP (tools/macos/metal-bridge.sh)
+is from a sent patch as well. Those who sent this project patches are thanked by
+name in docs/CREDITS.md.
+
+Contains further parts of HybridMac by bobaknabe,
+https://github.com/TheHandsomeShr3k/HybridMac
+(GPL-3.0-or-later, with the additional terms of its NOTICE; taken and changed on
+26 and 27 December 2026):
+- a draw that does not compare the open pass again (its list/lean.rs, 9921af4),
+  in crates/victory-gpu/src/list/metal/draw_lean.rs;
+- indirect commands whose records are gone (17f0c32), in
+  crates/victory-gpu/src/metal/indirect_gone.rs and stream.rs;
+- the count of shadow passes that need not wait (17f0c32), in
+  tools/macos/metal-bridge.sh;
+- the idea alone that pairs of barriers are worth looking for (its BAR_FUSE), in
+  crates/victory-shader/src/emit/bitcode/opt/barrier_pairs.rs.
+
+Contains further parts of WinMac, https://github.com/sahib453/WinMac
+(GPL-3.0-or-later; by sahib453 where no other name stands). Code, changed:
+- crates/victory-shader/src/emit/bitcode/opt/need.rs, meet.rs, group.rs and
+  check.rs with their part of opt.rs, and what they need in bitcode.rs,
+  lockstep.rs, lower/together.rs, lower/exchange.rs (all under emit/) and
+  ir/walk.rs: requests #609 (5cd282c) and #610 (c227f1c) by itar3, corrected by
+  16d6c02;
+- crates/victory-shader/src/ir/walk.rs, the walk through scalar copies: a8574df
+  by TeamConceptKR;
+- crates/victory-loader/src/hot_code.rs: e1daf9f and bcec7a6;
+- crates/victory-loader/src/path_table.rs: #584, ea2450d by mattvicemusic;
+- crates/victory-loader/src/frame_alloc.rs: the third part of #540;
+- crates/victory-loader/src/cull_area.rs: #676;
+- crates/victory-loader/src/masked.rs, a store that is left alone: #277, 6df1e28
+  by Denis;
+- crates/victory-loader/src/detour.rs, mips.rs of the app, the game and the GPU
+  crates: 525a124;
+- crates/victory-gpu/src/pipeline/once.rs: #718;
+- crates/victory-gpu/src/pipeline/make.rs, the wait of compute pipelines: #456,
+  ae923b5 by munder6, and 5a3113f;
+- the shader that crates/victory-gpu/src/pipeline/shadow_pairs.rs asks for, in
+  tools/macos/metal-bridge.sh: 313d6f9;
+- crates/victory-gpu/src/occlusion.rs, queries.rs and list/metal/visibility.rs,
+  with their part of the bridge: #313, 57e578b4 by froziiik;
+- crates/victory-gpu/src/list/metal/int_clears.rs, metal/queue/packets.rs, and
+  the bridge's VICTORY_METAL_WRAP_RETRY and _TEX_HEAP_CACHE: 1e076848;
+- crates/victory-gpu/src/metal/queue.rs, the poll while work is held: its
+  METAL_HELD_POLL;
+- crates/victory-gpu/src/metal/texture.rs, the look for unused textures spread
+  over frames: #620, 8263bb1cc by 2vv22mchg6-star;
+- crates/victory-gpu/src/metal/wire_overlay.rs and its part of the bridge:
+  0e60f97;
+- crates/victory-gpu/src/metal/poolheap.rs and lazy_sections.rs: its pool's one
+  heap and its lazy sections (docs/CREDITS.md);
+- crates/victory-gpu/src/descriptor/metal.rs, entries kept by thread: 875d165 by
+  Farhan Akhtar; descriptor/inline.rs: a96774a and #149;
+- crates/victory-gpu/src/ambient_estimate_set.rs, the noise that moves: #616,
+  2660660 by 2vv22mchg6-star, and the keeping of #233;
+- crates/victory-gpu/src/texback.rs, the phone's photo: #533 by bgrishin;
+- crates/victory-gpu/src/pager.rs, metal/memory.rs, the app's and the game
+  crate's pager.rs, crates/victory-hle/src/modules/sleep_direct.rs, and the
+  staging of commands in dstorage.rs beside it: ab1d7f8;
+- crates/victory-gpu/src/composite.rs, queue.rs and the bridge, the picture over
+  HDR: 54821e1;
+- crates/victory-hle/src/modules/xmem/empty_clear.rs: e47a584 by froziik;
+- crates/victory-formats/src/bcpack/ and
+  crates/victory-hle/src/modules/dstorage/unpack.rs: #263, 5f2e861 by froziik;
+  crates/victory-formats/src/xma.rs, a frame's last bits: #278, baba739 by
+  froziik;
+- tools/macos/metal-bridge.sh: arguments kept (its BIND_REUSE, 0642fba by
+  babyjiang7), an indirect mesh of (n, 0, 0) (its METAL_MESH_N00), the thread
+  that keeps memory resident, macOS told not to slow the game down (267d93b),
+  the priority of the thread that takes page faults (#625 by mattvicemusic, with
+  tools/macos/tests/fault-priority.sh), the picture fitted to the screen
+  (6d9fb03 by sces5504, 4f233e2 by Farhan Akhtar), negative colours before the
+  temporal upscaler (72c1ccb, by Julian and dartersfloss), a wait after buffer
+  clears (#254, 3056cd6 by dartersfloss), the heaps' size;
+- tools/macos/game-app.sh and victory.sh, the game as an application: 781ee83 by
+  misplacedfloridaman, and #508;
+- tools/macos/arm64ec-cc.sh, arm64ec-lld-link.sh and fetch-arm64ec-sdk.sh, which
+  build victory.exe as ARM64 code: 0bdc68f by dartersfloss;
+- single corrections: #77, #202 and #234 in list.rs, list/metal.rs and
+  mask_count.rs, #300 in sampler.rs, #328 in shadow.rs (all in
+  crates/victory-gpu/src/), #414 and #429 in tools/macos/metal-bridge.sh;
+- the choice of switches in tools/macos/profile-zverdvd_eco.txt: its settings for
+  16 GB, 54821e1.
+Written after its code: the rule or the design is WinMac's, the lines are ours but
+for a few short ones in governor.rs and dead_targets.rs (compared line by line on
+27 December 2026). All in crates/victory-gpu/src/:
+- barrier_reach.rs: 31266d0;
+- descriptor/metal/scratch.rs: its METAL_SYNC_SCRATCH (1f59afa);
+- descriptor/sync_small.rs: its METAL_HEAP_ASSIST (0c141b9 by babyjiang7);
+- list/metal/plan.rs: #627 by mattvicemusic;
+- metal/governor.rs: its METAL_GOVERNOR;
+- metal/reaping.rs, letting go in one call: #696;
+- metal/texture/dead_targets.rs: 3b1ecba and d662b0c;
+- pipeline/burst_wait.rs, with its numbers: its LIVE_BUDGET;
+- pipeline/shadow_pairs.rs: 313d6f9.
+The idea alone, the code is ours:
+- barriers: barrier_filter.rs (its BARRIER_FILTER, a1b0142 by gabri-sanchez, and
+  SCOPED_BARRIERS) in crates/victory-gpu/src/, and the late barrier of the bridge
+  (c8757e5 by froziik);
+- crates/victory-gpu/src/metal/room.rs: #500, #569, #627;
+- crates/victory-gpu/src/metal/viewed_mips.rs: #501, f751493 by dartersfloss;
+- crates/victory-gpu/src/metal/memory.rs, a thread's last wrap first: #500;
+- crates/victory-loader/src/shadow_far.rs: #677, c805a42 by Petre.
+Of the requests #497, #498, #500, #540, #569, #676, #696 and #718 we have no copy
+that names the author; the request on WinMac's page does.
+
+Contains further parts of Florida (florida-driving-sim),
+https://codeberg.org/RobinWithoutBatman/florida-driving-sim
+(GPL-3.0-or-later; its commits name no single authors):
+- ab50149, v0.6.2 (code, changed on 22 and 23 December 2026): output in HDR, in
+  crates/victory-gpu/src/hdr.rs, queue.rs and metal/bridge.rs,
+  crates/victory-hle/src/modules/display.rs and tools/macos/metal-bridge.sh, and
+  the layer's colour space there;
+- v0.10.2 (b47366f): how much is let go in a frame, in
+  crates/victory-gpu/src/metal/reaping.rs; in tools/macos/metal-bridge.sh the
+  generated picture's place in time (VICTORY_FRAMEGEN_GLASS) and what is left out
+  of a jam (VICTORY_FRAMEGEN_JAM; the rule for a late frame is there after
+  WinMac #145);
+- v0.10.2, the idea alone: a watched block in smaller pieces, in
+  crates/victory-gpu/src/watch/subpages.rs; when a cut was of use, in
+  crates/victory-gpu/src/metal/governor.rs;
+- v0.9.1 (code, changed): bounds.rs in
+  crates/victory-shader/src/emit/bitcode/opt;
+- v0.10.2: a list's constants read early (VICTORY_EARLY_CONSTANTS), there from
+  WinMac #182;
+- the test for memory of the CPU alone (its METAL_LAZY_CPU_WRAPS), in
+  crates/victory-hle/src/modules/xmem.rs and
+  crates/victory-gpu/src/metal/lazy_sections.rs.
+The guards in crates/victory-loader/src/title_guards.rs come there in part from
+WinMac and others.
+
+Contains further parts of larp and larp-macos,
+https://git.gtahub.st/baghdady92usa/larp-macos (GPL-3.0-or-later):
+- 1d6b05b7 by gamingwithhomie: a bad packed block read once more, in
+  crates/victory-hle/src/modules/dstorage/reread.rs;
+- 15f42661 by gamingwithhomie: the title's shadow maps made smaller by drawing, in
+  crates/victory-loader/src/shadow_drawing.rs;
+- 7ee22266: a game that ended while its GPU queue hung, in
+  tools/macos/stuck-exit.sh;
+- d3ef0dae: the store of unpacked reads, in
+  crates/victory-hle/src/modules/dstorage/store.rs; the search for a place near
+  the title, in crates/victory-loader/src/detour.rs; the title's range allocator,
+  in range_allocator.rs beside it (there from VIctory-xmem #466 by vMohammad24);
+- 317dda4c: the recording threads (docs/CREDITS.md), in crates/victory-game/src/
+  record_threads.rs and record_threads_table.rs, apps/victory/src/
+  record_threads/, and after.rs, relocate.rs and replay.rs in
+  crates/victory-loader/src/; its places also in async_compute.rs there,
+  crates/victory-hle/src/modules/streamed_final.rs and
+  crates/victory-gpu/src/streamed.rs.
+- commits of parts named above: a pad's report sent again is e71c3325, a stick that
+  rests off centre 0048508b, a lock for each shared table of views 54abbad0, all by
+  gamingwithhomie; the bias of 16-bit depth (docs/CREDITS.md) is 93c1b0f8 by Logan.
+Two that larp names itself: the rule of VICTORY_FRAMEGEN_EVEN is there after
+PregantHIppo's larp-amd, and crates/victory-loader/src/batch_wait.rs goes back to
+larpcity/larp#2989.
+
+Contains further parts of vodka-macos, https://github.com/mathiash98/vodka-macos
+(GPL-3.0-or-later):
+- the order of the recording phases (there after larp-frontier), in
+  crates/victory-loader/src/phase_order.rs, and the three places of
+  phase_count.rs beside it;
+- the pipelines related to those a run drew with, by the rule alone (there after
+  frizzynero's Whiskey v0.1.1), in crates/victory-gpu/src/pipeline/related.rs;
+- 8-bit textures held wider, by its issue #53 alone (its code was not published), in
+  crates/victory-gpu/src/metal/wide_r8.rs;
+- the first lane's value, in crates/victory-shader/src/emit/lower/exchange.rs;
+- ee7f16f: the scenario run, in crates/victory-loader/src/rush.rs and rush/ and
+  crates/victory-hle/src/modules/gameinput_rush.rs, there adapted from PengVIn's
+  pengvin-loader (786830e6, copyright the PengVIn contributors,
+  GPL-3.0-or-later);
+- d16acab by skuzadev: the title's Sleep(0) while it records, in
+  crates/victory-hle/src/modules/sleep_zero.rs and sleep_yield.rs;
+- 1951ae2 and 31f7b40 by skuzadev, the finding alone: rings on concrete roads, in
+  crates/victory-gpu/src/road_normals.rs.
+The turn limit (docs/CREDITS.md) comes there from SAS CNF LARP LAUNCHER 1.4.2 by
+SASKOMANDO (3c3ed03, by way of larpcity/larp #3362); the frame generator there from
+larp-macos c97f36cc; the DualSense's effects and haptics there from
+lobomfz/VIctory-xmem#273; the vignette, the dark edges and the prompts' font there
+from Darner by TrustNo1.
+
+From skuza-oss/vodka by way of larp dde59866 (GPL-3.0-or-later): a path's end by
+Selene0623 (272d26f9), in crates/victory-hle/src/modules/files.rs, and a port of no
+queue, credited to Nik1313132 (8f6d27d9), in xasync.rs beside it.
+
+Contains further parts of macbox-gdk, https://github.com/srt54558/macbox-gdk
+(GPL-3.0-or-later; code, changed). By K+: 84d59a6, a7b3583, 97e8ef7, 69f8ec3,
+4f37e27, 7bf7c24, c6b97b8, 5fc4f60; by 0xjohnny: 9344fd0, 25076a8, 60c3ac4,
+68188b2, 7a267fd; by Eric Time: 960466e, f69e6ff; by usserwout: bf3b58a (#250); by
+Ahmet Dedeler: 1cbc567 (#171); by Kalyptos: cfec6bc (#268); by lukaskraic: 808ef1b
+(#367); by JPX97: b32e877 (#262):
+- the CPU's side of streaming: crates/victory-gpu/src/metal/streaming.rs,
+  texture.rs, memory.rs, queue.rs and unpaid.rs, watch.rs and resource.rs above
+  them, and crates/victory-formats/src/texture.rs;
+- numbers and lockstep: crates/victory-shader/src/emit/lower/fast_math.rs,
+  float_readers.rs, exchange.rs, buffer.rs and mac.rs, and bitcode.rs above them;
+- the converter's flags and passes merged: tools/macos/metal-bridge.sh;
+- the idea of the runtime's place among the cores (e02ecac, 3b15bbc by K+, and
+  vodka-macos e64c6ae): VICTORY_QOS in tools/macos/victory.sh.
+
+Older parts, there before ZverDVD or taken from ports of the same base; each file
+names its source, and GPL-3.0-or-later where it names a licence:
+- VIctory for macOS, https://github.com/pragyaangaur/VIctory-macOS: #419
+  (gdemontalivet), #436 (after Yumaste), #452, #462 (gdemontalivet), #466, #499,
+  #520, #586, #595 (hackgods), #805 (GDemay), in crates/victory-gpu/src/ and
+  crates/victory-shader/src/emit/;
+- avatarmanz/VIctory-7900XTX: ambient_estimate.rs, descriptor/ and
+  draw.rs in crates/victory-gpu/src/, crates/victory-loader/src/resolution.rs and
+  descriptor_sites.rs, crates/victory-shader/src/emit/lower/f64_cvt.rs and
+  f64_sum.rs;
+- Belobug's fork, VIctory-Belobug-AMD: ambient.rs, profile.rs, host/unwaited.rs
+  (but which waits are held there is after notmytempo) and pipeline/screen.rs in
+  crates/victory-gpu/src/,
+  crates/victory-shader/src/emit/lower/exchange.rs;
+- notmytempo by ryriiiigh: host/relay.rs, host/lander.rs, nmt_copies.rs,
+  nmt_pages.rs, nmt_tex.rs and indirect/dispatch_batch.rs in
+  crates/victory-gpu/src/, and in crates/victory-shader/src/emit/ bitcode/opt.rs,
+  lower/host16.rs and lower/quad_swap.rs;
+- 64bitMango's line: batch.rs, indirect.rs and watch.rs in
+  crates/victory-gpu/src/, crates/victory-shader/src/emit/lower/wide.rs;
+- trustno1-coder/VIctory-NVIDIA: #2389 (FIocker) and #2421 (steven-seagull27), in
+  crates/victory-shader/src/emit/lower/halves.rs and uav_order.rs; e878a2dd1, in
+  crates/victory-hle/src/modules/gameinput_mac.rs;
+- fxceless/victory-fork: descriptor/inline.rs and memory/pointer_pages.rs in
+  crates/victory-gpu/src/, crates/victory-loader/src/upscaler_patch.rs (#798),
+  crates/victory-shader/src/emit/lower/halves.rs (#497 there), and hyphennn's walk
+  without early exits, in crates/victory-shader/src/ir/walk.rs;
+- codec-d/cool_fox: ray_skip.rs and pipeline/library.rs in
+  crates/victory-gpu/src/;
+- VIctory-xmem df5e808, the places from ToLIManl/VIctory-Hydra ecbd78be7:
+  crates/victory-loader/src/detail.rs;
+- u4pak/VIctory-macOS 50e629b5: the second window's setting, and the pads of
+  tools/macos/patches-optional/winebus-xbox-ble.patch;
+  ZebeastSantaCruz83142069 976fd787c: crates/victory-loader/src/amd.rs;
+  nickorlabs #28 and #30: crates/victory-gpu/src/pipeline/library.rs and
+  crates/victory-shader/src/emit/lower.rs.
+
+Third-party material under other licences:
+- crates/victory-shader/src/gfx10/opcodes.rs: opcode names generated from Mesa
+  22.3.0; MIT, Copyright (c) 2018 Valve Corporation, notice kept in the file.
+- crates/victory-formats/src/texture.rs: tiling after AMD's addrlib as in Mesa;
+  MIT, Copyright (C) 2007-2026 Advanced Micro Devices, Inc., notice kept in the
+  file.
+- crates/victory-formats/src/xma.rs and xma/tables.rs: after FFmpeg's wmaprodec.c
+  and wmaprodata.h; LGPL-2.1-or-later, used under GPL-3.0-or-later.
+- crates/victory-shader/src/emit/lower/bvh.rs names AMD's GPURT and Mesa's RADV
+  as what it was written after.
+- tools/macos/patches/ and patches-optional/: changes to Wine,
+  LGPL-2.1-or-later, as Wine; wineserver-view-tree.patch is by UwUCammie
+  (fxceless/victory-fork#184).
+- tools/macos/patches-arm64/: changes to Wine 11.23, LGPL-2.1-or-later, as Wine;
+  each file names its author and where it is from: Zebediah Figura and Marc-Aurel
+  Zent (CodeWeavers), WinMac (sahib453, dartersfloss, Denis, Andres Piza Bueckmann,
+  mattvicemusic), HybridMac (bobaknabe), VIctory for macOS, and our own.
+- tools/macos/build-wine-arm64.sh: the list of Wine's parts and the configure line
+  after HybridMac's script of that name (bobaknabe, GPL-3.0-or-later); the start
+  program out of a release's archive after WinMac's fetch-arm64-loader.sh
+  (sahib453, GPL-3.0-or-later). tools/macos/start4k.c: after HybridMac's
+  tools/hybrid/wine.c (bobaknabe, GPL-3.0-or-later).
+- Not in here, downloaded by setup.sh: Wine 11.23 (LGPL-2.1-or-later) from
+  dl.winehq.org, and Wine's start program from MetalSharp Wine 16.0
+  (https://github.com/metalsharp/MetalSharp-Wine; Wine's own loader,
+  LGPL-2.1-or-later, signed by that project and used as it is published).
+- Nor is llvm-mingw 20261202 (https://github.com/mstorsjo/llvm-mingw; LLVM is
+  under Apache-2.0 with LLVM exceptions), which setup.sh downloads to build the
+  ARM64 victory.exe.
+
+What the compilers put into victory.exe and victory_metal.dll (not in here; in a
+program that is built, and so in a ready-made engine):
+- start-up code and libraries of mingw-w64 (https://www.mingw-w64.org), in every
+  one of them: from llvm-mingw in the ARM64 victory.exe, from Homebrew's
+  mingw-w64 in the others. Under the Zope Public License 2.1 and other permissive
+  terms, which ask that their notices go along with a program: they are in
+  tools/macos/licences/MinGW-w64-runtime.txt, word for word as that project
+  publishes them, and in an engine in MINGW-W64-LICENSE.txt;
+- parts of LLVM's compiler-rt, in the ARM64 one: Apache-2.0 with LLVM exceptions,
+  which let what a compiler puts into a program go without further notice;
+- parts of GCC's libgcc and libgcc_eh, in the x86-64 ones: GPL-3.0-or-later with
+  the GCC Runtime Library Exception 3.1;
+- the Rust packages Cargo.lock names, as far as they go into a program, and parts of
+  Rust's own library: MIT, Apache-2.0, BSD-3-Clause and other permissive terms.
+  Which they are, and their licences: tools/macos/licences/Rust-packages.txt
+  (written by tools/macos/rust-licences.py), in an engine RUST-LICENSES.txt.
+
+The last section: where the licences were read (27 December 2026). In a copy on
+the author's disk, each with the text of GPL version 3 in LICENSE and
+"GPL-3.0-or-later" in Cargo.toml: BareMetalVI 7ba21984, HybridMac 9921af4, WinMac
+1e07684 and ab1d7f8, Florida ab50149 and b47366f, larp-macos 7ee22266 and
+317dda4c, vodka-macos 5f3f4dd2 and 05f2b82, macbox-gdk 8747af9.
+No copy here, so the licence is as the projects above or our files state it, not
+read at its source: skuza-oss/vodka, larpcity/larp, larp-amd, larp-frontier,
+Darner, Whiskey, SAS CNF LARP LAUNCHER, VI-Patch, Coroq, and every project under
+"Older parts". PengVIn's notice was read in the files vodka-macos has from it.

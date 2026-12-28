@@ -5,15 +5,17 @@ public enum Lang: String, CaseIterable, Codable, Sendable {
     case ru = "ru"
     case ptBR = "pt-BR"
     case enGB = "en-GB"
+    case uk = "uk"
 
     public var locale: Locale { Locale(identifier: rawValue) }
 
-    /// The system's first preferred language when it is one of the three (any Portuguese is pt-BR, any
+    /// The system's first preferred language when it is one of the four (any Portuguese is pt-BR, any
     /// English en-GB), else en-GB.
     public static func system(_ preferred: [String] = Locale.preferredLanguages) -> Lang {
         guard let first = preferred.first?.lowercased() else { return .enGB }
         if first.hasPrefix("ru") { return .ru }
         if first.hasPrefix("pt") { return .ptBR }
+        if first == "uk" || first.hasPrefix("uk-") { return .uk }
         return .enGB
     }
 
@@ -61,7 +63,7 @@ public struct Loc {
         String(format: self(key), locale: lang.locale, arguments: args)
     }
 
-    /// A number as this language writes it (ru and pt-BR: decimal comma).
+    /// A number as this language writes it (all but en-GB: decimal comma).
     public func number(_ x: Double, fraction: Int) -> String {
         let f = NumberFormatter()
         f.locale = lang.locale

@@ -10,6 +10,8 @@ mod mips;
 // the title's streaming pager's entries compared with the image (the
 // replacement's first step: nothing is replaced).
 #[cfg(windows)]
+mod own_copy;
+#[cfg(windows)]
 mod pager;
 #[cfg(windows)]
 mod prebuild;
@@ -129,7 +131,20 @@ static ALLOC: victory_gpu::CountingAlloc = victory_gpu::CountingAlloc;
 #[global_allocator]
 static ALLOC: victory_alloc::Alloc = victory_alloc::Alloc;
 
-fn main() -> Result<()> {
+fn main() -> std::process::ExitCode {
+    // An error that ends the program, as `main` would print it itself, but
+    // with the home folder as `~`, like the rest of the log.
+    match program() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            let error = format!("Error: {error:?}");
+            eprintln!("{}", victory_core::logging::tilde(&error));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn program() -> Result<()> {
     victory_core::logging::init("info");
     // mac (`VICTORY_ENV_READS=1`, log only; nothing without it): which variables the program reads from here on.
     victory_hle::env_reads::install();

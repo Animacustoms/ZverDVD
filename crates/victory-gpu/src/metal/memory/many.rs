@@ -147,6 +147,8 @@ pub(crate) fn unwrap_many(ranges: &[(usize, usize)]) -> Vec<Option<u64>> {
     if crate::metal::metal().is_none() {
         return vec![None; ranges.len()];
     }
+    // mac (`VICTORY_METAL_SUBMIT_AHEAD=1`): as in [`unwrap_deferred`].
+    crate::metal::submit_ahead::drain(crate::metal::submit_ahead::Why::Unmap);
     SAID[said::GO_HOLDS].fetch_add(1, Ordering::Relaxed);
     SAID[said::GO_VIEWS].fetch_add(ranges.len() as u64, Ordering::Relaxed);
     let (removed, full, taken) = {

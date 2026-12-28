@@ -4,17 +4,25 @@
 # fonts and SDL2 for game controllers (without it Wine's HID bus drops them).
 # Homebrew on Apple Silicon only ships arm64 builds, which an x86_64 Wine
 # cannot load. The prefix path must have no spaces in it.
+# With arm64 as the second argument: FreeType and SDL2 alone, for the ARM64 Wine
+# (build-wine-arm64.sh), which is built without the others. With --fetch as the
+# third only the downloads, compared with their sums; it needs no Homebrew.
 set -eu
 PREFIX="$1"
+ARCH="${2:-x86_64}"
+[[ $ARCH == (x86_64|arm64) ]] || { echo "build-deps.sh <prefix> [x86_64|arm64] [--fetch]" >&2; exit 2; }
+FETCH="${3:-}"
+[[ -z $FETCH || $FETCH == --fetch ]] || { echo "build-deps.sh <prefix> [x86_64|arm64] [--fetch]" >&2; exit 2; }
 SRC="${PREFIX:h}/deps-src"
 WORK="${PREFIX:h}/deps-build"
+[[ $ARCH == x86_64 ]] || WORK+="-$ARCH"
 BREW="${HOMEBREW_PREFIX:-/opt/homebrew}"
 JOBS="$(sysctl -n hw.ncpu)"
-. "${0:A:h}/native-build-tools.sh"
+[[ -n $FETCH ]] || . "${0:A:h}/native-build-tools.sh"
 x86() { arch -x86_64 /usr/bin/env PATH="$NATIVE_TOOLS:$BREW/opt/bison/bin:$BREW/opt/flex/bin:$BREW/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"; }
 
-if [[ -f $PREFIX/lib/libgnutls.30.dylib && -f $PREFIX/lib/libfreetype.6.dylib && -f $PREFIX/lib/libSDL2-2.0.0.dylib ]]; then
-  echo "libraries already built"
+if [[ ( $ARCH == arm64 || -f $PREFIX/lib/libgnutls.30.dylib ) && -f $PREFIX/lib/libfreetype.6.dylib && -f $PREFIX/lib/libSDL2-2.0.0.dylib ]]; then
+  [[ -n $FETCH ]] || echo "libraries already built"
   exit 0
 fi
 
@@ -26,7 +34,9 @@ DEPS=(
   "freetype-2.14.3.tar.xz 36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f https://download.savannah.gnu.org/releases/freetype https://downloads.sourceforge.net/project/freetype/freetype2/2.14.3 https://mirrors.sarata.com/non-gnu/freetype"
   "SDL2-2.32.10.tar.gz 5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165 https://github.com/libsdl-org/SDL/releases/download/release-2.32.10 https://www.libsdl.org/release"
 )
-mkdir -p "$SRC" "$WORK"
+[[ $ARCH == x86_64 ]] || DEPS=(${(M)DEPS:#(freetype|SDL2)-*})
+mkdir -p "$SRC"
+[[ -n $FETCH ]] || mkdir -p "$WORK"
 # Each tarball is tried from every mirror in turn, and a broken download is
 # resumed. The checksum decides what is kept, so a mirror cannot change it.
 for entry in $DEPS; do
@@ -42,8 +52,9 @@ for entry in $DEPS; do
     rm -f "$file"
   done
   (( ok )) || { echo "could not download $name from any mirror" >&2; exit 1; }
-  tar -xf "$file" -C "$WORK"
+  [[ -n $FETCH ]] || tar -xf "$file" -C "$WORK"
 done
+[[ -z $FETCH ]] || exit 0
 
 common=(--host=x86_64-apple-darwin --build=aarch64-apple-darwin --prefix="$PREFIX")
 export CC="clang -arch x86_64" CXX="clang++ -arch x86_64"
@@ -59,12 +70,20 @@ build() {
       && x86 make -j"$JOBS" > make.log 2>&1 && x86 make install > install.log 2>&1 ) \
     || { echo "building ${dir:t} failed, see the logs in $dir" >&2; exit 1; }
 }
+if [[ $ARCH == arm64 ]]; then
+  # The options are those below; what differs is that nothing runs under Rosetta and only macOS's own tools are found.
+  common=(--host=aarch64-apple-darwin --build=aarch64-apple-darwin --prefix="$PREFIX")
+  export CC="clang -arch arm64" CXX="clang++ -arch arm64" MACOSX_DEPLOYMENT_TARGET=26.0 PKG_CONFIG=false
+  unset PKG_CONFIG_PATH CPPFLAGS LDFLAGS M4
+  x86() { env PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"; }
+else
 build libgmp.10.dylib gmp-6.3.0 --disable-assembly --enable-shared --enable-static
 build libnettle.8.dylib nettle-3.10 --disable-documentation --disable-assembler --enable-shared --enable-static
 build libgnutls.30.dylib gnutls-3.8.13 --with-included-libtasn1 --with-included-unistring --without-p11-kit \
   --disable-doc --disable-tests --disable-tools --without-idn --without-brotli --without-zstd \
   --disable-guile --disable-cxx --disable-nls --disable-libdane --disable-openssl-compatibility \
   --disable-hardware-acceleration --enable-shared --enable-static=no
+fi
 build libfreetype.6.dylib freetype-2.14.3 --without-harfbuzz --without-png --without-bzip2 --without-brotli
 # Wine's HID bus uses only SDL's game controller, joystick and haptic parts.
 build libSDL2-2.0.0.dylib SDL2-2.32.10 --disable-audio --disable-video --disable-render

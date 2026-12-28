@@ -65,7 +65,7 @@ pub fn run(
         switches.sort();
         println!("switches       {} VICTORY_ variables in this process's environment", switches.len());
         for (name, value) in &switches {
-            println!("switch         {name}={value}");
+            println!("switch         {name}={}", victory_core::logging::tilde(value));
         }
     }
     if execute {
@@ -89,7 +89,7 @@ pub fn run(
     // reads go by a pthread key of the Metal bridge's, given here, before the image is loaded and
     // before the threads that run its code start.
     if victory_loader::tls_direct_asked() {
-        match victory_gpu::metal_tls_key().map(|key| (key, victory_loader::set_tls_direct_key(key))) {
+        match victory_gpu::metal_tls_key().map(|key| (key, victory_loader::set_tls_direct_key(key, victory_gpu::crossarch()))) {
             Some((key, Ok(()))) => tracing::info!(key, "VICTORY_TLS_DIRECT: the Metal bridge's key is given to the loader"),
             Some((key, Err(why))) => tracing::warn!(key, "VICTORY_TLS_DIRECT: the key is not used ({why}); the reads keep their thunks"),
             None => tracing::warn!("VICTORY_TLS_DIRECT: no key (it is the Metal bridge's: VICTORY_GPU=metal, and its library of this build); the reads keep their thunks"),
@@ -176,6 +176,15 @@ pub fn run(
         }
         Some(Err(e)) => anyhow::bail!("{e}"),
     };
+    // mac, log only: how often what serves the added threads calls our code;
+    // only with `VICTORY_THREAD_CROSSINGS=1`.
+    #[cfg(windows)]
+    if let Some(line) = victory_loader::crossings::at_start(
+        std::env::var(victory_loader::crossings::SWITCH).ok().as_deref(),
+        record_threads_added,
+    ) {
+        println!("record threads {line}");
+    }
     // mac (`VICTORY_RECORD_THREADS=check`, log only; off unless set): whether
     // the fork's table for more recording threads fits this image, looked at
     // here, before any patch, and again before the title starts.
@@ -320,6 +329,21 @@ pub fn run(
     if victory_gpu::memory_count_on() {
         println!("memory count   on (VICTORY_MEMORY_COUNT=1): {}", victory_alloc::line());
         victory_gpu::memory_count_our_heap(victory_alloc::line, victory_alloc::large_line);
+    }
+    // mac: `VICTORY_OWN_COPY=1`: the program's copies are its own functions.
+    #[cfg(all(windows, feature = "mimalloc", not(feature = "diagnostics")))]
+    if victory_alloc::own_copy() {
+        #[cfg(not(target_arch = "arm64ec"))]
+        println!("own copy       on (VICTORY_OWN_COPY=1): memcpy, memmove, memset and memcmp are the program's own");
+        // (The native ARM64 build: for the program's own code, in ARM64 code; the title's are the line below.)
+        #[cfg(target_arch = "arm64ec")]
+        println!("own copy       on (VICTORY_OWN_COPY=1) for the program's own code: its memcpy, memmove, memset and memcmp are ARM64 code of its own, not the C library's (VICTORY_OWN_COPY_OURS=0 leaves them the library's)");
+    }
+    // mac, the native ARM64 build: with `VICTORY_OWN_COPY=1` the title's own copies are x86-64 code of ours. Before its
+    // imports are bound.
+    #[cfg(windows)]
+    if let Some(line) = crate::own_copy::at_start() {
+        println!("own copy       {line}");
     }
     // The title's output size, render scale and upscaler (`VICTORY_OUTPUT`,
     // `VICTORY_RENDER_SCALE`/`VICTORY_RENDER_SIZE`, `VICTORY_UPSCALER`,
@@ -600,6 +624,232 @@ pub fn run(
     } {
         println!("scenario run   {line}");
     }
+    // macOS port: four busy places of the title's own code rewritten
+    // (victory_loader::hot_code, from WinMac); only with `VICTORY_HOT_CODE`.
+    // After every patch above, whose checks see the title's bytes.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    for line in unsafe {
+        victory_loader::hot_code::at_start(
+            std::env::var(victory_loader::hot_code::SWITCH).ok().as_deref(),
+            &hash,
+            image.base(),
+            image.info().size_of_image,
+        )
+    } {
+        println!("hot code       {line}");
+    }
+    // macOS port: the table of a path search emptied by its entries
+    // (victory_loader::path_table, from WinMac); only with `VICTORY_PATH_TABLE=1`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::path_table::at_start(
+            std::env::var(victory_loader::path_table::SWITCH).ok().as_deref(),
+            image.base(),
+            image.info().size_of_image as usize,
+        )
+    } {
+        println!("path table     {line}");
+    }
+    // macOS port: what goes into the title's far shadow maps
+    // (victory_loader::shadow_far, after WinMac); only with `VICTORY_SHADOW_FAR`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::shadow_far::at_start(
+            std::env::var(victory_loader::shadow_far::SWITCH).ok().as_deref(),
+            image.base(),
+            image.info().size_of_image as usize,
+        )
+    } {
+        println!("shadow maps    {line}");
+    }
+    // macOS port: five faults of the title's own mended
+    // (victory_loader::title_guards, after Florida and WinMac); each only
+    // with its own switch.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    for line in unsafe {
+        victory_loader::title_guards::at_start(|name| std::env::var(name).ok(), image.base(), image.info().size_of_image as usize)
+    } {
+        println!("title guard    {line}");
+    }
+    // macOS port: more room in the title's pool of draw records
+    // (victory_loader::record_pool, after Florida); only with
+    // `VICTORY_RECORD_POOL=<records>`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::record_pool::at_start(
+            std::env::var(victory_loader::record_pool::SWITCH).ok().as_deref(),
+            image.base(),
+            image.info().size_of_image as usize,
+        )
+    } {
+        println!("record pool    {line}");
+    }
+    // macOS port: the title's list of visible objects stops before its end
+    // (victory_loader::instance_list, after larp); only with
+    // `VICTORY_INSTANCE_LIST=1`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::instance_list::at_start(
+            std::env::var(victory_loader::instance_list::SWITCH).ok().as_deref(),
+            image.base(),
+            image.info().size_of_image as usize,
+        )
+    } {
+        println!("object list    {line}");
+    }
+    // macOS port: the title gives its sound lock back where it has no sound
+    // device (victory_loader::silent_lock, after larp); only with
+    // `VICTORY_SILENT_LOCK=1`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::silent_lock::at_start(
+            std::env::var(victory_loader::silent_lock::SWITCH).ok().as_deref(),
+            image.base(),
+            image.info().size_of_image as usize,
+        )
+    } {
+        println!("silent lock    {line}");
+    }
+    // macOS port: more of the title's own faults mended
+    // (victory_loader::more_guards, after larp); each only with its own
+    // switch.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    for line in unsafe {
+        victory_loader::more_guards::at_start(|name| std::env::var(name).ok(), image.base(), image.info().size_of_image as usize)
+    } {
+        println!("title guard    {line}");
+    }
+    // macOS port: the slots of the title's view pool from their return on
+    // (victory_gpu::slot_return, after larp and vodka); only with
+    // `VICTORY_SLOT_RETURN=count` or `=1`.
+    #[cfg(windows)]
+    if let Some(mode) = victory_gpu::slot_return::wanted(std::env::var(victory_gpu::slot_return::SWITCH).ok().as_deref()) {
+        use victory_gpu::slot_return;
+        let hooks = victory_loader::view_slots::Hooks {
+            take_back: slot_return::TAKE_BACK,
+            take_back_was: &slot_return::TAKE_BACK_WAS,
+            give: slot_return::GIVE,
+            give_was: &slot_return::GIVE_WAS,
+        };
+        let placed = mode.and_then(|mode| {
+            slot_return::begin(mode);
+            // SAFETY: the image is mapped as its info says; no title thread runs yet.
+            unsafe { victory_loader::view_slots::place(image.base(), image.info().size_of_image as usize, &hooks) }.map(|()| mode)
+        });
+        match placed {
+            Ok(mode) => println!("title guard    {}: on ({mode:?})", slot_return::SWITCH),
+            Err(why) => println!("title guard    {}: not applied: {why}", slot_return::SWITCH),
+        }
+    }
+    // macOS port: the title's frame allocator without its divisions
+    // (victory_loader::frame_alloc, from WinMac); only with
+    // `VICTORY_FRAME_ALLOC=1`. After the title guards: `VICTORY_EARLY_CONSTANTS`
+    // compares this function's code with the title's before it goes in, and
+    // would refuse with ours at its start.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::frame_alloc::at_start(
+            std::env::var(victory_loader::frame_alloc::SWITCH).ok().as_deref(),
+            image.base(),
+            image.info().size_of_image as usize,
+        )
+    } {
+        println!("frame allocator {line}");
+    }
+    // macOS port: the far corners of the title's full-detail area in 64-bit
+    // floats (victory_loader::cull_area, from WinMac); only with
+    // `VICTORY_CULL_AREA_FIX=1`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::cull_area::at_start(
+            std::env::var(victory_loader::cull_area::SWITCH).ok().as_deref(),
+            image.base(),
+            image.info().size_of_image as usize,
+        )
+    } {
+        println!("cull area      {line}");
+    }
+    // macOS port: the title's shadow maps made smaller by drawing
+    // (victory_loader::shadow_drawing, after larp); only with
+    // `VICTORY_SHADOW_BY_DRAWING=1`. With one of its two edits in the title
+    // must not start.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::shadow_drawing::at_start(
+            std::env::var(victory_loader::shadow_drawing::SWITCH).ok().as_deref(),
+            image.base(),
+            image.info().size_of_image as usize,
+        )
+    }
+    .map_err(anyhow::Error::msg)?
+    {
+        println!("shadow drawing {line}");
+    }
+    // macOS port, log only: the recording of the title's render phases timed;
+    // only with `VICTORY_PHASE_COUNT=1`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::phase_count::at_start(
+            std::env::var(victory_loader::phase_count::SWITCH).ok().as_deref(),
+            &hash,
+            image.base(),
+            image.info().size_of_image,
+        )
+    } {
+        println!("render phases  {line}");
+    }
+    // macOS port, log only: how the water pass falls around the turn of its
+    // disturbers' banks; only with `VICTORY_WATER_ORDER=probe`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::water_order::at_start(
+            std::env::var(victory_loader::water_order::SWITCH).ok().as_deref(),
+            &hash,
+            image.base(),
+            image.info().size_of_image,
+        )
+    } {
+        println!("water order    {line}");
+    }
+    // macOS port: the long phases first, and the recording threads woken once
+    // the queue is filled; only with `VICTORY_PHASE_ORDER` or
+    // `VICTORY_PHASE_WAKE`. After the count, which has one of its calls.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::phase_order::at_start(
+            std::env::var(victory_loader::phase_order::ORDER).ok().as_deref(),
+            std::env::var(victory_loader::phase_order::WAKE).ok().as_deref(),
+            &hash,
+            image.base(),
+            image.info().size_of_image,
+            victory_loader::phase_count::placed(),
+        )
+    } {
+        println!("render phases  {line}");
+    }
+    // macOS port: the mouse straight to the camera, the menus and the map
+    // (victory_hle::mouse, from Florida); only with `VICTORY_MOUSE=direct`.
+    // After every patch above, and after the scenario, beside which it is
+    // nobody's.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    for line in unsafe { victory_hle::mouse::at_start(&hash, image.base(), image.info().size_of_image as usize, &cfg.data_dir) } {
+        println!("mouse          {line}");
+    }
     let resolver = HleResolver::new(if strict {
         HostPolicy::none()
     } else {
@@ -614,7 +864,7 @@ pub fn run(
     println!(
         "title          {:08X}, storage {} ({} MB)",
         title.id,
-        storage.display(),
+        victory_core::logging::tilde(&storage.display().to_string()),
         title.storage_bytes >> 20
     );
     // The console's fixed drives: the package as `G:`, temporary files `T:`.
@@ -649,7 +899,7 @@ pub fn run(
             title_dir.display(),
             if absent.len() == 1 { "it" } else { "them" },
         );
-        println!("missing dlls   {message}");
+        println!("missing dlls   {}", victory_core::logging::tilde(&message));
         // None of their imports can be bound, so the title stops at its first
         // call into one (Grand Theft Auto VI 1.0.2.1 at +0x2237178 during
         // System Init, #930) with nothing saying why. Stubs only if asked for.
@@ -690,11 +940,14 @@ pub fn run(
         return Ok(0);
     }
     victory_loader::report_crashes();
+    #[cfg(windows)]
+    victory_gpu::stack::prepare();
     victory_loader::log_crashes_to(temp.with_file_name("crashes.log"));
     victory_hle::runtime::use_console_timers();
     if guard_lookup {
         victory_loader::probe_guard::watch();
     }
+    victory_loader::title_guards::watch();
     // macOS port: the title's pools of buildings and objects in the log
     // (victory_loader::pool_watch); off unless asked for.
     if victory_loader::pool_watch::watch_wanted(
@@ -734,7 +987,7 @@ pub fn run(
         dlls.iter().map(|(name, dll)| (name.as_str(), dll.base(), dll.info().size_of_image as usize)),
     );
     if let Some(line) = victory_gpu::profile::start(titled) {
-        println!("profile        {line}");
+        println!("profile        {}", victory_core::logging::tilde(&line));
     }
     // mac (`VICTORY_RECORD_THREADS=check`): the second look, after every
     // patch placed at start-up.
@@ -1074,6 +1327,16 @@ mod absent_tests {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    /// Both fixes read the title's frame allocator, and the second changes
+    /// its first bytes: `VICTORY_EARLY_CONSTANTS` must have compared them by
+    /// then, or it says "not applied".
+    #[test]
+    fn the_guards_look_at_the_frame_allocator_before_it_is_changed() {
+        let text = include_str!("run.rs");
+        let at = |call: &str| text.find(call).unwrap_or_else(|| panic!("{call} is not called"));
+        assert!(at("victory_loader::title_guards::at_start(") < at("victory_loader::frame_alloc::at_start("));
+    }
+
     #[test]
     fn nested_packages_are_found() {
         let dir = std::env::temp_dir().join(format!("victory-nested-{}", std::process::id()));
@@ -1106,6 +1369,7 @@ mod tests {
 
     #[test]
     fn cpu_feature_check_matches_host() {
+        #[cfg(target_arch = "x86_64")]
         let skip = std::env::var(super::SKIP_CPU_CHECK_ENV).ok();
         #[cfg(target_arch = "x86_64")]
         let expected_ok =

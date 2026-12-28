@@ -51,7 +51,7 @@ pub(crate) fn on() -> bool {
 }
 
 /// A pipeline's (pixel, vertex or mesh) shader hashes, 0 for none.
-type ShaderHashes = (u64, u64);
+pub(crate) type ShaderHashes = (u64, u64);
 
 /// A list as the counter sees it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -199,7 +199,7 @@ pub(crate) fn draw(list: This) {
 }
 
 /// A pipeline's (pixel, vertex or mesh) shader hashes, 0 for none.
-fn shaders(pipeline: This) -> ShaderHashes {
+pub(crate) fn shaders(pipeline: This) -> ShaderHashes {
     let hash = |stages: &[&str]| {
         stages
             .iter()

@@ -41,31 +41,33 @@
 set -e
 wine=$1
 name=${2:-ZverDVD Game}
+# A path as it is told: what is said here goes to the log, which has "~" for the home folder (as in victory.sh).
+told() { case "${HOME:+$1}" in "$HOME"/*) printf '%s\n' "~/${1#"$HOME"/}" ;; *) printf '%s\n' "$1" ;; esac; }
 [ -n "$wine" ] || { echo "usage: game-app.sh <wine> [<name>]" >&2; exit 1; }
 case "$name" in
     */*|.*|'') echo "game-app.sh: not a bundle name: $name" >&2; exit 1 ;;
 esac
 cd "$(dirname "$0")/../.."
 root=$PWD
-installed=$(cd "$(dirname "$wine")/.." && pwd -P) || { echo "game-app.sh: no Wine at $wine" >&2; exit 1; }
-[ -f "$installed/lib/wine/x86_64-unix/ntdll.so" ] || { echo "game-app.sh: no ntdll.so in $installed/lib/wine/x86_64-unix" >&2; exit 1; }
+installed=$(cd "$(dirname "$wine")/.." && pwd -P) || { echo "game-app.sh: no Wine at $(told "$wine")" >&2; exit 1; }
+[ -f "$installed/lib/wine/x86_64-unix/ntdll.so" ] || { echo "game-app.sh: no ntdll.so in $(told "$installed")/lib/wine/x86_64-unix" >&2; exit 1; }
 mkdir -p "$root/target"
 # A clone needs both on one volume (cp -c would copy every byte otherwise, without a word).
 if [ "$(stat -f %d "$installed")" != "$(stat -f %d "$root/target")" ]; then
-    echo "game-app.sh: $installed and $root/target are on two volumes: no clones, no bundle" >&2
+    echo "game-app.sh: $(told "$installed") and $(told "$root")/target are on two volumes: no clones, no bundle" >&2
     exit 1
 fi
 # The copy the bundle is made from, named by the list of Wine's files (sizes, times of writing, names).
 list=$(cd "$installed" && find . \( -type f -o -type l \) -exec stat -f '%z %m %N' {} + | LC_ALL=C sort | cksum | cut -d' ' -f1)
 prefix="$root/target/wine-app-$list"
 if [ ! -f "$prefix/lib/wine/x86_64-unix/ntdll.so" ]; then
-    cp -cRp "$installed" "$prefix.new.$$" && mv "$prefix.new.$$" "$prefix" || { echo "game-app.sh: cannot clone $installed into $prefix" >&2; exit 1; }
-    echo "game-app.sh: a copy of $installed (clones) is at $prefix" >&2
+    cp -cRp "$installed" "$prefix.new.$$" && mv "$prefix.new.$$" "$prefix" || { echo "game-app.sh: cannot clone $(told "$installed") into $(told "$prefix")" >&2; exit 1; }
+    echo "game-app.sh: a copy of $(told "$installed") (clones) is at $(told "$prefix")" >&2
     for old in "$root"/target/wine-app-*; do
         [ "$old" != "$prefix" ] && [ -d "$old" ] || continue
         case "$old" in
-            *.new.*) echo "game-app.sh: a copy that was not finished stays at $old (an earlier run was cut short; nothing uses it)" >&2 ;;
-            *) echo "game-app.sh: an older copy stays at $old (nothing uses it now)" >&2 ;;
+            *.new.*) echo "game-app.sh: a copy that was not finished stays at $(told "$old") (an earlier run was cut short; nothing uses it)" >&2 ;;
+            *) echo "game-app.sh: an older copy stays at $(told "$old") (nothing uses it now)" >&2 ;;
         esac
     done
 fi
@@ -79,7 +81,7 @@ for f in "$unix"/*; do
     [ -f "$f" ] || continue
     to="$macos/$(basename "$f")"
     if [ ! -f "$to" ] || [ -L "$to" ] || [ "$(stat -f '%z %m' "$to")" != "$(stat -f '%z %m' "$f")" ]; then
-        cp -cp "$f" "$to.new.$$" && mv -f "$to.new.$$" "$to" || { echo "game-app.sh: cannot clone $f into $macos" >&2; exit 1; }
+        cp -cp "$f" "$to.new.$$" && mv -f "$to.new.$$" "$to" || { echo "game-app.sh: cannot clone $(told "$f") into $(told "$macos")" >&2; exit 1; }
     fi
 done
 link() { [ "$(readlink "$2" 2>/dev/null)" = "$1" ] || ln -sfn "$1" "$2"; }

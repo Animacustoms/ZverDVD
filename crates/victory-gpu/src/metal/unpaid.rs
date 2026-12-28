@@ -75,6 +75,11 @@ impl Pays {
     }
 }
 
+/// Whether this thread is in one.
+pub(super) fn pays() -> bool {
+    PAYS.get() > 0
+}
+
 impl Drop for Pays {
     fn drop(&mut self) {
         PAYS.set(PAYS.get() - 1);
@@ -127,6 +132,43 @@ pub(super) fn waited(started: Instant, paid: bool) {
     }
 }
 
+/// `VICTORY_MARKS_CHECKED=1` (off by default): whether the mark of `bytes` (4
+/// or 8) at `at` may be stored: its memory can be read. The kernel is asked,
+/// by a copy of those bytes, so that a list submitted after the title let the
+/// memory go (above, "Not closed") loses its mark and does not fault. The
+/// store itself stays the one store it is: the title may be reading the word,
+/// and a copy into it might come in halves, or be refused by a page that is
+/// only guarded against writes. Memory mapped anew meanwhile is not told
+/// apart. Without the switch, always.
+pub(super) fn mark_lands(at: u64, bytes: usize) -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_MARKS_CHECKED").as_deref() == Ok("1");
+        if on {
+            tracing::info!("VICTORY_MARKS_CHECKED=1: a list's marks go only to memory that is there");
+        }
+        on
+    });
+    !on || mark_lands_checked(at, bytes)
+}
+
+fn mark_lands_checked(at: u64, bytes: usize) -> bool {
+    let mut old = [0u8; 8];
+    MARKS[0].fetch_add(1, Relaxed);
+    if crate::host::read_into(at as *const u8, &mut old[..bytes.min(8)]) {
+        return true;
+    }
+    MARKS[1].fetch_add(1, Relaxed);
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.fetch_add(1, Relaxed) < 10 {
+        tracing::warn!(address = format_args!("{at:#x}"), bytes, "metal: a list's mark was left out: no memory there (VICTORY_MARKS_CHECKED=1)");
+    }
+    false
+}
+
+/// Marks asked for with the switch, and those left out.
+static MARKS: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// The line every 5 s; from the submitting thread (`queue::execute`).
 pub(super) fn report() {
     static LAST: Mutex<Option<(Instant, u64)>> = Mutex::new(None);
@@ -141,6 +183,10 @@ pub(super) fn report() {
         frame.saturating_sub(from).max(1)
     };
     let take = |n: &AtomicU64| n.swap(0, Relaxed);
+    let (marks, out) = (take(&MARKS[0]), take(&MARKS[1]));
+    if marks != 0 {
+        tracing::info!("marks checked (5 s, {frames} frames; VICTORY_MARKS_CHECKED=1): {marks}, left out for want of memory {out}");
+    }
     tracing::info!(
         "paid before unmap (5 s, {frames} frames; VICTORY_PAID_BEFORE_UNMAP={}): unmappings looked at {}, that met our writes to come {} \
          (marks of 4 or 8 bytes {}, copies {}); waited {} times, {:.3} ms a frame, the longest {:.1} ms, given up {}; not waited: on the threads that \
@@ -157,4 +203,35 @@ pub(super) fn report() {
         take(&OWN),
         take(&LATE),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `VICTORY_MARKS_CHECKED=1`: a mark goes to memory that is there, one
+    /// guarded against writes too (whoever guards it answers the fault), and
+    /// to none that is reserved alone.
+    #[cfg(windows)]
+    #[test]
+    fn a_mark_goes_only_to_memory_that_is_there() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, PAGE_READONLY, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect};
+        const BLOCK: usize = 64 << 10;
+        // SAFETY: a fresh reservation of two blocks, the first committed; nothing else knows of it.
+        unsafe {
+            let base = VirtualAlloc(std::ptr::null(), 2 * BLOCK, MEM_RESERVE, PAGE_NOACCESS).cast::<u8>();
+            assert!(!base.is_null());
+            assert!(!VirtualAlloc(base.cast(), BLOCK, MEM_COMMIT, PAGE_READWRITE).is_null());
+            let at = base as u64;
+            assert!(mark_lands_checked(at, 8) && mark_lands_checked(at + 12, 4) && mark_lands_checked(at + BLOCK as u64 - 8, 8));
+            assert!(!mark_lands_checked(at + BLOCK as u64, 8) && !mark_lands_checked(at + BLOCK as u64 + 0x100, 4));
+            let mut was = 0;
+            assert_ne!(VirtualProtect(base.cast(), BLOCK, PAGE_READONLY, &mut was), 0);
+            assert!(mark_lands_checked(at, 8));
+            assert_ne!(VirtualFree(base.cast(), 0, MEM_RELEASE), 0);
+        }
+        if std::env::var("VICTORY_MARKS_CHECKED").is_err() {
+            assert!(mark_lands(1, 8), "without the switch nothing is asked");
+        }
+    }
 }

@@ -21,21 +21,21 @@ fn program(whole: bool) -> Vec<u32> {
     let mut w = vec![
         0xBE84_0300, // s_mov_b32 s4, s0
         0xBE85_0380, // s_mov_b32 s5, 0
+        // (Among the loads, the sampler at s8 word by word: border, transparent
+        // black, levels 0-12, linear filters.)
         0xF40C_0302,
         0xFA00_0000, // s_load_dwordx8 s[12:19], s[4:5], 0x0
-        0xF408_0502,
-        0xFA00_0020, // s_load_dwordx4 s[20:23], s[4:5], 0x20
-        0xF408_0A02,
-        0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
-        // The culling shaders' sampler: border, transparent black, levels
-        // 0-12, linear filters.
-        0xB008_01B6, // s_movk_i32 s8, 0x1b6
         0xBE89_03FF,
         0x00C0_0000, // s_mov_b32 s9, 0xc00000
+        0xF408_0502,
+        0xFA00_0020, // s_load_dwordx4 s[20:23], s[4:5], 0x20
+        0xBE8B_0380, // s_mov_b32 s11, 0
+        0xF408_0A02,
+        0xFA00_0040, // s_load_dwordx4 s[40:43], s[4:5], 0x40
+        0xB008_01B6, // s_movk_i32 s8, 0x1b6
+        0x3420_0084, // v_lshlrev_b32 v16, 4, v0
         0xBE8A_03FF,
         0x1850_0000, // s_mov_b32 s10, 0x18500000
-        0xBE8B_0380, // s_mov_b32 s11, 0
-        0x3420_0084, // v_lshlrev_b32 v16, 4, v0
         0x1628_00B0, // v_mul_u32_u24 v20, 48, v0
         0xBF8C_C07F, // s_waitcnt lgkmcnt(0)
         0xE038_1000,

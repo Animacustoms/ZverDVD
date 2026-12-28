@@ -186,7 +186,8 @@ impl Shader {
     }
 
     fn with_hash(stage: &'static str, bytes: &[u8], digest: blake3::Hash) -> Shader {
-        // mac: the one program `VICTORY_ROAD_NORMAL_BIAS` changes keeps its
+        // mac: the one program `VICTORY_ROAD_NORMAL_BIAS` and
+        // `VICTORY_ROAD_GRADIENTS` change keeps its
         // changed container and that one's full hash (what is translated, cached
         // and spilled goes by it) under the title's short one.
         #[cfg(any(windows, test))]
@@ -219,6 +220,14 @@ impl Shader {
             options: Some(options),
             ..Shader::new(stage, bytes)
         })
+    }
+
+    /// What a pipeline translates for `bytes` passed as its `stage` program: the
+    /// container kept, its full hash and the options.
+    #[cfg(all(test, windows))]
+    pub(crate) fn asked_for(stage: &'static str, bytes: &[u8]) -> (Vec<u8>, [u8; 32], victory_shader::emit::Options) {
+        let shader = Shader::new(stage, bytes);
+        (shader.console_container(), shader.full_hash, shader.options())
     }
 
     #[cfg(all(test, windows))]
@@ -254,7 +263,7 @@ impl Translated {
 #[cfg(windows)]
 impl Shader {
     /// The title's container, while it is kept or from disk; empty if gone.
-    fn console_container(&self) -> Vec<u8> {
+    pub(crate) fn console_container(&self) -> Vec<u8> {
         let mut c = self.container.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if c.is_empty()
             && let (Some(full), Some(dir)) = (self.spilled.get(), SPILL_DIR.get())
@@ -280,6 +289,8 @@ impl Shader {
             crate::mac_switches::Second::NoFence => options.own_reads = true,
             crate::mac_switches::Second::Slots | crate::mac_switches::Second::SlotsAll => options.halves_site_slots = true,
             crate::mac_switches::Second::Bounds => options.store_guard_all = true,
+            crate::mac_switches::Second::Clean => options.shader_clean = crate::mac_switches::shader_clean(),
+            crate::mac_switches::Second::Pairs => options.lane_pairs = true,
         }
         let translate = || crate::shader_cache::host_shader_with(&container, options).0;
         let made = if which == crate::mac_switches::Second::SlotsAll { crate::mac_switches::with_site_slots_rest(translate) } else { translate() }?;
@@ -291,9 +302,12 @@ impl Shader {
     /// what hangs on its stage.
     fn options(&self) -> victory_shader::emit::Options {
         let mut options = self.options.unwrap_or_else(crate::translation_options);
-        // mac: a compute program built without bounds checks guards its writes.
-        options.store_guard_all = self.stage == "compute" && crate::mac_switches::nobounds_all_hash(&self.hash);
-        options
+        // mac (`VICTORY_DECIDED_SELECTS` with a list; on already with `=1`):
+        // here and not among `shader_cache`'s other lists, for that file's text
+        // is part of every translation's key: a line more there, and all of
+        // them are made anew, with the switch or without.
+        options.decided_selects |= crate::mac_switches::decided_selects_for(&self.hash);
+        crate::shader_cache::first_options(self.stage == "compute", &self.hash, options)
     }
 
     /// mac (`VICTORY_METAL_RECT_VERTEX=1`): vertex program `self` translated to
@@ -517,6 +531,10 @@ fn with_resources(
         None => None,
     };
     let format = program.as_ref().is_some_and(|p| reads_formats(&p.code));
+    // mac: `VICTORY_METAL_BARRIER_REACH`; nothing without it.
+    if let Some(program) = &program {
+        crate::barrier_reach::note(container, program);
+    }
     let used = program.map(|p| p.used).unwrap_or_default();
     Ok(Translated { host, used, format, tables: Default::default() })
 }
@@ -1076,6 +1094,48 @@ pub(crate) fn pull_once() -> bool {
     })
 }
 
+/// `VICTORY_METAL_PULL_OWN_CHECKS=1` (with `VICTORY_METAL_MESH_PULL=1` and
+/// `VICTORY_METAL_NULL_GUARD=1`; off by default until measured): a pull
+/// variant's compute form checks its buffer reads itself and is built
+/// without the converter's bounds checks
+/// (`victory_shader::emit::Options::mesh_pull_own_checks`, from
+/// BareMetalVI). A form that does more with the heap's buffers than read
+/// them keeps the converter's. Without the null guard an empty view has no
+/// memory at its start, where such a form may read: then nothing changes.
+#[cfg(windows)]
+pub(crate) fn pull_own_checks() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let asked = std::env::var("VICTORY_METAL_PULL_OWN_CHECKS").is_ok_and(|v| v.trim() == "1");
+        let on = asked && mesh_pull() && crate::metal::pages::null_guard();
+        if on {
+            tracing::info!("VICTORY_METAL_PULL_OWN_CHECKS: pull variants' compute forms check their buffer reads themselves and are built without bounds checks");
+        } else if asked {
+            tracing::warn!("VICTORY_METAL_PULL_OWN_CHECKS changes nothing without VICTORY_METAL_MESH_PULL=1 and VICTORY_METAL_NULL_GUARD=1");
+        }
+        on
+    })
+}
+
+/// Takes the word on [`pull_own_checks`] out of compute form `dxil`: whether
+/// it is to be built without the converter's bounds checks. Counted, and the
+/// first 16 that keep them are said.
+#[cfg(windows)]
+fn take_own_checks(mesh: &str, dxil: &mut Vec<u8>) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static MADE: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    let Some((own, rest)) = victory_shader::emit::own_checks(dxil) else { return false };
+    *dxil = rest;
+    let n = MADE[usize::from(own.is_err())].fetch_add(1, Ordering::Relaxed) + 1;
+    let [with, without] = MADE.each_ref().map(|n| n.load(Ordering::Relaxed));
+    match &own {
+        Ok(()) if n.is_power_of_two() => tracing::info!(with, without, "VICTORY_METAL_PULL_OWN_CHECKS: compute forms with checks of their own, and those with the converter's"),
+        Err(why) if n <= 16 => tracing::info!(mesh, why, with, without, "VICTORY_METAL_PULL_OWN_CHECKS: this compute form keeps the converter's bounds checks (said for the first 16)"),
+        _ => {}
+    }
+    own.is_ok()
+}
+
 /// [`pull_cull`]'s rule: `1` on, `count` on and counted, anything else off
 /// (as the bridge reads it).
 #[cfg(windows)]
@@ -1153,6 +1213,26 @@ pub(crate) struct Pulled {
     /// of a vertex in the scratch ring.
     pub(crate) vertex: Vec<u8>,
     pub(crate) stride: u32,
+    /// It checks its buffer reads itself: built without the converter's
+    /// bounds checks ([`pull_own_checks`]).
+    pub(crate) own_checks: bool,
+}
+
+#[cfg(windows)]
+impl Pulled {
+    /// The compute form's pipeline, of its container with a root signature.
+    /// `VICTORY_METAL_SHARED_PSO=1`: a mesh program's variants for several pixel programs have one form, and run as
+    /// one pipeline ([`shared_pso`]; the second value owns it).
+    #[allow(clippy::type_complexity)]
+    fn compute_pipeline(
+        &self,
+        m: &crate::metal::Metal,
+        container: &[u8],
+    ) -> Result<(crate::metal::ComputePipeline, Option<Arc<shared_pso::SharedCompute>>), String> {
+        shared_pso::compute(container, self.own_checks, true, || {
+            if self.own_checks { m.compute_pipeline_unchecked(container) } else { m.compute_pipeline(container) }
+        })
+    }
 }
 
 /// `VICTORY_METAL_MESH_PULL`: mesh shader `ms` translated as a compute
@@ -1186,6 +1266,7 @@ pub(crate) fn translate_pull(ms: &Shader, merged: bool, keep: Option<victory_sha
         options.pull_keep = keep;
         options.mesh_pull_cull = if merged { 0 } else { pull_cull() };
         options.mesh_pull_once = pull_once();
+        options.mesh_pull_own_checks = pull_own_checks();
         if container.is_empty() {
             tracing::info!(mesh = %ms.hash, "mesh pull: the container is gone; no pull variant");
             None
@@ -1196,7 +1277,8 @@ pub(crate) fn translate_pull(ms: &Shader, merged: bool, keep: Option<victory_sha
                     let (stride, vertex, compute) =
                         victory_shader::emit::pull_parts(&host.dxil).ok_or_else(|| "no vertex program in the compute form".to_string())?;
                     host.dxil = compute;
-                    Ok((with_resources(&container, host)?, vertex, stride))
+                    let own_checks = take_own_checks(&ms.hash, &mut host.dxil);
+                    Ok((with_resources(&container, host)?, vertex, stride, own_checks))
                 });
                 (made, from_cache)
             };
@@ -1210,9 +1292,9 @@ pub(crate) fn translate_pull(ms: &Shader, merged: bool, keep: Option<victory_sha
                 (made, from_cache) = form(options);
             }
             match made {
-                Ok((t, vertex, stride)) => {
-                    tracing::debug!(mesh = %ms.hash, from_cache, stride, "mesh pull: compute form translated");
-                    Some(Arc::new(Pulled { compute: ms.with_translation(t), vertex, stride }))
+                Ok((t, vertex, stride, own_checks)) => {
+                    tracing::debug!(mesh = %ms.hash, from_cache, stride, own_checks, "mesh pull: compute form translated");
+                    Some(Arc::new(Pulled { compute: ms.with_translation(t), vertex, stride, own_checks }))
                 }
                 Err(e) => {
                     tracing::info!(mesh = %ms.hash, error = %e, "mesh pull: compute form not translated; no pull variant");
@@ -1497,6 +1579,13 @@ pub(crate) fn take_left_out() -> [u64; 2] {
 #[cfg(windows)]
 pub(crate) fn unmade_line() -> Option<String> {
     make::unmade::line()
+}
+
+/// mac (`VICTORY_COMPUTE_WAIT_REST`): how long frames were held for compute
+/// pipelines since the last call; `None` without the switch.
+#[cfg(windows)]
+pub(crate) fn wait_rest_line() -> Option<String> {
+    wait_rest::line()
 }
 
 /// Draws and dispatches dropped since the last [`take_drops`], by reason
@@ -1908,15 +1997,38 @@ pub(crate) mod host;
 pub(crate) mod layout;
 #[cfg(windows)]
 pub(crate) mod metal;
+// mac: compute pipelines of one container are made once.
+#[cfg(windows)]
+pub(crate) mod shared_pso;
+#[cfg(windows)]
+mod shadow_pairs;
 #[cfg(windows)]
 mod library;
 #[cfg(windows)]
 mod make;
+// mac (`VICTORY_METAL_COMPILE_MAX`): Metal compiles the start's pipelines on every core.
+#[cfg(windows)]
+pub(crate) mod compile_max;
 // mac: a frame's waiting for pipelines, for all its threads together.
 #[cfg(windows)]
 mod frame_wait;
+// mac (`VICTORY_COMPUTE_WAIT_BURST`): a shorter wait for compute pipelines while many are being made.
+#[cfg(windows)]
+mod burst_wait;
+// mac (`VICTORY_COMPUTE_WAIT_REST`): after a wait for a compute pipeline that ran out the next frames wait for none.
+#[cfg(windows)]
+mod wait_rest;
 #[cfg(windows)]
 pub(crate) mod no_depth_write;
+// mac (`VICTORY_ONE_TIME_DRAWS=1`): draws the title makes once.
+#[cfg(windows)]
+mod once;
+// mac (`VICTORY_WARM_RELATED`): pipelines made ahead because one with their shaders was drawn with.
+#[cfg(windows)]
+mod related;
+// mac (`VICTORY_SHORT_FIRST`): pipelines of small programs are made ahead of larger ones draws wait for.
+#[cfg(windows)]
+mod short_first;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod screen;
@@ -2122,12 +2234,26 @@ mod tests {
     /// A compute pipeline the acceleration-structure builder creates (its
     /// bytecode in the builder's image) is known as the builder's, and its
     /// dispatches are held back while its host pipeline is not made: here
-    /// never, as its bytes are no shader container. Pipelines of other
-    /// code are never held back.
+    /// never, as its bytes are no shader container. With the builder off
+    /// (the default) it is not even started; with it on
+    /// (`VICTORY_BVH_BUILDER=1`) it is started at once and refused.
+    /// Pipelines of other code are never held back.
     #[cfg(windows)]
     #[test]
     fn builder_dispatches_wait_for_every_builder_pipeline() {
         let _one = builder::test_lock();
+        if builder::on() {
+            eprintln!("VICTORY_BVH_BUILDER is on for the process: the part without it is left out");
+        } else {
+            builder_pipeline_is_held(false);
+        }
+        let _on = builder::ForcedOn::new();
+        builder::forget_decision();
+        builder_pipeline_is_held(true);
+    }
+
+    #[cfg(windows)]
+    fn builder_pipeline_is_held(on: bool) {
         let code = [0xB0u8; 64];
         let create = |code: &[u8]| {
             let desc = ComputeHead {
@@ -2154,13 +2280,19 @@ mod tests {
             "its bytecode is in the builder's image"
         );
         assert!(!pipeline(other).builder);
-        // Its host pipeline is started at once and refused.
-        let refused = (0..500).any(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            make::state(&pipeline(p).host).is_some()
-        });
-        assert!(refused, "the builder's pipeline was started");
-        assert_eq!(make::state(&pipeline(p).host), Some(false));
+        assert_eq!(
+            make::begun(&pipeline(p).host),
+            on,
+            "started at once only with the builder on"
+        );
+        if on {
+            let settled = (0..500).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                make::state(&pipeline(p).host).is_some()
+            });
+            assert!(settled, "the builder's pipeline was tried");
+            assert_eq!(make::state(&pipeline(p).host), Some(false));
+        }
         assert!(
             held_back(p),
             "one builder pipeline missing: the builder waits"

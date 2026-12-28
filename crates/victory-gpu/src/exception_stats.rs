@@ -171,7 +171,7 @@ fn place_name(at: u64) -> String {
 }
 
 /// A thread's name and Windows priority, asked now.
-fn thread_name(id: u32) -> String {
+pub(crate) fn thread_name(id: u32) -> String {
     use windows_sys::Win32::Foundation::{CloseHandle, LocalFree};
     use windows_sys::Win32::System::Threading::{
         GetThreadDescription, GetThreadPriority, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,

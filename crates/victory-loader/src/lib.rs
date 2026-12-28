@@ -21,15 +21,106 @@
 //!    point on a thread with the stack size the image asks for; from then
 //!    on, pass every thread start and end on to the attached images.
 
+// The native ARM64 build of the program (ARM64EC): what is x86-64 assembly here is left out of it, and what served that alone
+// is then unused.
+#![cfg_attr(not(target_arch = "x86_64"), allow(dead_code, unused_imports, unused_macros))]
+
+/// What a switch says in a build that is not x86-64 when it is asked for and its code is x86-64 assembly, which that build
+/// does not have: nothing is placed. `None` where it is not asked for (unset, empty or 0).
+#[cfg(all(windows, not(target_arch = "x86_64")))]
+pub(crate) fn x86_only(switch: &str, value: Option<&str>) -> Option<String> {
+    let asked = value.map(str::trim).filter(|v| !v.is_empty() && *v != "0")?;
+    Some(format!("NOT placed ({switch}={asked}): its code is x86-64 assembly, which the native ARM64 build of the program does not have"))
+}
+
+/// mac, the native ARM64 build of the program alone (and the tests of its bytes): small pieces of x86-64 code of ours in
+/// executable memory, where the x86-64 build has a routine in assembly.
+#[cfg(any(all(windows, target_arch = "arm64ec"), all(test, windows)))]
+pub mod x86_stub;
+/// mac: the x86-64 routines the native ARM64 build keeps as bytes (the recording threads'), and their placing. The
+/// x86-64 build has them in assembly and uses this in its tests alone.
+#[cfg(windows)]
+#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+pub mod x86_blob;
+// mac, a test alone: a call from x86-64 code into a native function keeps xmm6 to xmm15 whole.
+#[cfg(all(test, windows))]
+mod kept_registers;
+
 pub mod amd;
 pub mod async_compute;
 #[cfg(windows)]
 mod crash;
 pub mod descriptor_sites;
+/// mac (`VICTORY_HOT_CODE`, off by default): four busy places of the title's
+/// own code rewritten (from WinMac).
+#[cfg(windows)]
+pub mod hot_code;
 pub mod map_budget;
 pub mod map_evict;
 pub mod aim_vignette;
 pub mod masked;
+/// mac (`VICTORY_PATH_TABLE=1`, off by default): a path search's table emptied
+/// by its entries (from WinMac).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod path_table;
+/// mac (`VICTORY_SHADOW_FAR`, off by default): how large a thing must be for
+/// the title's far shadow maps (from WinMac), and a line with their borders.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod shadow_far;
+/// mac (`VICTORY_CULL_AREA_FIX=1`, off by default): the far corners of the
+/// title's full-detail area in 64-bit floats (from WinMac).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod cull_area;
+/// mac (`VICTORY_FRAME_ALLOC=1`, off by default): the title's frame allocator
+/// without its divisions (from WinMac).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod frame_alloc;
+/// mac (`VICTORY_SHADOW_BY_DRAWING=1`, off by default): the title makes its
+/// shadow maps smaller by drawing (after larp).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod shadow_drawing;
+/// mac (a switch for each, off by default): five faults of the title's own
+/// mended (after Florida and WinMac).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod title_guards;
+/// mac (`VICTORY_RECORD_POOL`, off by default): more room in the title's
+/// pool of draw records (after Florida).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod record_pool;
+/// mac (`VICTORY_INSTANCE_LIST=1`, off by default): the title's list of
+/// visible objects stops before its end (after larp).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod instance_list;
+/// mac (`VICTORY_SILENT_LOCK=1`, off by default): the title gives its sound
+/// lock back where it has no sound device (after larp).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod silent_lock;
+/// mac (a switch for each, off by default): more faults of the title's own
+/// mended (after larp), and what those guards share.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod more_guards;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod wait_events;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod title_stops;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod stale_job;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod texture_room;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod batch_wait;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod reset_pass;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod empty_reads;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod first_level;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod batch_contexts;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod view_slots;
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod table_binds;
 pub mod pool_watch;
 /// mac (`VICTORY_PAUSE_WATCH=1`, off by default; log only): the title's
 /// pauses of the world, one line each.
@@ -37,6 +128,20 @@ pub mod pause_watch;
 /// mac (`VICTORY_CROWD_DENSITY`, `VICTORY_TRAFFIC_DENSITY`, off by default):
 /// the title's crowd and traffic thinned out (from WinMac).
 pub mod population;
+/// mac (`VICTORY_THREAD_CROSSINGS`, off by default; log only): how often what
+/// serves the added recording threads calls our own code.
+pub mod crossings;
+/// mac (`VICTORY_PHASE_COUNT`, off by default; log only): how long the title
+/// records its render phases, and how long its render thread waits for them.
+pub mod phase_count;
+/// mac (`VICTORY_PHASE_ORDER`, `VICTORY_PHASE_WAKE`, off by default): which
+/// render phase a recording thread takes next, and when the threads are woken
+/// (from vodka-macos).
+pub mod phase_order;
+/// mac (`VICTORY_WATER_ORDER=probe`, off by default; log only): how the
+/// title's water pass falls around the turn of its disturbers' banks (from
+/// larp-macos).
+pub mod water_order;
 pub mod probe_guard;
 pub mod ps5_rumble;
 pub mod srl_slice;
@@ -54,6 +159,7 @@ pub(crate) mod publish;
 pub mod detail;
 pub mod resolution;
 pub mod resolve;
+pub mod title_code;
 pub mod upscaler_patch;
 pub mod vehicle_notch;
 #[cfg(all(windows, feature = "diagnostics"))]
@@ -68,6 +174,10 @@ mod tls;
 mod clzero;
 #[cfg(windows)]
 pub mod detour;
+/// mac (`VICTORY_MOUSE=full`): hooks that go in together or not at all (from
+/// larp-macos 7ee22266).
+#[cfg(windows)]
+pub mod hook_set;
 /// mac (`VICTORY_RUSH`): a hook at a title function's entry that leaves no
 /// frame of ours under it (from vodka-macos ee7f16f, itself from Darner).
 #[cfg(windows)]

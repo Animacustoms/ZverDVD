@@ -20,7 +20,7 @@
 //! opened it (its path, size and modification time), the source offset and
 //! size, the size between the zlib and BCPack stages (with zlib), the
 //! options' decoding bits, the destination size and the decoder
-//! (`VICTORY_BCPACK_FAST=1` or ours). A request from a memory source is
+//! (`VICTORY_BCPACK_FAST=1`, `wide`, or ours). A request from a memory source is
 //! never served, and a decode that failed is never stored.
 //!
 //! Two files in the folder: `data.bin`, records appended one after another
@@ -375,11 +375,16 @@ fn identity() -> [u8; 32] {
     let mut hash = blake3::Hasher::new();
     hash.update(&FORMAT.to_le_bytes());
     let tables = victory_formats::bcpack::table_file().unwrap_or_default();
-    let parts: [&[u8]; 4] = [
+    let parts: [&[u8]; 8] = [
         include_bytes!("../../../../victory-formats/src/bcpack.rs"),
         include_bytes!("../../../../victory-formats/src/bcpack/fast.rs"),
         include_bytes!("unpack.rs"),
         &tables,
+        // (The third decoder, which `VICTORY_BCPACK_FAST=wide` gives the title the results of.)
+        include_bytes!("../../../../victory-formats/src/bcpack/hybrid.rs"),
+        include_bytes!("../../../../victory-formats/src/bcpack/hybrid/blocks.rs"),
+        include_bytes!("../../../../victory-formats/src/bcpack/hybrid/simd.rs"),
+        include_bytes!("../../../../victory-formats/src/bcpack/hybrid/wide.rs"),
     ];
     for part in parts {
         hash.update(&(part.len() as u64).to_le_bytes());
@@ -737,8 +742,8 @@ impl Key {
         for (i, w) in words.iter().enumerate() {
             key[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
         }
-        // The decoder: `VICTORY_BCPACK_FAST=1`'s results are kept apart from ours.
-        let decoder = u32::from(super::unpack::fast_way()) << 31;
+        // The decoder: `VICTORY_BCPACK_FAST=1`'s results are kept apart from ours, and `wide`'s from both.
+        let decoder = u32::from(super::unpack::fast_way()) << 31 | u32::from(super::unpack::wide_way()) << 30;
         let small = [request.source_size, intermediate, request.destination_size, decoding as u32 | decoder];
         for (i, w) in small.iter().enumerate() {
             key[32 + i * 4..36 + i * 4].copy_from_slice(&w.to_le_bytes());

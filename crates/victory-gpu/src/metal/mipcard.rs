@@ -257,6 +257,12 @@ impl Hosted {
         { false }
     }
 
+    /// Metal was asked for it and made none.
+    #[cfg(all(test, windows))]
+    pub(crate) fn refuse_for_test(&self) {
+        assert!(self.texture.set(None).is_ok(), "it was asked for already");
+    }
+
     /// Its bytes on the card; none for one Metal did not make.
     pub(crate) fn bytes(&self) -> Option<u64> {
         (!self.unmade()).then_some(self.bytes)

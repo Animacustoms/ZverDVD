@@ -404,11 +404,13 @@ mod host {
     // The title's imports: the return address is on the stack only here,
     // before any frame of ours, and goes on as one argument more.
 
+    #[cfg(target_arch = "x86_64")]
     #[unsafe(naked)]
     pub(super) extern "system" fn WaitForSingleObject(_handle: HANDLE, _ms: u32) -> u32 {
         core::arch::naked_asm!("mov r8, [rsp]", "jmp {f}", f = sym single)
     }
 
+    #[cfg(target_arch = "x86_64")]
     #[unsafe(naked)]
     pub(super) extern "system" fn WaitForSingleObjectEx(_handle: HANDLE, _ms: u32, _alertable: i32) -> u32 {
         core::arch::naked_asm!("mov r9, [rsp]", "jmp {f}", f = sym single_ex)
@@ -416,9 +418,29 @@ mod host {
 
     /// (Its four arguments fill the registers: the count and the flag, 32
     /// bits each, go on in one, and the return address in the flag's.)
+    #[cfg(target_arch = "x86_64")]
     #[unsafe(naked)]
     pub(super) extern "system" fn WaitForMultipleObjects(_count: u32, _handles: *const *mut c_void, _all: i32, _ms: u32) -> u32 {
         core::arch::naked_asm!("mov ecx, ecx", "mov eax, r8d", "shl rax, 32", "or rcx, rax", "mov r8, [rsp]", "jmp {f}", f = sym multiple)
+    }
+
+    // The native ARM64 build of the program (ARM64EC), where the three routines above cannot be compiled: the same
+    // imports as plain functions, which know no caller (0), as the WinMac port's frame_waits.rs has them (ab50fd9,
+    // GPL-3.0-or-later). The lines then name no place in the title.
+    #[cfg(target_arch = "arm64ec")]
+    #[allow(non_snake_case)]
+    pub(super) extern "system" fn WaitForSingleObject(handle: HANDLE, ms: u32) -> u32 {
+        single(handle, ms, 0)
+    }
+    #[cfg(target_arch = "arm64ec")]
+    #[allow(non_snake_case)]
+    pub(super) extern "system" fn WaitForSingleObjectEx(handle: HANDLE, ms: u32, alertable: i32) -> u32 {
+        single_ex(handle, ms, alertable, 0)
+    }
+    #[cfg(target_arch = "arm64ec")]
+    #[allow(non_snake_case)]
+    pub(super) extern "system" fn WaitForMultipleObjects(count: u32, handles: *const *mut c_void, all: i32, ms: u32) -> u32 {
+        multiple(u64::from(count) | u64::from(all as u32) << 32, handles, 0, ms)
     }
 
     pub(crate) fn module() -> HleModule {
@@ -535,7 +557,11 @@ mod tests {
             // SAFETY: no arguments.
             let error = unsafe { GetLastError() };
             assert_eq!((result, error), (want, 1234), "{args:x?}");
-            assert!(in_call(CALLER.with(std::cell::Cell::get)), "{args:x?}: returns to {:x?}", CALLER.with(std::cell::Cell::get));
+            // (In the native ARM64 build of the program the three imports are plain functions, which know no caller:
+            // the lines of this instrument name no place there, and the test failed there since it was first run,
+            // on 27 December 2026.)
+            let caller = CALLER.with(std::cell::Cell::get);
+            assert!(if cfg!(target_arch = "x86_64") { in_call(caller) } else { caller == 0 }, "{args:x?}: returns to {caller:x?}");
             let ms = if f == many { args[3] } else { args[1] };
             assert!(want != WAIT_TIMEOUT || began.elapsed().as_millis() as usize + 1 >= ms, "{args:x?}: back after {:?}", began.elapsed());
         }

@@ -61,6 +61,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use victory_game::record_threads::{Act, Built, By, Fill, RecordThreads, Site, Table};
+use victory_loader::crossings::{self, Kind};
 use victory_loader::relocate::{self, MoveError, Moved};
 use victory_loader::{after, detour, replay};
 
@@ -184,6 +185,7 @@ fn track_cell_slow(entry: usize) -> &'static [std::sync::atomic::AtomicU64; 6] {
 /// Where record `entry` keeps pointer `kind` (0, 1) of queue slot `slot`
 /// (5 to 7).
 extern "C" fn track_cell(entry: usize, slot: usize, kind: usize) -> *const std::sync::atomic::AtomicU64 {
+    crossings::count(Kind::Cell);
     let at = ((slot - BUILT) * 2 + kind).min(5);
     let idx = hash_usize(entry) & (TRACK_TLS_SIZE - 1);
     let cells = TRACK_TLS.with(|tls| {
@@ -252,6 +254,7 @@ fn shadow_view_slow(key: (usize, usize, usize), hash: usize) -> usize {
 /// on one thread: an added thread's is a copy of the first thread's, taken
 /// again at every use so that it follows the title's making the views anew.
 extern "C" fn shadow_view(row: usize, scaled: usize, index: usize) -> usize {
+    crossings::count(Kind::View);
     let thread = scaled >> 4;
     let key = (row, thread, index);
     let hash = hash_shadow_key(row, thread, index);
@@ -274,6 +277,7 @@ extern "C" fn shadow_view(row: usize, scaled: usize, index: usize) -> usize {
     view
 }
 
+#[cfg(target_arch = "x86_64")]
 unsafe extern "C" {
     fn victory_rt_shadow_view_r12();
     fn victory_rt_shadow_view_r15();
@@ -291,6 +295,7 @@ unsafe extern "C" {
 // the slot and the kind on the stack, returns the cell in rax and keeps
 // every other register and the flags; the two that clear keep the flags
 // themselves, the others stand before a `test` or a `cmp`.
+#[cfg(target_arch = "x86_64")]
 std::arch::global_asm!(
     "
     .globl victory_rt_track_cell
@@ -515,6 +520,52 @@ victory_rt_track_clear_first:
     view = sym shadow_view,
 );
 
+/// The addresses of the eight routines above that the title is made to call: the six of `track_slots`, in their order,
+/// then the two of `shadow_views`. In the native ARM64 build (ARM64EC) they are the same assembly as bytes in executable
+/// memory (`super::x86_blob`, `victory_loader::x86_blob`), placed once; an error says why they could not be.
+fn routines() -> Result<[usize; 8], String> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let all: [unsafe extern "C" fn(); 8] = [
+            victory_rt_track_load_first,
+            victory_rt_track_store_first,
+            victory_rt_track_clear_second,
+            victory_rt_track_load_second,
+            victory_rt_track_store_second,
+            victory_rt_track_clear_first,
+            victory_rt_shadow_view_r12,
+            victory_rt_shadow_view_r15,
+        ];
+        Ok(all.map(|routine| routine as usize))
+    }
+    #[cfg(target_arch = "arm64ec")]
+    {
+        static PLACED: OnceLock<Result<[usize; 8], String>> = OnceLock::new();
+        PLACED.get_or_init(|| placed_routines(&[("cell", track_cell as *const () as u64), ("view", shadow_view as *const () as u64)])).clone()
+    }
+}
+
+/// [`routines`] from the bytes, with the two functions of ours they call.
+#[cfg(any(target_arch = "arm64ec", test))]
+fn placed_routines(words: &[(&str, u64)]) -> Result<[usize; 8], String> {
+    const NAMES: [&str; 8] = [
+        "victory_rt_track_load_first",
+        "victory_rt_track_store_first",
+        "victory_rt_track_clear_second",
+        "victory_rt_track_load_second",
+        "victory_rt_track_store_second",
+        "victory_rt_track_clear_first",
+        "victory_rt_shadow_view_r12",
+        "victory_rt_shadow_view_r15",
+    ];
+    let placed = victory_loader::x86_blob::place(&super::x86_blob::INSTALL, words)?;
+    let mut at = [0; 8];
+    for (at, name) in at.iter_mut().zip(NAMES) {
+        *at = placed.at(name).ok_or_else(|| format!("the x86-64 code has no {name}"))?;
+    }
+    Ok(at)
+}
+
 /// The function that runs the render phases, as it was.
 static RUN_PHASES: AtomicUsize = AtomicUsize::new(0);
 
@@ -524,6 +575,7 @@ static RUN_PHASES: AtomicUsize = AtomicUsize::new(0);
 /// has had for its own yet), their wait semaphores are made, and the
 /// setters start to run for them too.
 extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 {
+    crossings::count(Kind::Hook);
     static FIRST: std::sync::Once = std::sync::Once::new();
     FIRST.call_once(|| {
         let Some(live) = LIVE.get() else { return };
@@ -549,6 +601,8 @@ extern "system" fn run_phases(list: usize, b: usize, c: usize, d: usize) -> u64 
         live.added_elements(s.wait_semaphores, |element, _| unsafe { (element as *mut usize).write(create(0)) });
         replay::replay_for(live.added);
     });
+    // Log only; nothing without `VICTORY_THREAD_CROSSINGS=1`.
+    crossings::log(|| victory_gpu::queue::last_presented().0, LIVE.get().map_or(0, |live| live.added.len()));
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(RUN_PHASES.load(Ordering::Acquire)) };
     original(list, b, c, d)
@@ -560,6 +614,7 @@ static RESET: AtomicUsize = AtomicUsize::new(0);
 /// In place of the function that sets every element of an array to -1: the
 /// function, then the same for the added threads' elements.
 extern "system" fn reset(a: usize, b: usize, c: usize, d: usize) -> u64 {
+    crossings::count(Kind::Hook);
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(RESET.load(Ordering::Acquire)) };
     let result = original(a, b, c, d);
@@ -641,6 +696,7 @@ fn slot_viewports() {
 }
 
 extern "system" fn viewports_create(a: usize, b: usize, c: usize, d: usize) -> u64 {
+    crossings::count(Kind::Hook);
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(VIEWPORTS_CREATE.load(Ordering::Acquire)) };
     let result = original(a, b, c, d);
@@ -649,6 +705,7 @@ extern "system" fn viewports_create(a: usize, b: usize, c: usize, d: usize) -> u
 }
 
 extern "system" fn viewports_refresh(a: usize, b: usize, c: usize, d: usize) -> u64 {
+    crossings::count(Kind::Hook);
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> u64 = unsafe { std::mem::transmute(VIEWPORTS_REFRESH.load(Ordering::Acquire)) };
     let result = original(a, b, c, d);
@@ -674,6 +731,7 @@ static PARTICLES: AtomicUsize = AtomicUsize::new(0);
 /// In place of the particle manager's constructor: the constructor, then
 /// the arrays at the object's end filled as it fills the build's.
 extern "system" fn particles(this: usize, b: usize, c: usize, d: usize) -> usize {
+    crossings::count(Kind::Hook);
     // SAFETY: the address the detour stored, of the function's moved start.
     let original: extern "system" fn(usize, usize, usize, usize) -> usize = unsafe { std::mem::transmute(PARTICLES.load(Ordering::Acquire)) };
     let result = original(this, b, c, d);
@@ -694,6 +752,7 @@ fn async_queue_size(s: &RecordThreads) -> usize {
 /// In place of the call of the async queue's constructor: the call, then
 /// an event for every slot behind the build's six.
 extern "system" fn async_queue(this: usize, b: usize, c: usize, d: usize) -> usize {
+    crossings::count(Kind::Hook);
     let Some(live) = LIVE.get() else { return 0 };
     let q = &live.table.async_queue;
     let rel = i32::from_le_bytes([q.construct.bytes[1], q.construct.bytes[2], q.construct.bytes[3], q.construct.bytes[4]]);
@@ -764,6 +823,16 @@ pub fn recording_threads(threads: usize, build: &str, base: usize) -> Result<Out
     };
     let highest = *s.added.iter().max().unwrap_or(&0);
 
+    // The x86-64 routines the title is made to call. In the native ARM64 build they are bytes that have to be placed
+    // (`victory_loader::x86_blob`); asked for before anything of the image is changed, so that without them the title
+    // keeps its threads.
+    if let Err(why) = routines() {
+        return kept(format!("the installation's routines could not be placed: {why}"));
+    }
+    if !after::ready() || !replay::ready(tls, s.flag_at, s.index_at) {
+        return kept("a thunk of the installation could not be placed (the log says which, and why)".to_owned());
+    }
+
     // 1. The arrays.
     let moved: Vec<Moved> = s
         .tables
@@ -827,6 +896,8 @@ fn place(live: &Live, tls: u32) -> Result<(), String> {
     let s = live.table;
     let base = live.base;
     let threads = BUILT + live.added.len();
+    // (`recording_threads` has asked for them before it changed anything, so they are there.)
+    let routines = routines()?;
     // SAFETY (every call below): the table is for this exact image (its
     // hash), mapped at `base`; each patch compares the bytes it replaces,
     // each detour decodes the function it is placed in, and no title code
@@ -904,26 +975,17 @@ fn place(live: &Live, tls: u32) -> Result<(), String> {
     for bound in &s.rank_bounds {
         patch("a rank bound", bound.rva, bound.old, &with_last(bound, &[(BUILT + s.added.len() - 1) as u8]))?;
     }
-    let routines: [unsafe extern "C" fn(); 6] = [
-        victory_rt_track_load_first,
-        victory_rt_track_store_first,
-        victory_rt_track_clear_second,
-        victory_rt_track_load_second,
-        victory_rt_track_store_second,
-        victory_rt_track_clear_first,
-    ];
-    for (site, routine) in s.track_slots.iter().zip(routines) {
+    for (site, &routine) in s.track_slots.iter().zip(&routines[..6]) {
         // `jmp [rip]` and the routine's address: the title's call of the
         // stub goes on into the routine, which returns to the title.
         let mut stub = vec![0xFF, 0x25, 0, 0, 0, 0];
-        stub.extend((routine as usize as u64).to_le_bytes());
+        stub.extend((routine as u64).to_le_bytes());
         unsafe { detour::call_stub(base + site.rva, site.old, &stub) }
             .map_err(|e| format!("a state record's slot at title+{:#x} not patched: {e}", site.rva))?;
     }
-    let views: [unsafe extern "C" fn(); 2] = [victory_rt_shadow_view_r12, victory_rt_shadow_view_r15];
-    for (site, routine) in s.shadow_views.iter().zip(views) {
+    for (site, &routine) in s.shadow_views.iter().zip(&routines[6..]) {
         let mut stub = vec![0xFF, 0x25, 0, 0, 0, 0];
-        stub.extend((routine as usize as u64).to_le_bytes());
+        stub.extend((routine as u64).to_le_bytes());
         unsafe { detour::call_stub(base + site.rva, site.old, &stub) }
             .map_err(|e| format!("a shadow map's view at title+{:#x} not patched: {e}", site.rva))?;
     }
@@ -939,6 +1001,29 @@ fn place(live: &Live, tls: u32) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bytes the native ARM64 build has for the installation's routines are what the assembler made here, and
+    /// placed they give the eight routines in the order the installation takes them.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn the_bytes_are_the_assemblers_routines() {
+        unsafe extern "C" {
+            fn victory_rt_track_cell();
+        }
+        let blob = &super::super::x86_blob::INSTALL;
+        let names = [("cell", track_cell as *const () as u64), ("view", shadow_view as *const () as u64)];
+        // SAFETY: the start of the routines, which stand one after another as the assembly has them.
+        assert_eq!(unsafe { victory_loader::x86_blob::same_as_compiled(blob, victory_rt_track_cell as *const u8, &names) }, Ok(188));
+        let swapped = [("cell", names[1].1), ("view", names[0].1)];
+        // SAFETY: as above.
+        assert!(unsafe { victory_loader::x86_blob::same_as_compiled(blob, victory_rt_track_cell as *const u8, &swapped) }.is_err());
+        let placed = placed_routines(&[("cell", 1), ("view", 2)]).expect("placed");
+        let compiled = routines().expect("the assembler's");
+        let from = |all: [usize; 8]| all.map(|at| at.wrapping_sub(all[0]));
+        // (The two calls of ours, which stand before all eight, are a byte longer each in the bytes.)
+        assert_eq!(from(placed), from(compiled));
+        assert!(placed_routines(&[("cell", 1)]).is_err());
+    }
 
     fn subrender_table() -> &'static RecordThreads {
         victory_game::record_threads::for_build(victory_game::record_threads::BUILD).expect("the build")

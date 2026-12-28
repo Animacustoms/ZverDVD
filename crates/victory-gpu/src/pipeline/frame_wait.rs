@@ -72,6 +72,17 @@ impl FrameWait {
         f.spent = f.spent.saturating_add(held);
         Some(held)
     }
+
+    /// How long frame `frame` has been held up so far, by `now`; zero once a
+    /// later frame has begun.
+    pub(super) fn held(&self, frame: u64, now: Instant) -> Duration {
+        let f = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if f.frame != frame {
+            return Duration::ZERO;
+        }
+        let running = f.since.map_or(Duration::ZERO, |since| now.saturating_duration_since(since));
+        f.spent.saturating_add(running)
+    }
 }
 
 #[cfg(test)]
@@ -108,6 +119,19 @@ mod tests {
         assert_eq!(wait.enter(7, t + 50 * MS, 50 * MS), None, "none left while the last one still waits");
         assert_eq!(wait.leave(7, t + 51 * MS), Some(51 * MS), "the whole span, once");
         assert_eq!(wait.enter(7, t + 60 * MS, 50 * MS), None);
+    }
+
+    /// What a frame was held so far: the waits that are over and the one under way.
+    #[test]
+    fn a_frame_says_how_long_it_was_held() {
+        let (wait, t) = (FrameWait::new(), Instant::now());
+        wait.enter(5, t, 50 * MS);
+        wait.enter(5, t + 5 * MS, 50 * MS);
+        assert_eq!(wait.held(5, t + 8 * MS), 8 * MS);
+        wait.leave(5, t + 10 * MS);
+        wait.leave(5, t + 12 * MS);
+        assert_eq!(wait.held(5, t + 30 * MS), 12 * MS);
+        assert_eq!(wait.held(6, t + 30 * MS), Duration::ZERO);
     }
 
     /// A thread that leaves after the next frame began changes nothing in it.

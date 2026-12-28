@@ -39,6 +39,8 @@ mod mach {
     use core::arch::asm;
     use std::sync::{Mutex, OnceLock};
 
+    use crate::metal::bridge::{ArmSide, arm_side};
+
     const MACH: u64 = 0x0100_0000;
     const TRAP_REPLY_PORT: u64 = 26;
     const TRAP_TASK_SELF: u64 = 28;
@@ -84,6 +86,9 @@ mod mach {
     }
 
     pub fn task_self() -> u32 {
+        if crate::watch::crossarch() {
+            return 0; // (not to be asked for from this side: `remap_shared` needs none there)
+        }
         // SAFETY: argument-less Mach trap.
         unsafe { trap(TRAP_TASK_SELF, [0; 6]) as u32 }
     }
@@ -154,6 +159,14 @@ mod mach {
     /// Replaces whatever is mapped at `target`; both ranges must be page
     /// aligned and owned by the caller.
     pub unsafe fn remap_shared(target: u64, src: u64, size: u64, flags: i32) -> Remapped {
+        if crate::watch::crossarch() {
+            // (Every caller asks for FIXED | OVERWRITE, which is what the bridge does.)
+            debug_assert_eq!(flags, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
+            let asked = ArmSide { op: ArmSide::REMAP, target, src, size, ..ArmSide::default() };
+            // SAFETY: the caller's promise.
+            let kr = unsafe { arm_side(asked) }.map_or(-1, |done| done.kr as i32);
+            return Remapped { msg: 0, kr, address: if kr == 0 { target } else { 0 } };
+        }
         let _guard = REMAP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let task = task_self();
         let reply = reply_port();
@@ -213,6 +226,10 @@ mod mach {
     /// anonymous pages via XNU `SYS_mmap` (`MAP_PRIVATE | MAP_FIXED | MAP_ANON`),
     /// detaching any `mach_vm_remap` alias in place without calling wineserver.
     pub unsafe fn unmap_to_anon(target: u64, size: u64) -> bool {
+        if crate::watch::crossarch() {
+            // SAFETY: the caller's promise.
+            return unsafe { arm_side(ArmSide { op: ArmSide::ANON, target, size, ..ArmSide::default() }) }.is_some_and(|done| done.kr == 0);
+        }
         const SYS_MMAP: u64 = 0x0200_0000 | 197;
         const PROT_RW: u64 = 0x3;
         const MAP_PRIVATE_FIXED_ANON: u64 = 0x1012;
@@ -239,7 +256,50 @@ mod mach {
     }
 }
 
-#[cfg(not(target_arch = "x86_64"))]
+/// The native ARM64 build of the program (ARM64EC): macOS is asked by the Metal bridge's `arm_side` entry, as the x86-64
+/// build asks it in an ARM64 Wine (above: there is no system call for this code to make itself).
+#[cfg(target_arch = "arm64ec")]
+mod mach {
+    use crate::metal::bridge::{ArmSide, arm_side};
+
+    pub const VM_FLAGS_FIXED: i32 = 0;
+    pub const VM_FLAGS_OVERWRITE: i32 = 0x4000;
+
+    #[derive(Debug)]
+    pub struct Remapped {
+        pub msg: u32,
+        pub kr: i32,
+        pub address: u64,
+    }
+
+    pub fn task_self() -> u32 {
+        0
+    }
+
+    /// As the x86-64 build's in an ARM64 Wine.
+    ///
+    /// # Safety
+    /// Replaces whatever is mapped at `target`; both ranges must be page aligned and owned by the caller.
+    pub unsafe fn remap_shared(target: u64, src: u64, size: u64, flags: i32) -> Remapped {
+        // (Every caller asks for FIXED | OVERWRITE, which is what the bridge does.)
+        debug_assert_eq!(flags, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
+        let asked = ArmSide { op: ArmSide::REMAP, target, src, size, ..ArmSide::default() };
+        // SAFETY: the caller's promise.
+        let kr = unsafe { arm_side(asked) }.map_or(-1, |done| done.kr as i32);
+        Remapped { msg: 0, kr, address: if kr == 0 { target } else { 0 } }
+    }
+
+    /// As the x86-64 build's in an ARM64 Wine.
+    ///
+    /// # Safety
+    /// The caller owns `[target, target + size)`.
+    pub unsafe fn unmap_to_anon(target: u64, size: u64) -> bool {
+        // SAFETY: the caller's promise.
+        unsafe { arm_side(ArmSide { op: ArmSide::ANON, target, size, ..ArmSide::default() }) }.is_some_and(|done| done.kr == 0)
+    }
+}
+
+#[cfg(not(any(target_arch = "x86_64", target_arch = "arm64ec")))]
 mod mach {
     pub const VM_FLAGS_FIXED: i32 = 0;
     pub const VM_FLAGS_OVERWRITE: i32 = 0x4000;
@@ -995,7 +1055,12 @@ impl MetalPhysicalHeap {
                 mach::VM_FLAGS_FIXED | mach::VM_FLAGS_OVERWRITE,
             )
         };
-        remap.msg == 0 && remap.kr == 0 && remap.address == at as u64
+        let done = remap.msg == 0 && remap.kr == 0 && remap.address == at as u64;
+        if done {
+            // mac (`VICTORY_WATCH_SUBPAGES=1`; one load without it): the first is where it is tried what can be guarded apart.
+            crate::watch::view_made(at);
+        }
+        done
     }
 }
 

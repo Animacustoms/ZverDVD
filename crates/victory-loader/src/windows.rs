@@ -56,7 +56,9 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
     victory_core::ensure_outside_repo(dir)?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let path = dir.join(prepared.file_name());
-    write_if_changed(&path, &prepared.bytes)?;
+    // mac: laid out so that Wine maps it and copies nothing (off unless set).
+    let pages = std::env::var("VICTORY_IMAGE_PAGES").is_ok_and(|v| v.trim() == "1");
+    write_image(&path, prepared, pages)?;
 
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
     // SAFETY: `wide` is a NUL-terminated path. The image has no entry point
@@ -194,6 +196,27 @@ impl ImportResolver for WithTitleDlls<'_> {
                 provenance: Provenance::Title,
             })
     }
+}
+
+/// Makes the file at `path` the image `prepared`; with `pages`, every section
+/// at a whole page of it (`PreparedImage::in_whole_pages`). Where that cannot
+/// be done, the file as it is without does too: it is the same image.
+fn write_image(path: &Path, prepared: &PreparedImage, pages: bool) -> Result<()> {
+    if !pages {
+        return write_if_changed(path, &prepared.bytes);
+    }
+    let why = match prepared.in_whole_pages() {
+        Some(moved) => match write_if_changed(path, &moved) {
+            Ok(()) => {
+                tracing::info!(path = %path.display(), "VICTORY_IMAGE_PAGES=1: the image's sections stand at whole pages of its file");
+                return Ok(());
+            }
+            Err(e) => format!("{e:#}"),
+        },
+        None => "its headers or sections leave no way".to_string(),
+    };
+    tracing::warn!(path = %path.display(), "VICTORY_IMAGE_PAGES=1: the image is not laid out anew ({why}): used as without the switch");
+    write_if_changed(path, &prepared.bytes)
 }
 
 fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<()> {

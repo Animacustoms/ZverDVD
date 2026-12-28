@@ -38,24 +38,49 @@ pub(crate) mod fence_causes;
 // mac (`VICTORY_METAL_FENCE_DEPS=causes`, log only): which of those waits the title's own barriers give leave to drop.
 pub(crate) mod barrier_journal;
 pub(crate) mod clear_stats;
+// mac (`VICTORY_METAL_GEOMETRY_WAIT`): passes whose vertices may read what the pixels before them wrote.
+pub(crate) mod geometry_wait;
+// mac (`VICTORY_METAL_GOVERNOR`): the device's memory against a target, looked at once a frame.
+pub(crate) mod governor;
+// mac (`VICTORY_METAL_INDIRECT_GONE=1`, log only): indirect commands submitted without their memory.
+pub(crate) mod indirect_gone;
+// mac (`VICTORY_METAL_CUT_BEFORE`): a command buffer ends before the named programs' indirect dispatches.
+pub(crate) mod cut_before;
+// mac (`VICTORY_METAL_RT_LAZY_UNORDERED`): targets that shaders may write and do not, made to be compressed.
+pub(crate) mod rt_unordered;
 // mac (`VICTORY_METAL_CLEAR_CENSUS=1`, log only): which targets the clears with a pass of their own clear.
 pub(crate) mod clear_census;
+// mac (`VICTORY_METAL_EMPTY_LEVELS`): fine levels filled after a first look at empty memory.
+pub(crate) mod empty_levels;
+// mac (`VICTORY_METAL_FOLLOW_MIPS`): uploads begin at the finest level a slot shows now.
+pub(crate) mod follow_mips;
 pub(crate) mod evict_limits;
 pub(crate) mod evict_watch;
 pub(crate) mod queue_stats;
+// mac (`VICTORY_METAL_RELEASE_BATCH`, `VICTORY_METAL_REAP_MAX`): how what is due is let go at a frame's end.
+mod reap_apart;
+mod reaping;
+pub(crate) mod room;
 pub(crate) mod rt_usage;
 pub(crate) mod send_report;
 pub(crate) mod stream;
+// mac (`VICTORY_METAL_SUBMIT_AHEAD=1`): the title's submissions on a thread of their own.
+pub(crate) mod submit_ahead;
 pub(crate) mod streaming;
 pub(crate) mod texture;
 pub(crate) mod upload_repeats;
 pub(crate) mod upload_stats;
 mod unpaid;
+pub(crate) mod viewed_mips;
 #[cfg(test)]
 pub(crate) mod tests;
 #[cfg(test)]
 pub(crate) mod pull_merge_tests;
+#[cfg(test)]
+pub(crate) mod replay_tests;
 pub(crate) mod waits;
+// mac (`VICTORY_METAL_ATOMIC_ROOM=1|2`): memory of nobody's behind small textures programs write.
+pub(crate) mod atomic_room;
 // mac (`VICTORY_METAL_R8_ATOMICS=1`): R8Uint textures programs write, kept as R32Uint.
 pub(crate) mod wide_r8;
 
@@ -101,6 +126,11 @@ pub(crate) struct Metal {
 /// process's).
 pub fn thread_cpu_ns() -> Option<u64> {
     metal().map(|m| m.bridge.thread_cpu_ns()).filter(|&ns| ns != 0)
+}
+
+/// mac (`VICTORY_MOUSE=direct`): `crate::metal_poll_mouse`.
+pub(crate) fn poll_mouse(screen: u64) -> Option<bridge::PollMouse> {
+    metal().map(|m| m.bridge.poll_mouse(screen)).filter(|m| m.ok != 0)
 }
 
 /// mac (`VICTORY_EXIT_BY_HOST=1`, `crate::exit_by_host`): the process ends
@@ -162,6 +192,46 @@ impl Drop for ThreadPort {
             m.bridge.thread_level(self.0, 4);
         }
     }
+}
+
+/// mac (`VICTORY_GUARD_LIFT`): the calling thread's Mach port, with a right to it
+/// that is kept to the process's end; `None` without the Metal bridge.
+pub(crate) fn thread_port_for_good() -> Option<u64> {
+    if !on() {
+        return None;
+    }
+    Some(metal()?.bridge.thread_level(0, 0).port).filter(|&port| port != 0)
+}
+
+/// mac (`VICTORY_GUARD_LIFT`): what the thread of `port` does now, as macOS has
+/// it; `None` where it is refused (the thread is gone) or the bridge is one that
+/// does not know the question: that answers without a state.
+pub(crate) fn thread_look(port: u64) -> Option<crate::watch::lift::Look> {
+    /// `TH_STATE_RUNNING`: on a core, or ready for one.
+    const RUNNING: u64 = 1;
+    let a = metal()?.bridge.thread_level(port, 5);
+    (a.base != 0 && a.current != 0 && a.error != 0).then(|| crate::watch::lift::Look {
+        base: a.base as u32 - 1,
+        current: a.current as u32 - 1,
+        ran: a.how,
+        ready: a.error == RUNNING,
+    })
+}
+
+/// mac (`VICTORY_GUARD_LIFT=1`): sets the thread of `port` to macOS's 47, not
+/// timeshared; what it had, for [`thread_give_back`]. `None`: refused, and
+/// nothing is changed.
+pub(crate) fn thread_lift(port: u64) -> Option<u64> {
+    let a = metal()?.bridge.thread_level(port, 6);
+    (a.error == 0 && a.how >> 33 == 1).then_some(a.how)
+}
+
+/// mac (`VICTORY_GUARD_LIFT=1`): gives the thread of `port` back what it `had`
+/// before [`thread_lift`]: `Some(true)`; `Some(false)` where it was set
+/// otherwise since, and is left so; `None`: refused (the thread is gone).
+pub(crate) fn thread_give_back(port: u64, had: u64) -> Option<bool> {
+    let a = metal()?.bridge.thread_level_from(port, 7, had);
+    (a.error == 0).then_some(a.how == 1)
 }
 
 pub(crate) fn metal() -> Option<&'static Metal> {
@@ -307,6 +377,12 @@ impl Metal {
         self.bridge.hdr_display()
     }
 
+    /// mac (`VICTORY_METAL_SMALL_PASSES`): makes the kernel of
+    /// [`Stream::small_pass`] if it is not made; whether it is there.
+    pub(crate) fn small_pass_ready(&self) -> bool {
+        self.bridge.small_pass_ready()
+    }
+
     /// Wraps `len` bytes of our memory at `va` (both page-aligned) as a Metal
     /// buffer, with no copy; resident until released.
     pub(crate) fn wrap(&self, va: *const u8, len: usize) -> Option<Wrapped> {
@@ -316,10 +392,21 @@ impl Metal {
     /// [`Self::wrap`]; `deferred`: left out of the residency set until
     /// [`Self::resident`] (`VICTORY_METAL_LAZY_WRAPS`, `lazy_sections`).
     pub(crate) fn wrap_made(&self, va: *const u8, len: usize, deferred: bool) -> Option<Wrapped> {
+        self.wrap_told(va, len, deferred).0
+    }
+
+    /// [`Self::wrap_made`], and whether the bridge made read-only pieces of
+    /// the memory writable for it, made or refused, and left them so
+    /// (`VICTORY_WATCH_SUBPAGES=1` with `VICTORY_METAL_WRITABLE_ALIAS=1`):
+    /// a guard set there meanwhile is open and does not know.
+    pub(crate) fn wrap_told(&self, va: *const u8, len: usize, deferred: bool) -> (Option<Wrapped>, bool) {
         let mut a = WrapArgs { va: va as u64, len: len as u64, ok: if deferred { 2 } else { 0 }, ..Default::default() };
         // SAFETY: the entry's struct; the memory is the caller's to share.
         unsafe { self.bridge.call(Call::Wrap, &mut a) };
-        (a.ok != 0).then_some(Wrapped { handle: a.handle, gpu: a.gpu })
+        if a.ok == 0 {
+            return (None, a.gpu == 1);
+        }
+        (Some(Wrapped { handle: a.handle, gpu: a.gpu }), a.ok == 3)
     }
 
     /// Allocates a shared, untracked Metal buffer of `len` zeroed bytes,
@@ -370,6 +457,29 @@ impl Metal {
         })
     }
 
+    /// Tests: the thread group size Metal was told for `pipeline`, zeros
+    /// where it was told none (`VICTORY_METAL_GROUP_SIZE`). `second`: for its
+    /// second pipeline of that kind, `None` where it has none.
+    #[cfg(test)]
+    pub(crate) fn told_group(&self, pipeline: Handle, second: Option<crate::mac_switches::Second>) -> Option<[u64; 3]> {
+        let mut a = bridge::OrderTestArgs { op: 5, q: [pipeline, second.map_or(0, |which| 1 << which as u64), 0, 0, 0], ..Default::default() };
+        // SAFETY: the entry's struct; the caller holds the pipeline.
+        unsafe { self.bridge.call(Call::OrderTest, &mut a) };
+        (second.is_none() || a.q[0] == 1).then(|| [0, 16, 32].map(|at| (a.out >> at) & 0xffff))
+    }
+
+    /// Tests: whether the bridge would let the pass of `words` behind pass
+    /// `before` (from 0) go on in that one's encoder at `level` of
+    /// `VICTORY_METAL_MERGE_PASSES` (0 no, 1 yes, 2 but for the barrier
+    /// between them).
+    #[cfg(test)]
+    pub(crate) fn would_merge(&self, words: &[u64], before: u64, level: u64) -> u64 {
+        let mut a = bridge::OrderTestArgs { op: 4, q: [words.as_ptr() as u64, words.len() as u64, level, before, 0], ..Default::default() };
+        // SAFETY: the entry's struct; the words outlive the call, which only reads them.
+        unsafe { self.bridge.call(Call::OrderTest, &mut a) };
+        a.out
+    }
+
     /// Releases a handle the library handed out.
     pub(crate) fn release(&self, handle: Handle) {
         buffer_sources::released(handle);
@@ -377,6 +487,30 @@ impl Metal {
         let mut a = ReleaseArgs { handle };
         // SAFETY: the entry's struct; the handle is no longer used.
         unsafe { self.bridge.call(Call::Release, &mut a) };
+    }
+
+    /// [`Self::release`] of each of `handles`, in one call of the bridge (`VICTORY_METAL_RELEASE_BATCH=1`, [`reaping`]).
+    pub(crate) fn release_many(&self, handles: &[Handle]) {
+        if handles.is_empty() {
+            return;
+        }
+        for &handle in handles {
+            buffer_sources::released(handle);
+            ledger::released(handle);
+        }
+        let mut a = bridge::ReleaseManyArgs { handles: handles.as_ptr() as u64, count: handles.len() as u64 };
+        // SAFETY: the entry's struct; `handles` outlives the call, and what it names is no longer used.
+        unsafe { self.bridge.call(Call::ReleaseMany, &mut a) };
+    }
+
+    /// `VICTORY_METAL_COMPILE_MAX`: whether Metal compiles on every core
+    /// (`None`: only asked). How many compilations it runs at once, before and
+    /// after; zeros where the bridge cannot tell.
+    pub(crate) fn compile_max(&self, on: Option<bool>) -> [u64; 2] {
+        let mut a = bridge::CompileMaxArgs { op: on.map_or(2, u64::from), before: 0, after: 0 };
+        // SAFETY: the entry's struct.
+        unsafe { self.bridge.call(Call::CompileMax, &mut a) };
+        [a.before, a.after]
     }
 
     /// `VICTORY_METAL_NOBOUNDS`: builds `dxil`, the container `plain` was made
@@ -412,6 +546,12 @@ impl Metal {
     /// of programs independent of one another.
     pub(crate) fn barrier_free(&self, pipeline: Handle, group: u32) {
         let _ = self.pipeline_of_kind(0x800, &[], pipeline, [u64::from(group), 0, 0]);
+    }
+
+    /// `VICTORY_METAL_SHADOW_PAIRS`: `pipeline` blurs a shadow's density along
+    /// `axis` (1: y), and the bridge may do two texels at once.
+    pub(crate) fn pair_shadow_blur(&self, pipeline: Handle, axis: u64) -> Result<(), String> {
+        self.pipeline_of_kind(0x900, &[], pipeline, [axis, 0, 0]).map(drop)
     }
 
     /// `VICTORY_METAL_BARRIER_RUNS_OF`: the bridge counts apart the compute
@@ -740,6 +880,19 @@ impl Metal {
         a
     }
 
+    /// The bytes the device has allocated, and the working set macOS
+    /// recommends for it ([`governor`]); with `resident` the residency set's
+    /// size too, else 0.
+    pub(crate) fn device_memory(&self, resident: bool) -> (u64, u64, u64) {
+        use bridge::ledger_words as lw;
+        let mut a = bridge::LedgerArgs::default();
+        a.w[lw::CENSUS] = lw::DEVICE_ALONE;
+        a.w[lw::DEVICE] = u64::from(resident);
+        // SAFETY: the entry's struct.
+        unsafe { self.bridge.call(Call::Ledger, &mut a) };
+        (a.w[lw::DEVICE], a.w[lw::WORKING_SET], a.w[lw::RESIDENT_SET])
+    }
+
     /// A view of a texture (another format, type, levels, slices or
     /// channel order).
     /// A typed buffer view: `width` texels of Metal pixel format `format`
@@ -879,14 +1032,15 @@ impl Metal {
 
     /// Shows title frame `frame`, whose shown plane is `size` (width,
     /// height) when known, in VIctory's window. `pq`: that plane is the
-    /// title's HDR10 one (`crate::hdr`).
-    pub(crate) fn present(&self, frame: u64, size: Option<(u32, u32)>, texture: Handle, pq: bool, overlay: Handle) {
+    /// title's HDR10 one (`crate::hdr`). `refit`: the layer is given the
+    /// window's size first.
+    pub(crate) fn present(&self, frame: u64, size: Option<(u32, u32)>, texture: Handle, pq: bool, overlay: Handle, refit: bool) {
         let mut p = self.presenting.lock().unwrap_or_else(|e| e.into_inner());
         if p.window.is_none() && !self.find_layer(&mut p, size) {
             return;
         }
         HAS_LAYER.store(true, Ordering::Release);
-        let mut args = PresentArgs { frame, refit: u64::from(frame % REFIT == 0), texture, overlay, pq: u64::from(pq), ..Default::default() };
+        let mut args = PresentArgs { frame, refit: u64::from(refit), texture, overlay, pq: u64::from(pq), ..Default::default() };
         let presenting = Instant::now();
         // SAFETY: the entry's struct.
         unsafe { self.bridge.call(Call::Present, &mut args) };
@@ -931,9 +1085,47 @@ impl Metal {
             // mac: `VICTORY_MASK_COUNT=1`'s line, which only the D3D12
             // path's frame line wrote (host.rs); nothing without it.
             crate::mask_count::log(frames);
+            // mac: in an ARM64 Wine, whether the bridge's threads have x86 memory order.
+            bridge::order_log();
+            // mac: `VICTORY_ASKED_COUNT=1`'s lines; nothing without it.
+            crate::asked::log(frames);
+            // mac: `VICTORY_RECORD_COUNT=1`'s lines; nothing without it.
+            crate::record_count::log(frames);
+            // mac: `VICTORY_IMPORT_COUNT=1`'s lines; nothing without it.
+            #[cfg(windows)]
+            crate::import_count::log(frames);
+            // mac: `VICTORY_METAL_ROOM=1`'s line; nothing without it.
+            room::log(frames);
+            queue::packets::log(frames);
+            // mac: `VICTORY_METAL_HELD_POLL=1`'s line; nothing without it.
+            queue::held_poll_log();
+            // mac: `VICTORY_SLOT_LATE`'s line; nothing without it.
+            crate::descriptor::slot_late::log(frames);
+            // mac: `VICTORY_SLOT_RUN`'s line; nothing without it.
+            crate::list::metal::slot_run::log(frames);
+            // mac: `VICTORY_DRAW_LEAN`'s line; nothing without it.
+            crate::list::metal::draw_lean::log(frames);
+            // mac: `VICTORY_BUILDING_LANES=1`'s line; nothing without it.
+            crate::gate::log(frames);
+            // mac: `VICTORY_HEAP_SYNC_SCRATCH`'s line; nothing without it.
+            crate::descriptor::metal::scratch::log(frames);
+            // mac: `VICTORY_HEAP_SYNC_SMALL`'s line; nothing without it.
+            crate::descriptor::sync_small::log(frames);
+            // mac: `VICTORY_SLOT_TEXTURES`' line; nothing without it.
+            crate::descriptor::metal::textures::log(frames);
             crate::texback::log(frames);
+            indirect_gone::log();
+            // mac: `VICTORY_METAL_CUT_BEFORE`'s line; nothing without it.
+            cut_before::log(frames);
+            // mac: `VICTORY_METAL_RT_LAZY_UNORDERED`'s line; nothing without it.
+            rt_unordered::log(frames);
+            // mac: `VICTORY_METAL_ATOMIC_ROOM`'s line; nothing without it.
+            atomic_room::log();
             upload_stats::log(frames);
             upload_repeats::log(frames);
+            viewed_mips::log(frames);
+            follow_mips::log(frames);
+            empty_levels::log();
             mipcard::cover_log();
             streaming::log(frames);
             crate::delivery_log::log(frames);
@@ -976,6 +1168,10 @@ impl Metal {
                 wrapped_mib = bytes >> 20,
                 wraps,
                 pipelines = ?crate::pipeline::metal::made(),
+                // `VICTORY_METAL_SHARED_PSO=1`: compute pipelines found made already, and made (zeros without it).
+                shared_pso = ?crate::pipeline::shared_pso::counts(),
+                // `VICTORY_METAL_SHARED_RENDER=1`: render pipelines, the same.
+                shared_render = ?crate::pipeline::shared_pso::render_counts(),
                 // Pipelines queued and not made now; and per frame, the draws and dispatches left out
                 // because theirs was not made yet (the price of a short `VICTORY_PIPELINE_WAIT_MS`
                 // and of not waiting twice, `pipeline::make`), or was refused, not translated or skipped.
@@ -997,6 +1193,10 @@ impl Metal {
             if let Some(line) = crate::pipeline::unmade_line() {
                 tracing::info!("metal: {line}");
             }
+            // mac (`VICTORY_COMPUTE_WAIT_REST`; one load without it).
+            if let Some(line) = crate::pipeline::wait_rest_line() {
+                tracing::info!("{line}");
+            }
             // mac (log only): the writes the guards do not see, and those whose second marking had nothing to mark again.
             let [ended, unchanged] = crate::watch::take_writes_ended();
             tracing::info!(
@@ -1007,6 +1207,12 @@ impl Metal {
             );
             // mac (`VICTORY_GUARD_WRITING_LEAN`): the ends not marked once more, or (`=check`) those that should not have been.
             if let Some(line) = crate::watch::take_lean(frames) {
+                tracing::info!("metal: {line}");
+            }
+            // mac (`VICTORY_GUARD_LIFT=count`): from here on a thread of its own looks at who holds the guards' lock.
+            crate::watch::lift::start();
+            // mac (`VICTORY_GUARD_SHARDS=1`, `=count`): the guards' lock, whole or in parts by address.
+            if let Some(line) = crate::watch::parts_line(frames) {
                 tracing::info!("metal: {line}");
             }
             // mac (`VICTORY_METAL_WRAP_CACHE=ring`, `=ring_check`): the kept cache of wraps by the ring of released ones.
@@ -1045,6 +1251,10 @@ impl Metal {
             if let Some(line) = memory::unwrap_batch_line(frames as f64) {
                 tracing::info!("metal: {line}");
             }
+            // mac (`VICTORY_LEAVE_WAIT=1`): the waits for a thread that was letting them go.
+            if let Some(line) = memory::leave_wait::line() {
+                tracing::info!("metal: {line}");
+            }
             // mac (`VICTORY_WIRE_OVERLAY`): the wires kept and drawn again, and the pipelines taken for wires.
             if let Some(line) = wire_overlay::line(frames as f64) {
                 tracing::info!("metal: {line}");
@@ -1061,8 +1271,16 @@ impl Metal {
             if let Some(line) = crate::list::metal::plan::line(frames) {
                 tracing::info!("metal: {line}");
             }
+            // mac (`VICTORY_METAL_SMALL_PASSES`): the short passes run as kernels, and those left passes, by why.
+            if let Some(line) = crate::list::metal::small_passes::line(frames) {
+                tracing::info!("metal: {line}");
+            }
             // mac (`VICTORY_SLOT_DIRECT`): the slots made from their records' words, and those given to the usual way.
             if let Some(line) = crate::descriptor::metal::direct_line(frames) {
+                tracing::info!("metal: {line}");
+            }
+            // mac (`VICTORY_SLOT_CACHE`): the wraps named in the records of buffer views.
+            if let Some(line) = crate::descriptor::metal::slot_cache::line(frames) {
                 tracing::info!("metal: {line}");
             }
             // mac (`VICTORY_SLOT_NULLS`): the slots of empty references written from what their records gave once.

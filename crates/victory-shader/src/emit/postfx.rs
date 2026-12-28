@@ -3,7 +3,8 @@
 //! `VICTORY_POSTFX_DOF`, `VICTORY_POSTFX_HEAT_HAZE`; each `0` leaves its
 //! effect out, unset keeps the title's picture). [`Options::postfx`] says
 //! which; [`apply`] patches the console code in [`super::prepare_for`]
-//! before anything reads it, and the shader cache keys on the set asked.
+//! before anything reads it, and the shader cache keys a program on those that
+//! change it.
 //!
 //! Ported from vodka-macos e64c6ae (mathiash98/vodka-macos, GPL-3.0,
 //! `crates/larp-shader/src/emit/postfx.rs`), which ported it from Darner
@@ -12,8 +13,8 @@
 //! vignette from a VIctory-MTrv0-Ultra build (2026-11-29) and the gradient
 //! after ZiZc3's VI-Patch "No Dark Edges". The matchers are theirs, shape for
 //! shape and constant for constant. Left out here: vodka's per-program cache
-//! keys (the shader cache keys the whole translation on the set asked,
-//! `victory-gpu` `shader_cache`), its code rules by hash (we have none), and
+//! keys (the shader cache keys each program on those of the set asked that
+//! change it, [`strips_in`], `victory-gpu` `shader_cache`), its code rules by hash (we have none), and
 //! its thread-local scope (the set comes with the options).
 //!
 //! What each leaves out: the composite's vignette; the screen gradient behind
@@ -30,7 +31,8 @@
 use crate::gfx10::{self, Fields, Operand};
 use crate::native::{HwStage, NativeProgram};
 
-/// Which effects a translation leaves out.
+/// Which effects a translation leaves out. The shader cache keys a program on
+/// those of them it carries ([`strips_in`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Strips {
     pub vignette: bool,
@@ -42,6 +44,16 @@ pub struct Strips {
 impl Strips {
     pub fn any(self) -> bool {
         self != Strips::default()
+    }
+
+    /// Those of both.
+    pub fn or(self, other: Strips) -> Strips {
+        Strips {
+            vignette: self.vignette || other.vignette,
+            gradient: self.gradient || other.gradient,
+            dof: self.dof || other.dof,
+            heat_haze: self.heat_haze || other.heat_haze,
+        }
     }
 }
 
@@ -478,6 +490,26 @@ fn patches(native: &NativeProgram, strips: Strips) -> Vec<(usize, u32)> {
     out
 }
 
+/// Those of `asked` that change the program in `container`: only they are part
+/// of what its translation depends on (`victory-gpu` `shader_cache` keys it by
+/// them). None where the container is not read.
+pub fn strips_in(container: &[u8], asked: Strips) -> Strips {
+    if !asked.any() {
+        return asked;
+    }
+    let Ok(native) = super::native_of(container) else {
+        return Strips::default();
+    };
+    let one = |only: Strips| !patches(&native, only).is_empty();
+    let none = Strips::default();
+    Strips {
+        vignette: asked.vignette && one(Strips { vignette: true, ..none }),
+        gradient: asked.gradient && one(Strips { gradient: true, ..none }),
+        dof: asked.dof && one(Strips { dof: true, ..none }),
+        heat_haze: asked.heat_haze && one(Strips { heat_haze: true, ..none }),
+    }
+}
+
 /// Patches `native` with what `strips` leaves out; the number of words
 /// changed (0 when nothing is asked or nothing has the shapes).
 pub(super) fn apply(native: &mut NativeProgram, strips: Strips) -> usize {
@@ -753,66 +785,68 @@ mod tests {
             program(stage, &words)
         };
 
-        // EarlyComposite_HeatHaze guard: s_buffer_load_dwordx2 @ 0x118 -> s_cbranch_vccnz +0x12a.
+        // The commands the rules look for, in the order they look for them; registers and
+        // distances are made up.
+        // The early composite: the constants at 0x118, then the way past the haze.
         let mut ps = padded(
             HwStage::Ps,
             &[
-                0xf424_0016,
-                0xfa00_0118, // s_buffer_load_dwordx2 s[0:1], s[44:47], 0x118
+                0xf424_0504,
+                0xfa00_0118, // s_buffer_load_dwordx2 s[20:21], s[8:11], 0x118
                 WAIT,
-                0x8800_0100, // s_or_b32 s0, s0, s1
-                0xbf07_8000, // s_cmp_lg_u32 s0, 0
-                0x8500_80c1, // s_cselect_b32 s0, -1, 0
-                0x7e0a_0200, // v_mov_b32 v5, s0
-                0x7d84_0ac1, // v_cmp_eq_u32 vcc, -1, v5
-                0x7e0a_0302, // v_mov_b32 v5, v2
-                0x7e0e_0300, // v_mov_b32 v7, v0
+                0x8816_1514, // s_or_b32 s22, s20, s21
+                0xbf07_8016, // s_cmp_lg_u32 s22, 0
+                0x8516_80c1, // s_cselect_b32 s22, -1, 0
+                0x7e12_0216, // v_mov_b32 v9, s22
+                0x7d84_12c1, // v_cmp_eq_u32 vcc, -1, v9
+                0x7e12_0303, // v_mov_b32 v9, v3
+                0x7e0c_0304, // v_mov_b32 v6, v4
                 0x8aea_6a7e, // s_andn2_b64 vcc, exec, vcc
-                0xbf87_012a, // s_cbranch_vccnz +0x12a
+                0xbf87_010c, // s_cbranch_vccnz +0x10c
             ],
-            0x12a,
+            0x10c,
         );
         assert!(patches(&ps, Strips { heat_haze: false, ..ALL }).is_empty());
         let found = patches(&ps, HEAT_HAZE);
-        assert_eq!(found, [(44, 0xbf82_012a)]);
+        assert_eq!(found, [(44, 0xbf82_010c)]);
         apply(&mut ps, HEAT_HAZE);
         assert_eq!(names(&ps, &found), ["s_branch"]);
 
-        // CS_ApplyDiffusionInScattering_HeatHaze guard: s_and_saveexec_b64 s[74:75], vcc -> s_mov_b64 s[74:75], exec.
+        // The scattering, where the guard saves exec: s_and_saveexec_b64 -> s_mov_b64 from exec.
         let mut cs_direct = padded(
             HwStage::Cs,
             &[
-                0xbeca_246a, // s_and_saveexec_b64 s[74:75], vcc
+                0xbe9e_246a, // s_and_saveexec_b64 s[30:31], vcc
                 0xbf88_0002, // s_cbranch_execz +2
-                0x7e12_0280, // v_mov_b32 v9, 0
-                0xbf8c_3f70, // s_waitcnt vmcnt(0)
-                0x8afe_7e4a, // s_andn2_b64 exec, s[74:75], exec
-                0xbf88_015e, // s_cbranch_execz +0x15e
-                0x7c22_24ff,
-                0x3727_c5ac, // v_cmpx_lt_f32 exec, 1e-5, v18
+                0x7e2a_0280, // v_mov_b32 v21, 0
+                WAIT,
+                0x8afe_7e1e, // s_andn2_b64 exec, s[30:31], exec
+                0xbf88_0104, // s_cbranch_execz +0x104
+                0x7c22_42ff,
+                0x3727_c5ac, // v_cmpx_lt_f32 exec, 1e-5, v33
             ],
-            0x15e,
+            0x104,
         );
         assert!(patches(&cs_direct, Strips { heat_haze: false, ..ALL }).is_empty());
         let found = patches(&cs_direct, HEAT_HAZE);
-        assert_eq!(found, [(0, 0xbeca_047e)]);
+        assert_eq!(found, [(0, 0xbe9e_047e)]);
         apply(&mut cs_direct, HEAT_HAZE);
         assert_eq!(names(&cs_direct, &found), ["s_mov_b64"]);
 
-        // CS_IndirectApplyDiffusionInScattering_HeatHaze guard: v_cmpx_eq_u32 exec, 0, v8 -> s_nop.
+        // The scattering, where exec is saved before the guard: v_cmpx_eq_u32 -> s_nop.
         let mut cs_indirect = padded(
             HwStage::Cs,
             &[
-                0x7da4_1080, // v_cmpx_eq_u32 exec, 0, v8
+                0x7da4_0a80, // v_cmpx_eq_u32 exec, 0, v5
                 0xbf88_0002, // s_cbranch_execz +2
-                0x7e14_0280, // v_mov_b32 v10, 0
-                0xbf8c_3f70, // s_waitcnt vmcnt(0)
-                0x8afe_7e4a, // s_andn2_b64 exec, s[74:75], exec
-                0xbf88_015d, // s_cbranch_execz +0x15d
-                0x7c22_26ff,
-                0x3727_c5ac, // v_cmpx_lt_f32 exec, 1e-5, v19
+                0x7e2c_0280, // v_mov_b32 v22, 0
+                WAIT,
+                0x8afe_7e1e, // s_andn2_b64 exec, s[30:31], exec
+                0xbf88_0101, // s_cbranch_execz +0x101
+                0x7c22_46ff,
+                0x3727_c5ac, // v_cmpx_lt_f32 exec, 1e-5, v35
             ],
-            0x15d,
+            0x101,
         );
         assert!(patches(&cs_indirect, Strips { heat_haze: false, ..ALL }).is_empty());
         let found = patches(&cs_indirect, HEAT_HAZE);

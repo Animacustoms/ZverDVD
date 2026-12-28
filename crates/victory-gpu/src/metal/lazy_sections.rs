@@ -211,9 +211,38 @@ fn parse_wraps(v: Option<&str>) -> (bool, bool) {
 }
 
 /// A commit of this many bytes or more is wrapped as steps (`large`), and a
-/// step's bytes.
+/// step's bytes unless `VICTORY_METAL_LAZY_STEP_MB` says others ([`large_step`]).
 pub(crate) const LARGE_MIN: usize = 64 << 20;
 pub(crate) const LARGE_STEP: usize = 32 << 20;
+
+/// `VICTORY_METAL_LAZY_STEP_MB=<n>` (32 when unset; a power of two up to it):
+/// the bytes of the steps a large commit is wrapped as. A step is wired whole
+/// once the GPU can reach a byte of it, so shorter ones leave more of a commit
+/// unwired; a range over a step's edge is a span, one wrap more, wired whole
+/// too. The bytes a shader finds are the same. From HybridMac 9921af4
+/// (`WINMAC_METAL_LAZY_STEP_MB`, crates/winmac-gpu/src/metal/memory.rs,
+/// GPL-3.0-or-later).
+pub(crate) fn large_step() -> usize {
+    static BYTES: OnceLock<usize> = OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let asked = std::env::var("VICTORY_METAL_LAZY_STEP_MB").ok();
+        let bytes = parse_step(asked.as_deref());
+        let mib = bytes >> 20;
+        match asked.as_deref().map(str::trim) {
+            None | Some("" | "32") => {}
+            Some(v) if bytes == LARGE_STEP => tracing::warn!("VICTORY_METAL_LAZY_STEP_MB={v}: not a power of two up to 32: steps of 32 MiB"),
+            Some(_) => tracing::info!("VICTORY_METAL_LAZY_STEP_MB={mib}: the title's commits of {} MiB or more are wrapped as steps of {mib} MiB, not 32", LARGE_MIN >> 20),
+        }
+        bytes
+    })
+}
+
+fn parse_step(v: Option<&str>) -> usize {
+    match v.and_then(|v| v.trim().parse::<usize>().ok()) {
+        Some(n) if n.is_power_of_two() && n <= LARGE_STEP >> 20 => n << 20,
+        _ => LARGE_STEP,
+    }
+}
 
 /// Wraps made without residency (count, bytes) and gone (count, bytes, of
 /// them resident), by kind (`CpuWrap`, `LargeStep`).
@@ -468,8 +497,20 @@ pub(crate) fn maybe_log() {
         tracing::info!("{}", line());
     }
     if wraps {
-        tracing::info!("{}", wraps_line());
+        let step = large_step();
+        let spans = if step == LARGE_STEP { [0; 2] } else { super::memory::span_figures() };
+        tracing::info!("{}{}", wraps_line(), spans_words(step, spans));
     }
+}
+
+/// With `VICTORY_METAL_LAZY_STEP_MB` other than 32, for the end of the "lazy
+/// wraps" line: the spans there are now, `[count, bytes]`, which shorter steps
+/// make more of. Nothing otherwise.
+fn spans_words(step: usize, [count, bytes]: [u64; 2]) -> String {
+    if step == LARGE_STEP {
+        return String::new();
+    }
+    format!("; steps of {} MiB; spans over several wraps now {count} ({:.0} MiB)", step >> 20, bytes as f64 / 1048576.0)
 }
 
 /// "lazy wraps (...)": the commits wrapped without residency by kind, what
@@ -614,6 +655,19 @@ mod tests {
         assert_eq!(parse_wraps(Some("cpu")), (true, false));
         assert_eq!(parse_wraps(Some("large")), (false, true));
         assert_eq!(parse_wraps(Some(" cpu , large ")), (true, true));
+    }
+
+    /// `VICTORY_METAL_LAZY_STEP_MB`: powers of two up to 32, else the 32 there
+    /// always were; the line says the spans only with other steps.
+    #[test]
+    fn the_steps_length_is_read() {
+        for as_ever in [None, Some(""), Some("32"), Some("0"), Some("3"), Some("64"), Some("-4"), Some("x")] {
+            assert_eq!(parse_step(as_ever), LARGE_STEP, "{as_ever:?}");
+        }
+        assert_eq!(parse_step(Some(" 4 ")), 4 << 20);
+        assert_eq!(parse_step(Some("1")), 1 << 20);
+        assert_eq!(spans_words(LARGE_STEP, [5, 1 << 20]), "");
+        assert_eq!(spans_words(4 << 20, [5, 80 << 20]), "; steps of 4 MiB; spans over several wraps now 5 (80 MiB)");
     }
 
     #[test]

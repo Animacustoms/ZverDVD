@@ -21,6 +21,12 @@
             "state": "translated",
             "value": "Запустить ещё раз"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запустити ще раз"
+          }
         }
       }
     },
@@ -43,6 +49,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "В среднем"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У середньому"
           }
         }
       }
@@ -67,6 +79,12 @@
             "state": "translated",
             "value": "Лучшие 5 секунд"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найкращі 5 секунд"
+          }
         }
       }
     },
@@ -89,6 +107,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Папку данных не скопировать. %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не вдається скопіювати папку даних. %@"
           }
         }
       }
@@ -113,6 +137,12 @@
             "state": "translated",
             "value": "Ещё работает игра или её сервер Wine. Сначала закройте игру; после выхода это может занять минуту."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ще працює гра або її сервер Wine. Спершу закрийте гру; після виходу це може тривати хвилину."
+          }
         }
       }
     },
@@ -135,6 +165,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Внутри папки данных есть ссылка (%@), безопасную копию не сделать."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Усередині папки даних є посилання (%@), безпечну копію зробити не вдасться."
           }
         }
       }
@@ -159,6 +195,12 @@
             "state": "translated",
             "value": "Сохранений игры не найдено, поэтому тест не запустить."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Збережень гри не знайдено, тому тест не запустити."
+          }
         }
       }
     },
@@ -181,6 +223,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не хватает места на диске: нужно %1$@, свободно %2$@."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Бракує місця на диску: потрібно %1$@, вільно %2$@."
           }
         }
       }
@@ -205,6 +253,12 @@
             "state": "translated",
             "value": "Прервать тест"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перервати тест"
+          }
         }
       }
     },
@@ -227,6 +281,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Закрыть"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрити"
           }
         }
       }
@@ -251,6 +311,12 @@
             "state": "translated",
             "value": "Копия не займёт лишнего места (данных %@)."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копія не займе додаткового місця (даних %@)."
+          }
         }
       }
     },
@@ -273,6 +339,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Папка данных на другом томе: будет скопировано %@."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папка даних на іншому томі: буде скопійовано %@."
           }
         }
       }
@@ -297,6 +369,12 @@
             "state": "translated",
             "value": "Скопировать результат"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопіювати результат"
+          }
         }
       }
     },
@@ -319,6 +397,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Тест не начался"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тест не розпочався"
           }
         }
       }
@@ -343,6 +427,12 @@
             "state": "translated",
             "value": "Во время теста нажимали клавиши или трогали геймпад: результат может быть неточным."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Під час тесту натискали клавіші або торкалися геймпада: результат може бути неточним."
+          }
         }
       }
     },
@@ -365,6 +455,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Игра закрылась раньше конца теста (код %d). Попробуйте ещё раз. Подробности в логе."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гра закрилася до кінця тесту (код %d). Спробуйте ще раз. Подробиці в журналі."
           }
         }
       }
@@ -389,6 +485,12 @@
             "state": "translated",
             "value": "Игра не запустилась. %@"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гра не запустилася. %@"
+          }
         }
       }
     },
@@ -411,6 +513,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "С этой версией игры или среды ZverDVD тест не работает. Сообщение игры: %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "З цією версією гри або середовища ZverDVD тест не працює. Повідомлення гри: %@"
           }
         }
       }
@@ -435,6 +543,12 @@
             "state": "translated",
             "value": "Сцена не началась за отведённое время, игра закрыта. Чаще всего причина в сохранении."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сцена не почалася за відведений час, гру закрито. Найчастіше причина в збереженні."
+          }
         }
       }
     },
@@ -457,6 +571,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Сцена сбилась с хода, поэтому чисел нет. Это не вылет игры, попробуйте ещё раз. Сообщение игры: %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сцена збилася з ходу, тому чисел немає. Це не аварійне закриття гри, спробуйте ще раз. Повідомлення гри: %@"
           }
         }
       }
@@ -481,6 +601,12 @@
             "state": "translated",
             "value": "Сцена две минуты стояла на месте, игра закрыта. Попробуйте ещё раз."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сцена дві хвилини стояла на місці, гру закрито. Спробуйте ще раз."
+          }
         }
       }
     },
@@ -503,6 +629,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Вы прервали тест."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ви перервали тест."
           }
         }
       }
@@ -527,6 +659,12 @@
             "state": "translated",
             "value": "Тест шёл дольше 20 минут, игра закрыта. После первого запуска попробуйте ещё раз."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тест тривав понад 20 хвилин, гру закрито. Після першого запуску спробуйте ще раз."
+          }
         }
       }
     },
@@ -549,6 +687,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "В первый запуск собираются шейдеры: возможны чёрный экран, рывки и ошибки отрисовки. Запустите тест второй раз и смотрите на тот результат."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Під час першого запуску збираються шейдери: можливі чорний екран, ривки та помилки зображення. Запустіть тест удруге й дивіться на той результат."
           }
         }
       }
@@ -573,6 +717,12 @@
             "state": "translated",
             "value": "Первый запуск: собирались шейдеры, результат не показателен. Запустите тест ещё раз."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перший запуск: збиралися шейдери, результат не показовий. Запустіть тест ще раз."
+          }
         }
       }
     },
@@ -592,6 +742,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ к/с"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "%@ к/с"
@@ -619,6 +775,12 @@
             "state": "translated",
             "value": "Около 5 минут, первый запуск дольше. Не трогайте клавиатуру, мышь и геймпад, не блокируйте Mac."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Близько 5 хвилин, перший запуск довше. Не торкайтеся клавіатури, мишки та геймпада, не блокуйте Mac."
+          }
         }
       }
     },
@@ -641,6 +803,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Нужно именно последнее сохранение: стоя на ногах, не в машине. Ваше последнее: %@."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Потрібне саме останнє збереження: пішки, не в машині. Ваше останнє: %@."
           }
         }
       }
@@ -665,6 +833,12 @@
             "state": "translated",
             "value": "1 % низких"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "1 % найнижчих"
+          }
         }
       }
     },
@@ -684,6 +858,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "Mac"
@@ -711,6 +891,12 @@
             "state": "translated",
             "value": "Нужно сохранение из открытого мира. Новая игра начинается с пролога и катсцен, там тест не запустится. Дойдите до свободной игры, сохранитесь стоя на ногах и возвращайтесь."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Потрібне збереження з відкритого світу. Нова гра починається з прологу й катсцен, там тест не запуститься. Дійдіть до вільної гри, збережіться, коли персонаж стоїть, а не сидить у машині, і повертайтеся."
+          }
         }
       }
     },
@@ -733,6 +919,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Тест не завершён"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тест не завершено"
           }
         }
       }
@@ -757,6 +949,12 @@
             "state": "translated",
             "value": "Игра закрывается."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гра закривається."
+          }
         }
       }
     },
@@ -779,6 +977,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Игра загружается. В первый раз это может занять несколько минут."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гра завантажується. Першого разу це може тривати кілька хвилин."
           }
         }
       }
@@ -803,6 +1007,12 @@
             "state": "translated",
             "value": "Сцена готовится."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сцена готується."
+          }
         }
       }
     },
@@ -825,6 +1035,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Тест идёт: %1$d из %2$d с."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тест триває: %1$d із %2$d с."
           }
         }
       }
@@ -849,6 +1065,12 @@
             "state": "translated",
             "value": "Копирую данные и запускаю игру…"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копіюю дані й запускаю гру…"
+          }
         }
       }
     },
@@ -871,6 +1093,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Открыть папку логов"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкрити папку журналів"
           }
         }
       }
@@ -895,6 +1123,12 @@
             "state": "translated",
             "value": "Картинка"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Зображення"
+          }
         }
       }
     },
@@ -917,6 +1151,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@, рисуется в %2$@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, малюється в %2$@"
           }
         }
       }
@@ -941,6 +1181,12 @@
             "state": "translated",
             "value": "Профиль"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Профіль"
+          }
         }
       }
     },
@@ -963,6 +1209,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@, задано вручную: %2$d"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@, задано вручну: %2$d"
           }
         }
       }
@@ -987,6 +1239,12 @@
             "state": "translated",
             "value": "Отклонено конвейеров"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відхилено конвеєрів"
+          }
         }
       }
     },
@@ -1010,6 +1268,12 @@
             "state": "translated",
             "value": "%d, во время замера отрисовки не пропускались"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d, під час вимірювання жодного малювання не пропущено"
+          }
         }
       }
     },
@@ -1029,6 +1293,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Результат"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "Результат"
@@ -1056,6 +1326,12 @@
             "state": "translated",
             "value": "Ваши сохранения не изменятся: тест идёт на копии папки данных, потом копия удаляется."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваші збереження не зміняться: тест іде на копії папки даних, потім копія видаляється."
+          }
         }
       }
     },
@@ -1078,6 +1354,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Город"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Місто"
           }
         }
       }
@@ -1102,6 +1384,12 @@
             "state": "translated",
             "value": "Бой"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Бій"
+          }
         }
       }
     },
@@ -1124,6 +1412,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Шоссе"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Шосе"
           }
         }
       }
@@ -1148,6 +1442,12 @@
             "state": "translated",
             "value": "Пешком"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пішки"
+          }
         }
       }
     },
@@ -1170,6 +1470,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Часть картинки не рисовалась: пропущено до %@ отрисовок на кадр, потому что их шейдеры отклонены. Не сравнивайте этот результат с другими; причина в журнале."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Частина зображення не малювалася: пропущено до %@ малювань на кадр, бо їхні шейдери відхилено. Не порівнюйте цей результат з іншими; причина в журналі."
           }
         }
       }
@@ -1194,6 +1500,12 @@
             "state": "translated",
             "value": "Запустить тест"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запустити тест"
+          }
         }
       }
     },
@@ -1216,6 +1528,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Тест производительности ZverDVD"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тест продуктивності ZverDVD"
           }
         }
       }
@@ -1240,6 +1558,12 @@
             "state": "translated",
             "value": "Версия"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Версія"
+          }
         }
       }
     },
@@ -1262,6 +1586,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Игра запустится и сама сыграет одну и ту же сцену: пешком, по городу, бой, шоссе. Потом закроется, и здесь появятся кадры в секунду."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гра запуститься й сама зіграє щоразу ту саму сцену: пішки, містом, бій, шосе. Потім закриється, і тут з’являться кадри за секунду."
           }
         }
       }
@@ -1286,6 +1616,12 @@
             "state": "translated",
             "value": "Худшие 5 секунд"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найгірші 5 секунд"
+          }
         }
       }
     },
@@ -1308,6 +1644,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "нет %1$@ или %2$@: соберите мост (docs/USAGE.md)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "немає %1$@ або %2$@: зберіть міст (docs/USAGE.md)"
           }
         }
       }
@@ -1332,6 +1674,12 @@
             "state": "translated",
             "value": "собран %@"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "зібрано %@"
+          }
         }
       }
     },
@@ -1354,6 +1702,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Папка кэшей"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папка кешів"
           }
         }
       }
@@ -1378,6 +1732,12 @@
             "state": "translated",
             "value": "Папка данных"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папка даних"
+          }
         }
       }
     },
@@ -1400,6 +1760,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Путь к exe игры"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Шлях до exe гри"
           }
         }
       }
@@ -1424,6 +1790,12 @@
             "state": "translated",
             "value": "не выбран"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не вибрано"
+          }
         }
       }
     },
@@ -1446,6 +1818,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "нет папки %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "немає папки %@"
           }
         }
       }
@@ -1470,6 +1848,12 @@
             "state": "translated",
             "value": "нет %@. Он входит в Game Porting Toolkit от Apple: положите его .dmg в «Загрузки» и выполните ./setup.sh в папке репозитория"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "немає %@. Він входить до Game Porting Toolkit від Apple: покладіть його .dmg у папку «Викачане» й виконайте ./setup.sh у папці репозиторію"
+          }
         }
       }
     },
@@ -1492,6 +1876,41 @@
           "stringUnit": {
             "state": "translated",
             "value": "нет %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "немає %@"
+          }
+        }
+      }
+    },
+    "check.native.missing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "the native victory.exe for the ARM64 Wine is not built in this folder yet (%@): run ./setup.sh in it"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "o victory.exe nativo para o Wine ARM64 ainda não foi compilado nesta pasta (%@): execute ./setup.sh nela"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "в этой папке ещё не собран родной victory.exe для ARM64 Wine (%@): запустите в ней ./setup.sh"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "у цій папці ще не зібрано рідний victory.exe для ARM64 Wine (%@): запустіть у ній ./setup.sh"
           }
         }
       }
@@ -1516,6 +1935,12 @@
             "state": "translated",
             "value": "Прошлый запуск"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Попередній запуск"
+          }
         }
       }
     },
@@ -1538,6 +1963,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "живы victory.exe/wineserver (pid %@): скрипт велит wineserver закончить и ждёт их до 180 с"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "досі працюють victory.exe/wineserver (pid %@): скрипт попросить wineserver завершитися й чекатиме до 180 с"
           }
         }
       }
@@ -1562,6 +1993,12 @@
             "state": "translated",
             "value": "Репозиторий"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Репозиторій"
+          }
         }
       }
     },
@@ -1585,6 +2022,12 @@
             "state": "translated",
             "value": "нет tools/macos/forjavi-play.sh: выберите папку репозитория выше"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "немає tools/macos/forjavi-play.sh: виберіть папку репозиторію вище"
+          }
         }
       }
     },
@@ -1594,19 +2037,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "no target/wine-cx/bin/wine (forjavi-play.sh takes wineserver and libmetalirconverter from there)"
+            "value": "no Wine built in this folder yet: run ./setup.sh in it (target/wine-arm64 on macOS 27 and newer, target/wine-cx before)"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "falta target/wine-cx/bin/wine (o forjavi-play.sh pega daí o wineserver e o libmetalirconverter)"
+            "value": "nenhum Wine compilado nesta pasta ainda: execute ./setup.sh nela (target/wine-arm64 no macOS 27 e mais novos, target/wine-cx antes)"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "нет target/wine-cx/bin/wine (forjavi-play.sh берёт отсюда wineserver и libmetalirconverter)"
+            "value": "в этой папке ещё не собран Wine: запустите в ней ./setup.sh (target/wine-arm64 на macOS 27 и новее, target/wine-cx на прежних)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "у цій папці ще не зібрано Wine: запустіть у ній ./setup.sh (target/wine-arm64 на macOS 27 і новіших, target/wine-cx на попередніх)"
           }
         }
       }
@@ -1631,6 +2080,12 @@
             "state": "translated",
             "value": "<путь к exe игры>"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "<шлях до exe гри>"
+          }
         }
       }
     },
@@ -1653,6 +2108,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Series S — так идут все забеги (скрипт сам передаёт --console series-s)."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Series S — так ідуть усі запуски (скрипт сам передає --console series-s)."
           }
         }
       }
@@ -1677,6 +2138,12 @@
             "state": "translated",
             "value": "Series X (VICTORY_CONSOLE=series-x): больше памяти тайтла (10 + 3,5 ГиБ) и 52 CU. На M1 Max не проверялась — экспериментально."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Series X (VICTORY_CONSOLE=series-x): більше пам’яті для гри (10 + 3,5 ГіБ) і 52 CU. На M1 Max не перевірялася — експериментально."
+          }
         }
       }
     },
@@ -1699,6 +2166,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Профиль консоли"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Профіль консолі"
           }
         }
       }
@@ -1723,6 +2196,12 @@
             "state": "translated",
             "value": "вся группа"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "уся група"
+          }
         }
       }
     },
@@ -1745,6 +2224,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Включает и выключает вместе все флаги группы (кроме пустых и мёртвых)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вмикає й вимикає разом усі ключі групи (крім порожніх і тих, що не діють)"
           }
         }
       }
@@ -1769,6 +2254,12 @@
             "state": "translated",
             "value": "не действуют: SERIAL_COMPUTE=0"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не діють: SERIAL_COMPUTE=0"
+          }
         }
       }
     },
@@ -1791,6 +2282,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "умолч. %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "типово %@"
           }
         }
       }
@@ -1815,6 +2312,12 @@
             "state": "translated",
             "value": "от %@"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "від %@"
+          }
         }
       }
     },
@@ -1834,6 +2337,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "скрипт: %@"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "скрипт: %@"
@@ -1861,6 +2370,12 @@
             "state": "translated",
             "value": "не задан"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не задано"
+          }
         }
       }
     },
@@ -1883,6 +2398,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Пресет"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Набір"
           }
         }
       }
@@ -1907,6 +2428,12 @@
             "state": "translated",
             "value": "сброс"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "скинути"
+          }
         }
       }
     },
@@ -1929,6 +2456,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не передавать: остаётся значение скрипта или программы"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не передавати: лишається значення скрипта або програми"
           }
         }
       }
@@ -1953,6 +2486,12 @@
             "state": "translated",
             "value": "Поиск"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пошук"
+          }
         }
       }
     },
@@ -1975,6 +2514,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Показать «мёртв на Metal» и «пустой»"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Показати «не діє на Metal» і «порожній»"
           }
         }
       }
@@ -1999,6 +2544,12 @@
             "state": "translated",
             "value": "Флаг без значения ZverDVD не передаётся: работает значение скрипта (серый текст) или программы. Каталог: %@"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ключ без значення ZverDVD не передає: діє значення скрипта (сірий текст) або програми. Каталог: %@"
+          }
         }
       }
     },
@@ -2018,6 +2569,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extra flags"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "Extra flags"
@@ -2045,6 +2602,12 @@
             "state": "translated",
             "value": "Выход (окно)"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вивід (вікно)"
+          }
         }
       }
     },
@@ -2068,6 +2631,12 @@
             "state": "translated",
             "value": "VICTORY_OUTPUT: только режимы игры (resolution.rs MODES)."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VICTORY_OUTPUT: лише режими гри (resolution.rs MODES)."
+          }
         }
       }
     },
@@ -2087,6 +2656,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "скрипта (%@)"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "скрипта (%@)"
@@ -2114,6 +2689,12 @@
             "state": "translated",
             "value": "Рендер"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рендер"
+          }
         }
       }
     },
@@ -2123,19 +2704,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠︎ Experimental: not measured in the M1 Max runs. Check the «render scale» line in the log."
+            "value": "⚠︎ Experimental: not measured in the M1 Max runs. The size really drawn is in the log's «FidelityFX probe» line."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠︎ Experimental: não medido nas execuções no M1 Max. Confira a linha «render scale» no log."
+            "value": "⚠︎ Experimental: não medido nas execuções no M1 Max. O tamanho realmente desenhado está na linha «FidelityFX probe» do log."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "⚠︎ Экспериментально: в забегах на M1 Max не измерялся. Проверять строку «render scale» в логе."
+            "value": "⚠︎ Экспериментально: в забегах на M1 Max не измерялся. Настоящий размер рисования — в строке «FidelityFX probe» лога."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "⚠︎ Експериментально: у запусках на M1 Max не вимірювався. Справжній розмір малювання — у рядку «FidelityFX probe» журналу."
           }
         }
       }
@@ -2146,19 +2733,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "VICTORY_RENDER_SIZE: the output's shape, 0.5–2.0 of it, at most 3840x2160."
+            "value": "VICTORY_FFX_SCALE: the size the scene is drawn at. Only sizes the game takes are listed, from half of the output up to all of it."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "VICTORY_RENDER_SIZE: a proporção da saída, 0,5–2,0 dela, no máximo 3840x2160."
+            "value": "VICTORY_FFX_SCALE: o tamanho em que a cena é desenhada. Só aparecem tamanhos que o jogo aceita, da metade da saída até ela inteira."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "VICTORY_RENDER_SIZE: форма выхода, 0,5–2,0 от него, не больше 3840x2160."
+            "value": "VICTORY_FFX_SCALE: размер, в котором рисуется сцена. В списке только те, что игра примет: от половины выхода до него самого."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VICTORY_FFX_SCALE: розмір, у якому малюється сцена. У списку лише ті, які гра прийме: від половини виводу до нього самого."
           }
         }
       }
@@ -2183,6 +2776,12 @@
             "state": "translated",
             "value": "игры (2/3 выхода)"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "гри (2/3 виводу)"
+          }
         }
       }
     },
@@ -2205,6 +2804,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Текстуры"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текстури"
           }
         }
       }
@@ -2229,6 +2834,12 @@
             "state": "translated",
             "value": "Полные (0)"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повні (0)"
+          }
         }
       }
     },
@@ -2251,6 +2862,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Высокие (1) — без 1 детального мипа"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Високі (1) — без 1 детального рівня"
           }
         }
       }
@@ -2275,6 +2892,12 @@
             "state": "translated",
             "value": "Средние (2) — без 2 детальных"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Середні (2) — без 2 детальних"
+          }
         }
       }
     },
@@ -2297,6 +2920,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Низкие (3) — без 3 детальных"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Низькі (3) — без 3 детальних"
           }
         }
       }
@@ -2321,6 +2950,12 @@
             "state": "translated",
             "value": "VICTORY_METAL_TEX_MIP_DROP (0–3): у больших (от 1024) 2D-текстур отбрасываются n самых детальных уровней; каждый уровень — ¾ памяти текстуры. Забеги A/B — на 1."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VICTORY_METAL_TEX_MIP_DROP (0–3): у великих (від 1024) 2D-текстур відкидаються n найдетальніших рівнів; кожен рівень — ¾ пам’яті текстури. Порівняльні запуски — на 1."
+          }
         }
       }
     },
@@ -2340,6 +2975,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "скрипта (2)"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "скрипта (2)"
@@ -2367,6 +3008,12 @@
             "state": "translated",
             "value": "Графика"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Графіка"
+          }
         }
       }
     },
@@ -2389,6 +3036,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Интерфейс"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Інтерфейс"
           }
         }
       }
@@ -2413,6 +3066,12 @@
             "state": "translated",
             "value": "VICTORY_UI_SIZE: размер, под который игра верстает HUD и субтитры. Обычно равен выходу."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VICTORY_UI_SIZE: розмір, під який гра компонує HUD і субтитри. Зазвичай дорівнює виводу."
+          }
         }
       }
     },
@@ -2435,6 +3094,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "не задан (вёрстка под 3840x2160)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не задано (макет під 3840x2160)"
           }
         }
       }
@@ -2459,6 +3124,12 @@
             "state": "translated",
             "value": "Что даёт"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Що дає"
+          }
         }
       }
     },
@@ -2481,6 +3152,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Что не даёт"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чого не дає"
           }
         }
       }
@@ -2505,6 +3182,12 @@
             "state": "translated",
             "value": "умолчание программы: %@"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "типове значення програми: %@"
+          }
         }
       }
     },
@@ -2527,6 +3210,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Зависит от"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Залежить від"
           }
         }
       }
@@ -2551,6 +3240,12 @@
             "state": "translated",
             "value": "(при значении %@)"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "(за значення %@)"
+          }
         }
       }
     },
@@ -2573,6 +3268,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Риски"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ризики"
           }
         }
       }
@@ -2597,6 +3298,12 @@
             "state": "translated",
             "value": "скрипты: %@"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "скрипти: %@"
+          }
         }
       }
     },
@@ -2620,6 +3327,12 @@
             "state": "translated",
             "value": "Источник"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Джерело"
+          }
         }
       }
     },
@@ -2639,6 +3352,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "тип %@"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "тип %@"
@@ -2666,6 +3385,12 @@
             "state": "translated",
             "value": "Что делает"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Що робить"
+          }
         }
       }
     },
@@ -2688,6 +3413,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "CPU %1$ld ядер (%2$ld произв. + %3$ld энергоэфф.)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU: ядер %1$ld (%2$ld продуктивн. + %3$ld енергоефект.)"
           }
         }
       }
@@ -2712,6 +3443,12 @@
             "state": "translated",
             "value": "%@ ГиБ"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ГіБ"
+          }
         }
       }
     },
@@ -2734,6 +3471,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "GPU %ld ядер"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GPU: ядер %ld"
           }
         }
       }
@@ -2758,6 +3501,12 @@
             "state": "translated",
             "value": "GPU ? ядер"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "GPU: ядер ?"
+          }
         }
       }
     },
@@ -2781,6 +3530,12 @@
             "state": "translated",
             "value": "память %@"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "пам’ять %@"
+          }
         }
       }
     },
@@ -2800,6 +3555,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metal: %1$@ · recommendedMaxWorkingSetSize %2$@"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "Metal: %1$@ · recommendedMaxWorkingSetSize %2$@"
@@ -2827,6 +3588,12 @@
             "state": "translated",
             "value": "Дополнительно"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Додатково"
+          }
         }
       }
     },
@@ -2848,6 +3615,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Папка данных"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папка даних"
           }
         }
       }
@@ -2871,6 +3644,12 @@
             "state": "translated",
             "value": "В %@ сохранений пока нет: игра начнётся с самого начала. Если ваши сохранения лежат в другом месте (другой префикс, своя папка), выберите ту папку: внутри неё <id тайтла>/saves."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У %@ збережень поки немає: гра почнеться від самого початку. Якщо ваші збереження лежать в іншому місці (інший префікс, своя папка), виберіть ту папку: всередині неї <id гри>/saves."
+          }
         }
       }
     },
@@ -2893,6 +3672,96 @@
             "state": "translated",
             "value": "Данные и сохранения игры (VICTORY_DATA_DIR): %@. Файлов в папке сохранений: %ld."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дані та збереження гри (VICTORY_DATA_DIR): %@. Файлів у папці збережень: %ld."
+          }
+        }
+      }
+    },
+    "main.data.other": {
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You have earlier saves too, untouched, in %@ (files: %ld). A run does not use them unless you choose that folder."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Você também tem saves anteriores, intactos, em %@ (arquivos: %ld). O jogo só os usa se você escolher essa pasta."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Есть и прежние сохранения, они не тронуты: %@ (файлов: %ld). Игра возьмёт их, только если выбрать эту папку."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Є й попередні збереження, їх не змінено: %@ (файлів: %ld). Гра візьме їх, лише якщо вибрати цю папку."
+          }
+        }
+      }
+    },
+    "main.data.other.stay": {
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stay with the new ones"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ficar com os novos"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Остаться с новыми"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Лишити нові"
+          }
+        }
+      }
+    },
+    "main.data.other.use": {
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use the earlier ones"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Usar os anteriores"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Взять прежние"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Узяти попередні"
+          }
         }
       }
     },
@@ -2902,19 +3771,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "Turns on a DualSense over USB or Bluetooth: its triggers, motors and haptics. The pad's button prompts, a second look for the pad at start, and no mouse or automatic driving beside it are in the profile already. Leave it off for another pad."
+            "value": "Turns on a DualSense over USB or Bluetooth: its triggers, motors and haptics. Its button prompts, a second look for it at start, and no mouse or automatic driving beside it are in the profile already. Leave it off for another pad."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Ativa um DualSense por USB ou Bluetooth: gatilhos, motores e resposta tátil. Os ícones dos botões do controle, a segunda busca pelo controle na partida e o mouse e a condução automática desligados já estão no perfil. Deixe desligado para outro controle."
+            "value": "Ativa um DualSense por USB ou Bluetooth: gatilhos, motores e resposta tátil. Os ícones dos botões do DualSense, a segunda busca por ele na partida e o mouse e a condução automática desligados já estão no perfil. Deixe desligado para outro controle."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Включает DualSense по USB или Bluetooth: курки, моторы и тактильную отдачу. Подсказки с кнопками пада, повторный поиск пада на старте, выключенные мышь и автоматическое вождение уже стоят в профиле. Для другого геймпада оставьте выключенным."
+            "value": "Включает DualSense по USB или Bluetooth: курки, моторы и тактильную отдачу. Подсказки с кнопками DualSense, повторный поиск геймпада на старте, выключенные мышь и автоматическое вождение уже стоят в профиле. Для другого геймпада оставьте выключенным."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вмикає DualSense через USB або Bluetooth: курки, мотори й тактильний відгук. Підказки з кнопками DualSense, повторний пошук геймпада на старті, вимкнені мишка й автоматичне водіння вже є в профілі. Для іншого геймпада лишіть вимкненим."
           }
         }
       }
@@ -2939,6 +3814,12 @@
             "state": "translated",
             "value": "Игра *"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гра *"
+          }
         }
       }
     },
@@ -2961,6 +3842,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Для чипов Max. Полная картинка."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для чипів Max. Повне зображення."
           }
         }
       }
@@ -2985,6 +3872,12 @@
             "state": "translated",
             "value": "Для чипов Pro, обычных M и Mac с 16 ГБ. Картинка проще: мир виден ближе, разрешение ниже, людей и машин меньше."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для чипів Pro, звичайних M і Mac із 16 ГБ. Зображення простіше: світ видно ближче, роздільність нижча, людей і машин менше."
+          }
         }
       }
     },
@@ -3008,6 +3901,12 @@
             "state": "translated",
             "value": "Профиль «%@» сам ставит %d ключей (список и правила скрипта запуска для этого Mac); ZverDVD добавляет два размера и выбранное здесь. Команда ниже — ровно то, что запускает «Играть»."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Профіль «%@» сам ставить ключів: %d (список і правила скрипта запуску для цього Mac); ZverDVD додає два розміри й вибране тут. Команда нижче — саме те, що запускає «Грати»."
+          }
         }
       }
     },
@@ -3017,19 +3916,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "This Mac has %d GB of memory: the Pro profile is meant for it. The profile stays as it is until you choose another."
+            "value": "This Mac has %d GB of memory: the modes Recommended, Balanced and Speed are meant for it. The mode stays as it is until you choose another."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Este Mac tem %d GB de memória: o perfil Pro foi feito para ele. O perfil fica como está até você escolher outro."
+            "value": "Este Mac tem %d GB de memória: os modos Recommended, Balanced e Speed foram feitos para ele. O modo fica como está até você escolher outro."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "У этого Mac %d ГБ памяти: для таких сделан профиль Pro. Профиль не меняется, пока вы не выберете другой."
+            "value": "У этого Mac %d ГБ памяти: для таких сделаны режимы Recommended, Balanced и Speed. Режим не меняется, пока вы не выберете другой."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У цього Mac %d ГБ пам’яті: для таких зроблено режими Recommended, Balanced і Speed. Режим не зміниться, доки ви не виберете інший."
           }
         }
       }
@@ -3054,6 +3959,12 @@
             "state": "translated",
             "value": "Что ставит профиль «%@» на этом Mac (%d ключей: список и правила скрипта)"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Що ставить профіль «%@» на цьому Mac (ключів: %d, список і правила скрипта)"
+          }
         }
       }
     },
@@ -3076,6 +3987,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Репозиторий"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Репозиторій"
           }
         }
       }
@@ -3100,6 +4017,12 @@
             "state": "translated",
             "value": "собранный репозиторий (папка с tools/macos/forjavi-play.sh)"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "зібраний репозиторій (папка з tools/macos/forjavi-play.sh)"
+          }
         }
       }
     },
@@ -3122,6 +4045,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Кэши"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Кеші"
           }
         }
       }
@@ -3146,6 +4075,12 @@
             "state": "translated",
             "value": "VICTORY_CACHE_DIR: shaders, pipelines, images, shader-containers. Своя папка — первый забег холодный."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VICTORY_CACHE_DIR: shaders, pipelines, images, shader-containers. Своя папка — перший запуск холодний."
+          }
         }
       }
     },
@@ -3168,6 +4103,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "по умолчанию: %LOCALAPPDATA%\\victory\\cache в префиксе"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "типово: %LOCALAPPDATA%\\victory\\cache у префіксі"
           }
         }
       }
@@ -3192,6 +4133,12 @@
             "state": "translated",
             "value": "Выбрать…"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вибрати…"
+          }
         }
       }
     },
@@ -3214,6 +4161,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Очистить: флаг не передаётся"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Очистити: ключ не передається"
           }
         }
       }
@@ -3238,6 +4191,12 @@
             "state": "translated",
             "value": "по умолчанию: %LOCALAPPDATA%\\victory\\data в префиксе"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "типово: %LOCALAPPDATA%\\victory\\data у префіксі"
+          }
         }
       }
     },
@@ -3260,6 +4219,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Путь к exe игры *"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Шлях до exe гри *"
           }
         }
       }
@@ -3284,6 +4249,12 @@
             "state": "translated",
             "value": "Путь к exe игры — обязательно"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Шлях до exe гри — обов’язково"
+          }
         }
       }
     },
@@ -3305,6 +4276,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Кэш Metal"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Кеш Metal"
           }
         }
       }
@@ -3328,6 +4305,12 @@
             "state": "translated",
             "value": "VICTORY_METAL_CACHE: %@ — своя папка ZverDVD для кэша шейдеров и архива пайплайнов моста; создаётся при первом запуске и хранится между запусками. Выберите другую папку, чтобы держать кэш в другом месте (новая папка — первый запуск компилирует несколько минут)."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VICTORY_METAL_CACHE: %@ — власна папка ZverDVD для кешу шейдерів і архіву конвеєрів моста; створюється під час першого запуску й зберігається між запусками. Виберіть іншу папку, щоб тримати кеш деінде (нова папка — перший запуск компілює кілька хвилин)."
+          }
         }
       }
     },
@@ -3349,6 +4332,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "VICTORY_METAL_CACHE не передаётся: мост хранит кэш шейдеров и архив пайплайнов в папке «Кэши», выбранной выше (она вне префикса). Выберите папку здесь, чтобы держать их отдельно."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VICTORY_METAL_CACHE не передається: міст зберігає кеш шейдерів і архів конвеєрів у папці «Кеші», вибраній вище (вона поза префіксом). Виберіть папку тут, щоб тримати їх окремо."
           }
         }
       }
@@ -3372,6 +4361,12 @@
             "state": "translated",
             "value": "VICTORY_METAL_CACHE: кэш шейдеров и архив пайплайнов моста. Новая папка — первый запуск компилирует несколько минут; храните папку между запусками."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "VICTORY_METAL_CACHE: кеш шейдерів і архів конвеєрів моста. Нова папка — перший запуск компілює кілька хвилин; зберігайте папку між запусками."
+          }
         }
       }
     },
@@ -3393,6 +4388,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "по умолчанию: ~/Library/Caches/ZverDVD/metal"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "типово: ~/Library/Caches/ZverDVD/metal"
           }
         }
       }
@@ -3416,6 +4417,12 @@
             "state": "translated",
             "value": "Префикс Wine"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Префікс Wine"
+          }
         }
       }
     },
@@ -3437,6 +4444,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "WINEPREFIX: %@ — его ещё нет. Wine создаст новый пустой префикс при первом запуске (минута-две), без сохранений и без переведённых шейдеров."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WINEPREFIX: %@ — його ще немає. Wine створить новий порожній префікс під час першого запуску (хвилина-дві), без збережень і без перекладених шейдерів."
           }
         }
       }
@@ -3460,6 +4473,12 @@
             "state": "translated",
             "value": "WINEPREFIX: %@. Данные и кэши игры лежат в нём, когда поля выше пусты. «Играть» и «Стоп» завершают всё, что работает в этом префиксе: выбирайте только префикс, созданный этими скриптами, а не чужой (бутылку CrossOver)."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "WINEPREFIX: %@. Дані й кеші гри лежать у ньому, коли поля вище порожні. «Грати» і «Стоп» завершують усе, що працює в цьому префіксі: вибирайте лише префікс, створений цими скриптами, а не чужий (пляшку CrossOver)."
+          }
         }
       }
     },
@@ -3481,6 +4500,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "по умолчанию: target/wineprefix-play в репозитории"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "типово: target/wineprefix-play у репозиторії"
           }
         }
       }
@@ -3505,6 +4530,12 @@
             "state": "translated",
             "value": "Пути"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Шляхи"
+          }
         }
       }
     },
@@ -3528,6 +4559,12 @@
             "state": "translated",
             "value": "задано флагов: %ld"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "задано ключів: %ld"
+          }
         }
       }
     },
@@ -3547,6 +4584,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extra flags…"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "Extra flags…"
@@ -3574,6 +4617,12 @@
             "state": "translated",
             "value": "Этот пресет предварительный: его состав определится в следующих версиях."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цей набір попередній: його склад визначиться в наступних версіях."
+          }
         }
       }
     },
@@ -3596,6 +4645,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Пресет флагов"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Набір ключів"
           }
         }
       }
@@ -3620,6 +4675,12 @@
             "state": "translated",
             "value": "Нельзя: %1$@ — %2$@"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не можна: %1$@ — %2$@"
+          }
         }
       }
     },
@@ -3642,6 +4703,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Скопировать команду"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопіювати команду"
           }
         }
       }
@@ -3666,6 +4733,12 @@
             "state": "translated",
             "value": "Скрипт закончил: код %ld"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скрипт завершився: код %ld"
+          }
         }
       }
     },
@@ -3688,6 +4761,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось запустить: %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не вдалося запустити: %@"
           }
         }
       }
@@ -3712,6 +4791,12 @@
             "state": "translated",
             "value": "Открыть папку логов"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Відкрити папку журналів"
+          }
         }
       }
     },
@@ -3734,6 +4819,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Играть"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Грати"
           }
         }
       }
@@ -3758,6 +4849,12 @@
             "state": "translated",
             "value": "Остановить"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Зупинити"
+          }
         }
       }
     },
@@ -3777,6 +4874,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запуск"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "Запуск"
@@ -3804,6 +4907,12 @@
             "state": "translated",
             "value": "Язык интерфейса"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мова інтерфейсу"
+          }
         }
       }
     },
@@ -3826,6 +4935,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Числа, которые уходят в окружение игры, всегда пишутся с точкой, на любом языке."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Числа, які йдуть у середовище гри, завжди пишуться з крапкою, будь-якою мовою."
           }
         }
       }
@@ -3850,6 +4965,12 @@
             "state": "translated",
             "value": "Как в системе (%@)"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Як у системі (%@)"
+          }
         }
       }
     },
@@ -3872,6 +4993,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Папка репозитория"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папка репозиторію"
           }
         }
       }
@@ -3896,6 +5023,12 @@
             "state": "translated",
             "value": "Собранный репозиторий с tools/macos/forjavi-play.sh. Находится сам, если ZverDVD запущен из папки build репозитория; для копии в «Программах» выберите его один раз."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Зібраний репозиторій із tools/macos/forjavi-play.sh. Знаходиться сам, якщо ZverDVD запущено з папки build репозиторію; для копії в «Програмах» виберіть його один раз."
+          }
         }
       }
     },
@@ -3918,6 +5051,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "скорость = min(1, шаг × fps)"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "швидкість = min(1, крок × fps)"
           }
         }
       }
@@ -3942,6 +5081,12 @@
             "state": "translated",
             "value": "Ваш средний fps:"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш середній fps:"
+          }
         }
       }
     },
@@ -3964,6 +5109,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Введите число больше нуля."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введіть число, більше за нуль."
           }
         }
       }
@@ -3988,6 +5139,12 @@
             "state": "translated",
             "value": "Меньшее значение — плавнее и медленнее в тяжёлых сценах: езда ровнее, но таймеры, физика и ИИ отстают от часов. Большее — честное время, но за кадр приходится больше подгрузки, и в тяжёлых местах fps ниже."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Менше значення — плавніше й повільніше у важких сценах: їзда рівніша, але таймери, фізика та ШІ відстають від годинника. Більше — чесний час, але за кадр доводиться довантажувати більше, і у важких місцях fps нижчий."
+          }
         }
       }
     },
@@ -4010,6 +5167,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "На практике"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На практиці"
           }
         }
       }
@@ -4034,6 +5197,12 @@
             "state": "translated",
             "value": "При %1$@ fps: %2$@"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "За %1$@ fps: %2$@"
+          }
         }
       }
     },
@@ -4056,6 +5225,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Замедление времени: VICTORY_TIME_STEP_MAX"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сповільнення часу: VICTORY_TIME_STEP_MAX"
           }
         }
       }
@@ -4080,6 +5255,12 @@
             "state": "translated",
             "value": "Наибольший шаг игрового времени за кадр. Пока кадр короче этого шага, игровое время идёт как реальное. Если кадр длиннее, игра засчитывает только шаг, и время замедляется."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найбільший крок ігрового часу за кадр. Поки кадр коротший за цей крок, ігровий час іде як справжній. Якщо кадр довший, гра зараховує лише крок, і час сповільнюється."
+          }
         }
       }
     },
@@ -4103,6 +5284,12 @@
             "state": "translated",
             "value": "Как на консоли (1/15 с, по умолчанию)"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Як на консолі (1/15 с, типово)"
+          }
         }
       }
     },
@@ -4122,6 +5309,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ с"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "%@ с"
@@ -4149,6 +5342,12 @@
             "state": "translated",
             "value": "Игровое время замедляется ниже %1$@ fps: это штатный предел игры, как на консоли. ZverDVD ничего не передаёт (VICTORY_TIME_STEP_MAX не задан)."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ігровий час сповільнюється нижче %1$@ fps: це штатна межа гри, як на консолі. ZverDVD нічого не передає (VICTORY_TIME_STEP_MAX не задано)."
+          }
         }
       }
     },
@@ -4171,6 +5370,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Игровое время замедляется ниже %1$@ fps. Передаётся VICTORY_TIME_STEP_MAX=%2$@."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ігровий час сповільнюється нижче %1$@ fps. Передається VICTORY_TIME_STEP_MAX=%2$@."
           }
         }
       }
@@ -4195,6 +5400,12 @@
             "state": "translated",
             "value": "Замедление времени"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сповільнення часу"
+          }
         }
       }
     },
@@ -4217,6 +5428,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Своя папка кэшей: кэш шейдеров и пайплайнов в ней пуст, первый забег будет холодным (компиляция). Мост при этом включает свой кэш Metal-архивов."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Своя папка кешів: кеш шейдерів і конвеєрів у ній порожній, перший запуск буде холодним (компіляція). Міст при цьому вмикає свій кеш архівів Metal."
           }
         }
       }
@@ -4241,6 +5458,12 @@
             "state": "translated",
             "value": "%1$@: нужен %2$@ — %3$@."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$@: потрібен %2$@ — %3$@."
+          }
         }
       }
     },
@@ -4264,6 +5487,12 @@
             "state": "translated",
             "value": "Series X на M1 Max не проверялась: больше памяти тайтла (10 + 3,5 ГиБ). Экспериментально."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Series X на M1 Max не перевірялася: більше пам’яті для гри (10 + 3,5 ГіБ). Експериментально."
+          }
         }
       }
     },
@@ -4283,6 +5512,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "Режим"
@@ -4310,6 +5545,12 @@
             "state": "translated",
             "value": "Настройки"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Налаштування"
+          }
         }
       }
     },
@@ -4329,6 +5570,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рендер"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "Рендер"
@@ -4356,6 +5603,12 @@
             "state": "translated",
             "value": "Вывод"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вивід"
+          }
         }
       }
     },
@@ -4378,6 +5631,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Генерация кадров"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Генерація кадрів"
           }
         }
       }
@@ -4402,6 +5661,12 @@
             "state": "translated",
             "value": "Профиль"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Профіль"
+          }
         }
       }
     },
@@ -4421,6 +5686,12 @@
           }
         },
         "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папки"
+          }
+        },
+        "uk": {
           "stringUnit": {
             "state": "translated",
             "value": "Папки"
@@ -4448,6 +5719,12 @@
             "state": "translated",
             "value": "Бенчмарк"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Бенчмарк"
+          }
         }
       }
     },
@@ -4470,6 +5747,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Музыка: вкл"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Музика: увімк."
           }
         }
       }
@@ -4494,6 +5777,12 @@
             "state": "translated",
             "value": "Музыка: выкл"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Музика: вимк."
+          }
         }
       }
     },
@@ -4516,6 +5805,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "включена"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "увімкнено"
           }
         }
       }
@@ -4540,6 +5835,12 @@
             "state": "translated",
             "value": "выключена"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "вимкнено"
+          }
         }
       }
     },
@@ -4562,6 +5863,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "включён"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "увімкнено"
           }
         }
       }
@@ -4586,74 +5893,11 @@
             "state": "translated",
             "value": "выключен"
           }
-        }
-      }
-    },
-    "mode.play.about": {
-      "extractionState": "manual",
-      "localizations": {
-        "en-GB": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "all set already, just press Play"
-          }
         },
-        "pt-BR": {
+        "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "já está tudo pronto, é só jogar"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "всё уже настроено, жми «Играть»"
-          }
-        }
-      }
-    },
-    "mode.max.about": {
-      "extractionState": "manual",
-      "localizations": {
-        "en-GB": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1080p, for Max chips"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1080p, para chips Max"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "1080p, для чипов Max"
-          }
-        }
-      }
-    },
-    "mode.pro.about": {
-      "extractionState": "manual",
-      "localizations": {
-        "en-GB": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "24 GB of memory or less"
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "24 GB de memória ou menos"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "24 ГБ памяти и меньше"
+            "value": "вимкнено"
           }
         }
       }
@@ -4678,6 +5922,12 @@
             "state": "translated",
             "value": "Это не особые супернастройки, а лучшие на сегодня: баланс скорости и картинки. Остальное здесь заблокировано."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Це не якісь особливі суперналаштування, а найкращі на сьогодні: баланс швидкості й зображення. Решту тут заблоковано."
+          }
         }
       }
     },
@@ -4701,28 +5951,11 @@
             "state": "translated",
             "value": "Это не особые супернастройки, а лучшие на сегодня: баланс скорости и картинки. На этом Mac картинка мягче ради скорости и памяти. Остальное здесь заблокировано."
           }
-        }
-      }
-    },
-    "mode.max.note": {
-      "extractionState": "manual",
-      "localizations": {
-        "en-GB": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Max is a little slower than in 0.4.0 for now; the next update is about speed."
-          }
         },
-        "pt-BR": {
+        "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Na 0.5 o modo Max está um pouco mais lento por enquanto. Uma próxima atualização vai melhorar isso."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "В 0.5 режим Max временно чуть медленнее. В будущем обновлении будет лучше."
+            "value": "Це не якісь особливі суперналаштування, а найкращі на сьогодні: баланс швидкості й зображення. На цьому Mac зображення м’якше заради швидкості та пам’яті. Решту тут заблоковано."
           }
         }
       }
@@ -4747,6 +5980,12 @@
             "state": "translated",
             "value": "На Mac с 16 ГБ памяти игра пока не проверена."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На Mac із 16 ГБ пам’яті гру поки не перевірено."
+          }
         }
       }
     },
@@ -4769,6 +6008,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "HDR рекомендован для дисплеев, которые его поддерживают. Отключать не рекомендуется."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HDR рекомендовано для дисплеїв, які його підтримують. Вимикати не радимо."
           }
         }
       }
@@ -4793,6 +6038,12 @@
             "state": "translated",
             "value": "HDR выключен. Если ваш дисплей его поддерживает, лучше включить обратно."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "HDR вимкнено. Якщо ваш дисплей його підтримує, краще ввімкнути знову."
+          }
         }
       }
     },
@@ -4815,6 +6066,12 @@
           "stringUnit": {
             "state": "translated",
             "value": "Этот дисплей не поддерживает HDR, поэтому переключатель недоступен."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цей дисплей не підтримує HDR, тому перемикач недоступний."
           }
         }
       }
@@ -4839,6 +6096,12 @@
             "state": "translated",
             "value": "Сборка игры в выбранной папке не знает HDR: переключатель в ней ничего не меняет."
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Збірка гри у вибраній папці не знає HDR: перемикач у ній нічого не змінює."
+          }
         }
       }
     },
@@ -4848,19 +6111,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "Locked in the mode “%@”. What you have set stays and works again in Max or Pro."
+            "value": "Locked in the mode “%@”. What you have set stays and works again in the other modes."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bloqueado no modo “%@”. O que você ajustou fica guardado e volta a valer no Max ou no Pro."
+            "value": "Bloqueado no modo “%@”. O que você ajustou fica guardado e volta a valer nos outros modos."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "В режиме «%@» закрыто. Ваши настройки на месте и снова действуют в Max и Pro."
+            "value": "В режиме «%@» закрыто. Ваши настройки на месте и снова действуют в других режимах."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У режимі «%@» закрито. Ваші налаштування на місці й знову діють в інших режимах."
           }
         }
       }
@@ -4871,19 +6140,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "Triggers, motors and haptics of the pad"
+            "value": "Triggers, motors and haptics of the DualSense"
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Gatilhos, motores e vibração tátil do controle"
+            "value": "Gatilhos, motores e vibração tátil do DualSense"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Курки, моторы и вибрация геймпада"
+            "value": "Курки, моторы и вибрация DualSense"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Курки, мотори й вібрація DualSense"
           }
         }
       }
@@ -4908,6 +6183,12 @@
             "state": "translated",
             "value": "Закрыть"
           }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрити"
+          }
         }
       }
     },
@@ -4930,6 +6211,4217 @@
           "stringUnit": {
             "state": "translated",
             "value": "Свернуть"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Згорнути"
+          }
+        }
+      }
+    },
+    "main.controls": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controls"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Controles"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Управление"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Керування"
+          }
+        }
+      }
+    },
+    "controls.pad": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DualSense"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DualSense"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DualSense"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DualSense"
+          }
+        }
+      }
+    },
+    "controls.keyboard": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mouse and keyboard"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mouse e teclado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мышь и клавиатура"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мишка й клавіатура"
+          }
+        }
+      }
+    },
+    "main.music": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Music"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Música"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Музыка"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Музика"
+          }
+        }
+      }
+    },
+    "value.on": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ON"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SIM"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ВКЛ"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "УВІМК"
+          }
+        }
+      }
+    },
+    "value.off": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OFF"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NÃO"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ВЫКЛ"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ВИМК"
+          }
+        }
+      }
+    },
+    "setup.gb": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ GB"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ GB"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ГБ"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ ГБ"
+          }
+        }
+      }
+    },
+    "setup.open": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install the ready-made engine…"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar o motor pronto…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установить готовый движок…"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установити готовий рушій…"
+          }
+        }
+      }
+    },
+    "setup.done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ready"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pronto"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "готово"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "готово"
+          }
+        }
+      }
+    },
+    "setup.missing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "missing"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "falta"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не хватает"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "бракує"
+          }
+        }
+      }
+    },
+    "setup.step.mac": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your Mac"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seu Mac"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш Mac"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваш Mac"
+          }
+        }
+      }
+    },
+    "setup.step.toolkit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple's toolkit"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toolkit da Apple"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Набор Apple"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Набір Apple"
+          }
+        }
+      }
+    },
+    "setup.step.engine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Engine"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Motor"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Движок"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рушій"
+          }
+        }
+      }
+    },
+    "setup.step.game": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Game folder"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pasta do jogo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папка игры"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папка гри"
+          }
+        }
+      }
+    },
+    "setup.note.mac.ok": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "has what is needed"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "tem o que é preciso"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "всё нужное есть"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "усе потрібне є"
+          }
+        }
+      }
+    },
+    "setup.note.mac.missing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "one thing is missing"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "falta uma coisa"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "кое-чего не хватает"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "дечого бракує"
+          }
+        }
+      }
+    },
+    "setup.note.toolkit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "you download it from Apple"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "você baixa da Apple"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "скачивается у Apple"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "завантажується із сайту Apple"
+          }
+        }
+      }
+    },
+    "setup.note.toolkit.waiting": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "waiting for the download"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "esperando o download"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ждём файл"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "чекаємо на файл"
+          }
+        }
+      }
+    },
+    "setup.note.toolkit.old": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "a newer one is needed"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "é preciso um mais novo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "нужен новее"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "потрібен новіший"
+          }
+        }
+      }
+    },
+    "setup.note.toolkit.version": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "version %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "versão %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "версия %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "версія %@"
+          }
+        }
+      }
+    },
+    "setup.note.engine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ready-made, nothing to build"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "pronto, nada a compilar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "готовый, собирать не нужно"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "готовий, збирати не треба"
+          }
+        }
+      }
+    },
+    "setup.note.engine.download": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "downloading"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "baixando"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "скачивается"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "завантажується"
+          }
+        }
+      }
+    },
+    "setup.note.engine.installing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "installing"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "instalando"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "устанавливается"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "установлюється"
+          }
+        }
+      }
+    },
+    "setup.note.engine.start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "first start"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "primeira partida"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "пробный запуск"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "пробний запуск"
+          }
+        }
+      }
+    },
+    "setup.note.engine.paused": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "paused"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "em pausa"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "на паузе"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "на паузі"
+          }
+        }
+      }
+    },
+    "setup.note.engine.stopped": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "stopped"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "parou"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "остановлено"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "зупинено"
+          }
+        }
+      }
+    },
+    "setup.note.engine.no_start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "did not start"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "não iniciou"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не запустился"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не запустився"
+          }
+        }
+      }
+    },
+    "setup.note.engine.done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "installed and checked"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "instalado e verificado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "установлен и проверен"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "установлено й перевірено"
+          }
+        }
+      }
+    },
+    "setup.note.engine.new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ is out"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "saiu a %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "вышла версия %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "вийшла версія %@"
+          }
+        }
+      }
+    },
+    "setup.note.game": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "your own copy"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "sua própria cópia"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ваша копия"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ваша копія"
+          }
+        }
+      }
+    },
+    "setup.note.game.choose": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "choose where it is"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "escolha onde está"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "укажите, где она"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "укажіть, де вона"
+          }
+        }
+      }
+    },
+    "setup.note.game.done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "found, ready to run"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "encontrado, pronto"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "найдена, можно играть"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "знайдено, можна грати"
+          }
+        }
+      }
+    },
+    "setup.foot.step": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "STEP %d OF %d"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PASSO %d DE %d"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ШАГ %d ИЗ %d"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "КРОК %d ІЗ %d"
+          }
+        }
+      }
+    },
+    "setup.foot.ready": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "READY"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PRONTO"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ГОТОВО"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ГОТОВО"
+          }
+        }
+      }
+    },
+    "setup.foot.shaders": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "BEFORE THE FIRST START"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ANTES DA PRIMEIRA PARTIDA"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ПЕРЕД ПЕРВЫМ ЗАПУСКОМ"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ПЕРЕД ПЕРШИМ ЗАПУСКОМ"
+          }
+        }
+      }
+    },
+    "setup.foot.update": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "UPDATE"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ATUALIZAÇÃO"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ОБНОВЛЕНИЕ"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ОНОВЛЕННЯ"
+          }
+        }
+      }
+    },
+    "setup.mac.ready": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Mac is ready"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este Mac está pronto"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот Mac подходит"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цей Mac підходить"
+          }
+        }
+      }
+    },
+    "setup.mac.missing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "One thing is missing"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falta uma coisa"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Кое-чего не хватает"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дечого бракує"
+          }
+        }
+      }
+    },
+    "setup.mac.chip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chip and memory"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chip e memória"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чип и память"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чип і пам’ять"
+          }
+        }
+      }
+    },
+    "setup.mac.space": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Free space"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espaço livre"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свободно на диске"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вільно на диску"
+          }
+        }
+      }
+    },
+    "setup.mac.rosetta.there": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "installed"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "instalado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "установлена"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "установлено"
+          }
+        }
+      }
+    },
+    "setup.mac.rosetta.none": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "not installed"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "não instalado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не установлена"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "не встановлено"
+          }
+        }
+      }
+    },
+    "setup.mac.system.old": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, too old"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, antigo demais"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, слишком старая"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@, надто стара"
+          }
+        }
+      }
+    },
+    "setup.mac.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Four short steps. You can stop at any point: ZverDVD goes on from the same place."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quatro passos curtos. Você pode parar quando quiser: o ZverDVD continua do mesmo ponto."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Четыре коротких шага. Остановиться можно в любой момент: ZverDVD продолжит с того же места."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Чотири короткі кроки. Зупинитися можна будь-якої миті: ZverDVD продовжить із того самого місця."
+          }
+        }
+      }
+    },
+    "setup.mac.system.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "macOS 15 or newer is needed. Update it in System Settings, then come back."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "É preciso macOS 15 ou mais novo. Atualize nos Ajustes do Sistema e volte."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нужна macOS 15 или новее. Обновите её в Системных настройках и вернитесь."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Потрібна macOS 15 або новіша. Оновіть її в Системних параметрах і поверніться."
+          }
+        }
+      }
+    },
+    "setup.mac.space.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The engine needs 4 GB. Free some space and check again."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O motor precisa de 4 GB. Libere espaço e verifique de novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Движку нужно 4 ГБ. Освободите место и проверьте ещё раз."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рушієві потрібно 4 ГБ. Звільніть місце й перевірте ще раз."
+          }
+        }
+      }
+    },
+    "setup.mac.rosetta.help": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rosetta 2 is a free part of macOS. macOS itself will offer to install it and may ask for your password."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Rosetta 2 é uma parte gratuita do macOS. O próprio macOS vai oferecer a instalação e pode pedir sua senha."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rosetta 2 — бесплатная часть macOS. Система сама предложит её установить и может попросить пароль."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rosetta 2 — безкоштовна частина macOS. Система сама запропонує її встановити й може попросити пароль."
+          }
+        }
+      }
+    },
+    "setup.toolkit.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Get Apple's Game Porting Toolkit"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Baixe o Game Porting Toolkit da Apple"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скачайте Game Porting Toolkit у Apple"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завантажте Game Porting Toolkit із сайту Apple"
+          }
+        }
+      }
+    },
+    "setup.toolkit.about": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This is the one part you download yourself. A free Apple Account is enough."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "É a única parte que você mesmo baixa. Basta uma Conta Apple gratuita."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это единственное, что нужно скачать самому. Хватит бесплатного Аккаунта Apple."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Це єдине, що треба завантажити самостійно. Досить безкоштовного облікового запису Apple."
+          }
+        }
+      }
+    },
+    "setup.toolkit.do.1": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in on Apple's page."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Entre na página da Apple."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Войдите на странице Apple."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Увійдіть на сторінці Apple."
+          }
+        }
+      }
+    },
+    "setup.toolkit.do.2": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download the newest Game Porting Toolkit."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Baixe o Game Porting Toolkit mais novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скачайте самый новый Game Porting Toolkit."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завантажте найновіший Game Porting Toolkit."
+          }
+        }
+      }
+    },
+    "setup.toolkit.do.3": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Leave the .dmg in Downloads. No need to open it."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Deixe o .dmg em Downloads. Não precisa abrir."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оставьте .dmg в «Загрузках». Открывать не нужно."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Залиште .dmg у папці «Викачане». Відкривати не треба."
+          }
+        }
+      }
+    },
+    "setup.toolkit.looking": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Looking in Downloads. It goes on by itself."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Procurando em Downloads. Continua sozinho."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Смотрю в «Загрузках». Дальше пойдёт само."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дивлюся в папці «Викачане». Далі все піде само."
+          }
+        }
+      }
+    },
+    "setup.toolkit.old": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This toolkit is too old"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este toolkit é antigo demais"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот набор слишком старый"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цей набір надто старий"
+          }
+        }
+      }
+    },
+    "setup.toolkit.old.why": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Found: %@. macOS %@ needs %@ or newer."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Encontrado: %@. O macOS %@ precisa do %@ ou mais novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найден: %@. Для macOS %@ нужен %@ или новее."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Знайдено: %@. Для macOS %@ потрібен %@ або новіший."
+          }
+        }
+      }
+    },
+    "setup.toolkit.bad": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This file cannot be used"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este arquivo não serve"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Этот файл не подходит"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цей файл не підходить"
+          }
+        }
+      }
+    },
+    "setup.toolkit.bad.why": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ is not Apple's Game Porting Toolkit, or was not downloaded to the end."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ não é o Game Porting Toolkit da Apple ou não foi baixado até o fim."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — не Game Porting Toolkit от Apple или скачан не до конца."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ — не Game Porting Toolkit від Apple або завантажений не до кінця."
+          }
+        }
+      }
+    },
+    "setup.toolkit.again": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download the newest one from Apple's page. The old file can stay where it is."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Baixe o mais novo na página da Apple. O arquivo antigo pode ficar onde está."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скачайте самый новый на странице Apple. Старый файл может лежать, где лежит."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завантажте найновіший на сторінці Apple. Старий файл може лежати, де лежить."
+          }
+        }
+      }
+    },
+    "setup.engine.awake": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installing. Keep the Mac awake."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalando. Mantenha o Mac ligado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Идёт установка. Не закрывайте Mac."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Триває встановлення. Не закривайте Mac."
+          }
+        }
+      }
+    },
+    "setup.engine.now.download": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Downloading the engine"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Baixando o motor"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скачиваю движок"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завантажую рушій"
+          }
+        }
+      }
+    },
+    "setup.engine.now.check": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Checking the download"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificando o download"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверяю скачанное"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перевіряю завантажене"
+          }
+        }
+      }
+    },
+    "setup.engine.now.unpack": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unpacking"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Descompactando"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Распаковываю"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Розпаковую"
+          }
+        }
+      }
+    },
+    "setup.engine.now.apple": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adding Apple's files"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adicionando os arquivos da Apple"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Добавляю файлы Apple"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Додаю файли Apple"
+          }
+        }
+      }
+    },
+    "setup.engine.now.start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trying it on this Mac"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Testando neste Mac"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пробую на этом Mac"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пробую на цьому Mac"
+          }
+        }
+      }
+    },
+    "setup.engine.now.paused": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paused"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Em pausa"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пауза"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пауза"
+          }
+        }
+      }
+    },
+    "setup.engine.of.download": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can stop here: it goes on from the same place."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pode parar aqui: continua do mesmo ponto."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Можно остановить: продолжит с того же места."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Можна зупинити: продовжить із того самого місця."
+          }
+        }
+      }
+    },
+    "setup.engine.of.rest": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "What you have now stays until the new engine has started."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O que você tem agora fica até o motor novo iniciar."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Всё прежнее остаётся, пока новый движок не запустится."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Усе попереднє лишається, доки новий рушій не запуститься."
+          }
+        }
+      }
+    },
+    "setup.engine.of.start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If it does not start, everything stays as it was."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se não iniciar, tudo fica como estava."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если не запустится, всё останется как было."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Якщо не запуститься, усе лишиться, як було."
+          }
+        }
+      }
+    },
+    "setup.engine.stage.download": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Download"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завантаження"
+          }
+        }
+      }
+    },
+    "setup.engine.stage.check": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificação"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверка"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перевірка"
+          }
+        }
+      }
+    },
+    "setup.engine.stage.unpack": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unpack"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Extração"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Распаковка"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Розпакування"
+          }
+        }
+      }
+    },
+    "setup.engine.stage.apple": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple's files"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arquivos Apple"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файлы Apple"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файли Apple"
+          }
+        }
+      }
+    },
+    "setup.engine.stage.start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "First start"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teste"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запуск"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запуск"
+          }
+        }
+      }
+    },
+    "setup.trouble.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The engine was not installed"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O motor não foi instalado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Движок не установлен"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рушій не встановлено"
+          }
+        }
+      }
+    },
+    "setup.trouble.title.network": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The download stopped"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O download parou"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка прервалась"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Завантаження перервалося"
+          }
+        }
+      }
+    },
+    "setup.trouble.title.start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The engine did not start"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O motor não iniciou"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Движок не запустился"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Рушій не запустився"
+          }
+        }
+      }
+    },
+    "setup.trouble.network": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The server could not be reached. Check the internet connection."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível acessar o servidor. Verifique a conexão com a internet."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер недоступен. Проверьте подключение к интернету."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сервер недоступний. Перевірте підключення до інтернету."
+          }
+        }
+      }
+    },
+    "setup.trouble.missing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The engine for this version of macOS is not on the server. Your internet connection is fine."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O motor para esta versão do macOS não está no servidor. Sua conexão com a internet está funcionando."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На сервере нет движка для этой версии macOS. С вашим интернетом всё в порядке."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На сервері немає рушія для цієї версії macOS. З вашим інтернетом усе гаразд."
+          }
+        }
+      }
+    },
+    "setup.trouble.space": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is not enough free space: 4 GB are needed."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há espaço livre suficiente: são necessários 4 GB."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не хватает места на диске: нужно 4 ГБ."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Бракує місця на диску: потрібно 4 ГБ."
+          }
+        }
+      }
+    },
+    "setup.trouble.checksum": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The download is damaged. The next try downloads it anew."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O download está danificado. A próxima tentativa baixa de novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл скачался с ошибкой. При повторе он скачается заново."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл завантажився з помилкою. Під час повтору він завантажиться наново."
+          }
+        }
+      }
+    },
+    "setup.trouble.start": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "It was tried on this Mac and did not run."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ele foi testado neste Mac e não funcionou."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Он был испытан на этом Mac и не заработал."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Його випробувано на цьому Mac, і він не запрацював."
+          }
+        }
+      }
+    },
+    "setup.trouble.running": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The game is running. Quit it first."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O jogo está aberto. Feche-o primeiro."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Игра запущена. Сначала закройте её."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гру запущено. Спершу закрийте її."
+          }
+        }
+      }
+    },
+    "setup.trouble.toolkit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple's toolkit could not be read. Choose the .dmg again."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não foi possível ler o toolkit da Apple. Escolha o .dmg de novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось прочесть набор Apple. Выберите .dmg ещё раз."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не вдалося прочитати набір Apple. Виберіть .dmg ще раз."
+          }
+        }
+      }
+    },
+    "setup.trouble.toolkit_old": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple's toolkit is too old. A newer one is needed."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O toolkit da Apple é antigo demais. É preciso um mais novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Набор Apple слишком старый. Нужен новее."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Набір Apple надто старий. Потрібен новіший."
+          }
+        }
+      }
+    },
+    "setup.trouble.rosetta": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rosetta 2 is not installed."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Rosetta 2 não está instalado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не установлена Rosetta 2."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Rosetta 2 не встановлено."
+          }
+        }
+      }
+    },
+    "setup.trouble.macos": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This macOS is too old for the engine."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este macOS é antigo demais para o motor."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эта macOS слишком старая для движка."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ця macOS надто стара для рушія."
+          }
+        }
+      }
+    },
+    "setup.trouble.folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Another folder is in the engine's place. It was left as it is."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Há outra pasta no lugar do motor. Ela ficou como estava."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На месте движка лежит чужая папка. Она оставлена как есть."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На місці рушія лежить чужа папка. Її лишено, як є."
+          }
+        }
+      }
+    },
+    "setup.trouble.other": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Something went wrong. The log says what."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Algo deu errado. O registro diz o quê."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Что-то пошло не так. Что именно, сказано в журнале."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Щось пішло не так. Що саме, сказано в журналі."
+          }
+        }
+      }
+    },
+    "setup.trouble.kept": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d%% is already here and will not be downloaded again."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d%% já está aqui e não será baixado de novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d%% уже здесь и заново скачиваться не будет."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%d%% уже тут і наново завантажуватися не буде."
+          }
+        }
+      }
+    },
+    "setup.trouble.nothing_changed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Everything is as it was. Your settings and saves were not touched."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tudo está como estava. Seus ajustes e jogos salvos não foram tocados."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Всё осталось как было. Настройки и сохранения не тронуты."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Усе лишилося, як було. Налаштування й збереження не змінено."
+          }
+        }
+      }
+    },
+    "setup.trouble.details": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If it happens again, copy the details and send them to us. Nothing is sent by itself."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se acontecer de novo, copie os detalhes e envie para nós. Nada é enviado sozinho."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если повторится, скопируйте сведения и пришлите нам. Само ничего не отправляется."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Якщо повториться, скопіюйте відомості й надішліть нам. Само нічого не надсилається."
+          }
+        }
+      }
+    },
+    "setup.game.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Where is your game?"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Onde está seu jogo?"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Где ваша игра?"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Де ваша гра?"
+          }
+        }
+      }
+    },
+    "setup.game.about": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your own copy. ZverDVD only reads it: nothing is moved, changed or uploaded."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sua própria cópia. O ZverDVD só lê: nada é movido, alterado ou enviado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваша собственная копия. ZverDVD её только читает: ничего не переносит, не меняет и не отправляет."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваша власна копія. ZverDVD її лише читає: нічого не переносить, не змінює й не надсилає."
+          }
+        }
+      }
+    },
+    "setup.game.drop": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Drop the folder here"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Solte a pasta aqui"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перетащите папку сюда"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перетягніть папку сюди"
+          }
+        }
+      }
+    },
+    "setup.game.saves": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The saves you have were found and stay where they are."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os jogos salvos que você tem foram encontrados e ficam onde estão."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваши сохранения найдены и остаются на своём месте."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ваші збереження знайдено, вони лишаються на своєму місці."
+          }
+        }
+      }
+    },
+    "setup.game.saves.none": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saves of your own can be named later, in Folders."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seus jogos salvos podem ser indicados depois, em Pastas."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папку со своими сохранениями можно указать позже, в «Папках»."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Папку зі своїми збереженнями можна вказати пізніше, у «Папках»."
+          }
+        }
+      }
+    },
+    "setup.game.nothing": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no .exe in this folder. Choose the one that holds the whole game."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há .exe nesta pasta. Escolha a que contém o jogo inteiro."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этой папке нет .exe. Выберите ту, где лежит вся игра."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У цій папці немає .exe. Виберіть ту, де лежить уся гра."
+          }
+        }
+      }
+    },
+    "setup.game.not_a_program": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The .exe in this folder is not a program that can be run."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O .exe nesta pasta não é um programa que possa ser executado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл .exe в этой папке — не программа, которую можно запустить."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Файл .exe у цій папці — не програма, яку можна запустити."
+          }
+        }
+      }
+    },
+    "setup.game.unreadable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This folder cannot be read."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não é possível ler esta pasta."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Эту папку не удаётся прочесть."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Цю папку не вдається прочитати."
+          }
+        }
+      }
+    },
+    "setup.ready.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "All set"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tudo pronto"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Всё готово"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Усе готово"
+          }
+        }
+      }
+    },
+    "setup.ready.game": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Game"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jogo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Игра"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гра"
+          }
+        }
+      }
+    },
+    "setup.ready.found": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "found"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "encontrado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "найдена"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "знайдено"
+          }
+        }
+      }
+    },
+    "setup.ready.saves": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your saves"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Jogos salvos"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранения"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Збереження"
+          }
+        }
+      }
+    },
+    "setup.ready.saves.found": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "found, not touched"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "encontrados, intactos"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "найдены, не тронуты"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "знайдено, не змінено"
+          }
+        }
+      }
+    },
+    "setup.ready.saves.none": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "none yet"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nenhum ainda"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "пока нет"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "поки немає"
+          }
+        }
+      }
+    },
+    "setup.ready.shaders": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next, the shaders can be prepared before the first drive. You can skip it."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agora os shaders podem ser preparados antes da primeira partida. Você pode pular."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Теперь можно подготовить шейдеры до первой поездки. Этот шаг можно пропустить."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Тепер можна підготувати шейдери до першої поїздки. Цей крок можна пропустити."
+          }
+        }
+      }
+    },
+    "setup.ready.blocked": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not ready yet: %@. Folders in the main window says more."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ainda não: %@. Pastas, na janela principal, explica."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пока не готово: %@. Подробнее — «Папки» в главном окне."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поки не готово: %@. Докладніше — «Папки» в головному вікні."
+          }
+        }
+      }
+    },
+    "setup.shaders.now": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparing shaders"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparando shaders"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готовлю шейдеры"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готую шейдери"
+          }
+        }
+      }
+    },
+    "setup.shaders.of": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Done once. The game starts right after."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Só uma vez. O jogo começa em seguida."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Делается один раз. Сразу после начнётся игра."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Робиться один раз. Одразу після цього почнеться гра."
+          }
+        }
+      }
+    },
+    "setup.shaders.skip.about": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If you skip, the game prepares them as you play and may stutter at first."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se pular, o jogo os prepara enquanto você joga e pode engasgar no começo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если пропустить, игра подготовит их по ходу и сначала может подёргиваться."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Якщо пропустити, гра підготує їх на ходу й спершу може смикатися."
+          }
+        }
+      }
+    },
+    "setup.shaders.meanwhile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can use the Mac meanwhile."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pode usar o Mac enquanto isso."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac пока можно пользоваться."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mac поки можна користуватися."
+          }
+        }
+      }
+    },
+    "setup.update.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A new engine is out"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saiu um motor novo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вышел новый движок"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вийшов новий рушій"
+          }
+        }
+      }
+    },
+    "setup.update.have": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You have"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Você tem"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сейчас"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Зараз"
+          }
+        }
+      }
+    },
+    "setup.update.new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Novo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новый"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новий"
+          }
+        }
+      }
+    },
+    "setup.update.stays": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your settings, saves and game folder stay as they are."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seus ajustes, jogos salvos e a pasta do jogo ficam como estão."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Настройки, сохранения и папка игры остаются как есть."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Налаштування, збереження й папка гри лишаються, як є."
+          }
+        }
+      }
+    },
+    "setup.update.back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "If the new engine does not start on this Mac, the one you have stays."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se o motor novo não iniciar neste Mac, fica o que você tem."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Если новый движок не запустится на этом Mac, останется прежний."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Якщо новий рушій не запуститься на цьому Mac, лишиться попередній."
+          }
+        }
+      }
+    },
+    "setup.key.next": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Next"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avançar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дальше"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Далі"
+          }
+        }
+      }
+    },
+    "setup.key.quit": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Quit"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sair"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выйти"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вийти"
+          }
+        }
+      }
+    },
+    "setup.key.look": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Check again"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Verificar de novo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Проверить снова"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перевірити знову"
+          }
+        }
+      }
+    },
+    "setup.key.rosetta": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Install Rosetta"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Instalar Rosetta"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установить Rosetta"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установити Rosetta"
+          }
+        }
+      }
+    },
+    "setup.key.apple": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Apple's page"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir página da Apple"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Страница Apple"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сторінка Apple"
+          }
+        }
+      }
+    },
+    "setup.key.dmg": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose the .dmg"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolher o .dmg"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать .dmg"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вибрати .dmg"
+          }
+        }
+      }
+    },
+    "setup.key.pause": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pause"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pausar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пауза"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пауза"
+          }
+        }
+      }
+    },
+    "setup.key.continue": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continue"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Continuar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Продолжить"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Продовжити"
+          }
+        }
+      }
+    },
+    "setup.key.log": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show log"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ver registro"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Журнал"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Журнал"
+          }
+        }
+      }
+    },
+    "setup.key.again": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Try again"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tentar de novo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ещё раз"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ще раз"
+          }
+        }
+      }
+    },
+    "setup.key.details": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy details"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar detalhes"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировать сведения"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопіювати відомості"
+          }
+        }
+      }
+    },
+    "setup.key.copied": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copied"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопировано"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скопійовано"
+          }
+        }
+      }
+    },
+    "setup.key.folder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose the folder"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escolher a pasta"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выбрать папку"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вибрати папку"
+          }
+        }
+      }
+    },
+    "setup.key.shaders": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prepare shaders"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preparar shaders"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готовить шейдеры"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готувати шейдери"
+          }
+        }
+      }
+    },
+    "setup.key.play": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip and play"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pular e jogar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пропустить и играть"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пропустити й грати"
+          }
+        }
+      }
+    },
+    "setup.key.skip": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skip"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pular"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пропустить"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пропустити"
+          }
+        }
+      }
+    },
+    "setup.key.close": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fechar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыть"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрити"
+          }
+        }
+      }
+    },
+    "setup.key.update": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Atualizar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновить"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оновити"
+          }
+        }
+      }
+    },
+    "setup.key.later": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Later"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Depois"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Позже"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пізніше"
+          }
+        }
+      }
+    },
+    "setup.key.own": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "I already have a build"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Já tenho uma compilação"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У меня уже есть сборка"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У мене вже є збірка"
+          }
+        }
+      }
+    },
+    "setup.mac.not_a_build": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "There is no build of ZverDVD in that folder. Choose the repository folder you built it in."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não há uma compilação do ZverDVD nessa pasta. Escolha a pasta do repositório em que você a compilou."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В этой папке нет сборки ZverDVD. Выберите папку репозитория, в которой вы её собирали."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У цій папці немає збірки ZverDVD. Виберіть папку репозиторію, у якій ви її збирали."
+          }
+        }
+      }
+    },
+    "setup.none_here": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The ready-made engine is only for macOS 27 and newer. On macOS 15 to 26 build it from source: the README on GitHub says how."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O motor pronto é só para o macOS 27 e mais novos. No macOS 15 a 26, compile a partir do código-fonte: o README no GitHub explica como."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готовый движок есть только для macOS 27 и новее. На macOS 15–26 соберите его из исходников: как — в README на GitHub."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Готовий рушій є лише для macOS 27 і новіших. На macOS 15–26 зберіть його з вихідного коду: як — у README на GitHub."
+          }
+        }
+      }
+    },
+    "check.engine.part": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "missing from the engine: install it again"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "falta no motor: instale-o de novo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "нет в движке: установите его заново"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "немає в рушії: установіть його наново"
+          }
+        }
+      }
+    },
+    "mode.play.note.light": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These are not magic settings, just the best we have today: a balance of speed and picture. The rest is set already."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não são superajustes especiais, e sim os melhores de hoje: um equilíbrio entre velocidade e imagem. O resto já está ajustado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это не особые супернастройки, а лучшие на сегодня: баланс скорости и картинки. Остальное уже настроено."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Це не якісь особливі суперналаштування, а найкращі на сьогодні: баланс швидкості й зображення. Решту вже налаштовано."
+          }
+        }
+      }
+    },
+    "mode.play.note.small.light": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These are not magic settings, just the best we have today: a balance of speed and picture. On this Mac the picture is softer for the sake of speed and memory. The rest is set already."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Não são superajustes especiais, e sim os melhores de hoje: um equilíbrio entre velocidade e imagem. Neste Mac a imagem é mais suave em troca de velocidade e memória. O resto já está ajustado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Это не особые супернастройки, а лучшие на сегодня: баланс скорости и картинки. На этом Mac картинка мягче ради скорости и памяти. Остальное уже настроено."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Це не якісь особливі суперналаштування, а найкращі на сьогодні: баланс швидкості й зображення. На цьому Mac зображення м’якше заради швидкості та пам’яті. Решту вже налаштовано."
+          }
+        }
+      }
+    },
+    "main.own": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your own settings, mode %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Seus próprios ajustes, modo %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свои настройки, режим %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Свої налаштування, режим %@"
+          }
+        }
+      }
+    },
+    "main.own.back": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Back to the usual"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Voltar ao padrão"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вернуть обычные"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повернути звичайні"
+          }
+        }
+      }
+    },
+    "advanced.more": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "More than this Mac is likely to handle"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mais do que este Mac deve aguentar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Скорее всего, этому Mac такое не потянуть"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найімовірніше, цей Mac такого не потягне"
+          }
+        }
+      }
+    },
+    "main.profile.none": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No such switch in this list."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nenhuma opção assim nesta lista."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Такого ключа в списке нет."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Такого ключа в списку немає."
           }
         }
       }

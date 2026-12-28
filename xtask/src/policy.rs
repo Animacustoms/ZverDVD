@@ -42,6 +42,27 @@ const EXCEPTIONS: &[(&str, &str)] = &[(
     "the BCPack format's constant tables: nothing decodes without them and they cannot be derived (owner's decision, 2026-11-23; docs/asset-policy.md)",
 )];
 
+/// The two lists of `VICTORY_MOUSE=full`, by exact path, the most rows each may
+/// have, and the BLAKE3 of the one that was read line by line: names of the
+/// title's actions with our keys (the owner's decision, 26 December 2026;
+/// docs/asset-policy.md). Their form is checked beside everything else
+/// ([`key_list_fault`]), but no form tells a name from a label or a hash of
+/// letters. So whoever changes a list reads it and changes its hash here, in
+/// the same commit; more rows or another kind of them need the owner's word
+/// again.
+const KEY_LISTS: &[(&str, usize, &str)] = &[
+    (
+        "crates/victory-hle/src/full/keys/keymap_default.tsv",
+        617,
+        "cc1681144827c64170031bc665ce8e774595a044d9ffccd68578b3e07bda7f92",
+    ),
+    (
+        "crates/victory-hle/src/full/keys/keymap_mouse_axes.tsv",
+        15,
+        "81503d865b0a325d2f93d821846a3eeddfb3a894e42054810da1597b4fa6ccc2",
+    ),
+];
+
 /// Signatures of formats that must never be committed.
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
     (b"MZ", "PE executable"),
@@ -170,9 +191,27 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let launcher_source = (path.starts_with("tools/macos/zverdvd/")
         && matches!(ext.as_deref(), Some("swift" | "xcstrings")))
         || (path.starts_with("tools/macos/") && ext.as_deref() == Some("py"));
+    // mac: the sources of the two small tools for pads the Mac does not show (tools/macos/pads/pads.sh builds
+    // them), and only these two files.
+    let pad_source = matches!(path, "tools/macos/pads/pads.m" | "tools/macos/pads/pad-wake.c");
+    let key_list = KEY_LISTS.iter().find(|(p, ..)| *p == path);
+    if let Some(&(_, most, known)) = key_list {
+        let hash = blake3::hash(content).to_hex();
+        let changed = (hash.as_str() != known).then(|| {
+            format!(
+                "not the list that was read: read what changed, then KEY_LISTS in \
+                 xtask/src/policy.rs gets {hash}"
+            )
+        });
+        for fault in key_list_fault(content, most).into_iter().chain(changed) {
+            problems.push(format!("{fault} (docs/asset-policy.md, the lists of keys)"));
+        }
+    }
     let allowed = readme_art
+        || key_list.is_some()
         || metal_source
         || launcher_source
+        || pad_source
         || ALLOWED_NAMES.contains(&name)
         || ext
             .as_deref()
@@ -212,6 +251,75 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
         }
     }
     problems
+}
+
+/// What a list of keys has that the exception does not cover: only names of
+/// actions, our keys and our own words for when a key counts may be in it, no
+/// hash, no prompt's label, no text and no other column.
+fn key_list_fault(content: &[u8], most: usize) -> Option<String> {
+    let Ok(text) = std::str::from_utf8(content) else {
+        return Some("not text".to_owned());
+    };
+    let mut rows = 0;
+    for (n, line) in text.lines().enumerate() {
+        let good = if line.starts_with('#') {
+            // Where the list is from, at its top; no row put out of use.
+            n < 3 && !line.contains('\t') && !line.contains("INPUT_")
+        } else {
+            rows += 1;
+            let f: Vec<&str> = line.split('\t').collect();
+            match f[..] {
+                [action, "X" | "Y", signs, how] => {
+                    is_action(action) && is_rule(signs) && is_rule(how)
+                }
+                ["", action, key, second, ..] if f.len() <= 16 => {
+                    let (action, way) = action.split_once(':').unwrap_or((action, "UP"));
+                    is_action(action)
+                        && matches!(way, "UP" | "DOWN" | "LEFT" | "RIGHT")
+                        && [key, second].iter().all(|k| k.is_empty() || is_key(k))
+                        && f[4..].iter().enumerate().all(|(i, cell)| {
+                            // The columns of the title's own data stay empty.
+                            if i < 10 { cell.is_empty() } else { is_rule(cell) }
+                        })
+                }
+                _ => false,
+            }
+        };
+        if !good {
+            return Some(format!("line {} is not a row of a list of keys", n + 1));
+        }
+    }
+    (rows > most).then(|| format!("{rows} rows, {most} are allowed"))
+}
+
+fn is_name(word: &str) -> bool {
+    let of_name = |b: u8| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_';
+    // (Words of a name, not a hash behind a prefix.)
+    let is_hash = |w: &str| w.len() >= 6 && w.bytes().all(|b| b.is_ascii_hexdigit()) && w.bytes().any(|b| b.is_ascii_digit());
+    word.len() <= 64 && word.bytes().all(of_name) && !word.split('_').any(is_hash)
+}
+
+fn is_action(word: &str) -> bool {
+    word.strip_prefix("INPUT_").is_some_and(|w| !w.is_empty()) && is_name(word)
+}
+
+fn is_key(word: &str) -> bool {
+    (word.starts_with("KEY_") || word.starts_with("MOUSE_")) && word.len() <= 20 && is_name(word)
+}
+
+/// A cell of when and how a key or the mouse counts: actions, keys, our words
+/// for it (none of the title's), and milliseconds.
+fn is_rule(cell: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "", "state", "armed", "shown", "delta", "position", "click", "flight", "on_foot",
+        "in_vehicle", "target_lock",
+    ];
+    cell.split([':', ';', ',', '!', '@', '&', '+', '-']).all(|w| {
+        WORDS.contains(&w)
+            || is_action(w)
+            || is_key(w)
+            || (w.len() <= 4 && w.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 /// Whether a patch has a section that carries a binary change as text,
@@ -262,7 +370,7 @@ fn longest_hex_literal_run(content: &[u8]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::{check, is_action, key_list_fault};
 
     /// Enforces the policy wherever tests run, even in clones without the hook.
     #[test]
@@ -294,6 +402,63 @@ mod tests {
         assert!(!check("a.rs", &with(&"A1".repeat(400))).is_empty(), "encoded run");
         assert!(!check("a.rs", &with(&"\\x4d".repeat(400))).is_empty(), "escaped run");
         assert!(!check("a.rs", &[b"MZ", &big[..]].concat()).is_empty(), "magic");
+    }
+
+    /// The two lists of keys pass by their exact paths, with rows of their own
+    /// kind and no more of them than the owner allowed.
+    #[test]
+    fn the_lists_of_keys_hold_only_names_and_keys() {
+        const KEYS: &str = "crates/victory-hle/src/full/keys/keymap_default.tsv";
+        const AXES: &str = "crates/victory-hle/src/full/keys/keymap_mouse_axes.tsv";
+        let empty = "\t".repeat(10);
+        let row = format!("\tINPUT_JUMP\tKEY_SPACE\t{empty}\t!in_vehicle\tKEY_E:@shown\n");
+        let axis = "INPUT_LOOK_LR\tX\t@INPUT_A&!INPUT_B\tposition-click:@INPUT_A\n";
+        assert_eq!(key_list_fault(format!("# from\n{row}").as_bytes(), 617), None);
+        assert_eq!(key_list_fault(axis.as_bytes(), 15), None);
+        assert_eq!(key_list_fault(row.repeat(617).as_bytes(), 617), None);
+        assert!(key_list_fault(row.repeat(618).as_bytes(), 617).is_some(), "a row more");
+        assert!(key_list_fault(axis.repeat(16).as_bytes(), 15).is_some(), "a row more");
+        for elsewhere in ["keymap_default.tsv", "crates/victory-hle/src/full/keys/other.tsv"] {
+            assert!(!check(elsewhere, row.as_bytes()).is_empty(), "{elsewhere}");
+        }
+        let of_title = format!("\tINPUT_JUMP\tKEY_SPACE\t\t-\tPAD_X\t{}\n", "\t".repeat(8));
+        for other in [
+            "\t0x0000000A\tKEY_SPACE\t\t\t\t\t\n",
+            "\tINPUT_0000000A\tKEY_SPACE\t\t\t\t\t\n",
+            "\tINPUT_JUMP\tKEY_SPACE\t\t\t\t\t\tJump over\n",
+            "OnFoot\tINPUT_JUMP\tKEY_SPACE\t\t\t\t\t\n",
+            "INPUT_LOOK_LR\tX\t0000000A\tdelta\n",
+            "INPUT_LOOK_LR\tX\t@INPUT_A\tposition:0000000A\n",
+            "a line of text\n",
+            "\n",
+            "# INPUT_JUMP\n",
+            &row.replace("KEY_E:@shown", "KEY_E:LABEL@shown"),
+            &row.replace("in_vehicle", "InVehicle"),
+            &of_title,
+        ] {
+            assert!(key_list_fault(other.as_bytes(), 617).is_some(), "{other}");
+        }
+
+        // The lists themselves pass, and nothing else in their place does,
+        // not even what has their form.
+        let keys = include_str!("../../crates/victory-hle/src/full/keys/keymap_default.tsv");
+        let axes = include_str!("../../crates/victory-hle/src/full/keys/keymap_mouse_axes.tsv");
+        assert_eq!(check(KEYS, keys.as_bytes()), [""; 0]);
+        assert_eq!(check(AXES, axes.as_bytes()), [""; 0]);
+        assert!(!check(KEYS, axes.as_bytes()).is_empty(), "one list for the other");
+        let (_, rest) = keys.split_once('\n').unwrap();
+        let name = keys.split('\t').find(|w| is_action(w)).unwrap();
+        for (what, changed) in [
+            ("text at the top", format!("# 0x0000000A Jump over\n{rest}")),
+            ("a hash of letters", keys.replacen(name, "INPUT_ABCDEFAB", 1)),
+            ("a label like a name", keys.replacen(name, "INPUT_PRESS_TO_JUMP_OVER_IT", 1)),
+            ("a hash in parts", keys.replacen(name, "INPUT_0000_000A", 1)),
+        ] {
+            assert_ne!(changed, keys);
+            assert_eq!(key_list_fault(changed.as_bytes(), 617), None, "{what}: its form is good");
+            let problems = check(KEYS, changed.as_bytes());
+            assert!(problems.len() == 1 && problems[0].starts_with("not the list"), "{what}");
+        }
     }
 
     /// Of the scripts the bridge alone is exempt from the size limit, by its
@@ -362,6 +527,11 @@ mod tests {
             .is_empty()
         );
         assert!(!check("tools/other/x.m", b"int main() {}\n").is_empty());
+        // mac: the two tools for pads, by name.
+        assert!(check("tools/macos/pads/pads.m", b"int main() {}\n").is_empty());
+        assert!(check("tools/macos/pads/pad-wake.c", b"int main() {}\n").is_empty());
+        assert!(!check("tools/macos/pads/other.c", b"int main() {}\n").is_empty());
+        assert!(!check("tools/macos/pads/pads.m", b"MZ\x90\0").is_empty());
         assert!(
             !check("tools/metal/x.m", b"MZ\x90\0").is_empty(),
             "magic still wins"

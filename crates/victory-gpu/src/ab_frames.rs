@@ -1,6 +1,6 @@
 //! mac: the frames' times by half of a run whose `VICTORY_METAL_AB` names a
 //! switch of the runtime's (`skip_ready`, `delay`, `view_nolock`,
-//! `close_slots`, `w_cheap`, `buf_nowatch`, `tex_early`, `mips_outside`, `typed`, `steps`, `first_piece`, `sync_ahead`, and `victory_hle`'s `idle`, `title`, `record`, `yield` and `read`): a line
+//! `close_slots`, `w_cheap`, `buf_nowatch`, `tex_early`, `mips_outside`, `typed`, `steps`, `first_piece`, `sync_ahead`, `small_passes`, `slot_late`, `slot_run`, `slot_textures`, `slot_cache`, and `victory_hle`'s `idle`, `title`, `record`, `yield` and `read`): a line
 //! every 5 s with each half's frames, their time from one present to the
 //! next, the frames of over 100 ms and the longest. A mean alone does not
 //! say what a switch does to the slow frames.
@@ -17,10 +17,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The names whose halves are the runtime's.
-const NAMES: [&str; 17] = [
+const NAMES: [&str; 22] = [
     "skip_ready", "delay", "view_nolock", "close_slots", "w_cheap", "buf_nowatch", "tex_early", "mips_outside", "typed", "idle", "title", "record", "yield",
     "read",
-    "steps", "first_piece", "sync_ahead",
+    "steps", "first_piece", "sync_ahead", "small_passes", "slot_late", "slot_run", "slot_textures", "slot_cache",
 ];
 
 /// A frame longer than this is a slow one.
@@ -182,6 +182,10 @@ mod tests {
         assert_eq!(named(Some("steps")), Some("steps"));
         assert_eq!(named(Some("first_piece")), Some("first_piece"));
         assert_eq!(named(Some("sync_ahead")), Some("sync_ahead"));
+        assert_eq!(named(Some("small_passes")), Some("small_passes"));
+        assert_eq!(named(Some("slot_late")), Some("slot_late"));
+        assert_eq!(named(Some("slot_run")), Some("slot_run"));
+        assert_eq!(named(Some("slot_textures")), Some("slot_textures"));
         for other in [None, Some(""), Some("pad"), Some("sort"), Some("delays")] {
             assert_eq!(named(other), None, "{other:?}");
         }

@@ -101,11 +101,27 @@ thread_local! {
     static AHEAD: Cell<bool> = const { Cell::new(false) };
 }
 
+/// mac (`VICTORY_SLOT_LATE=close`): [`PART`] with no thread working ahead: from
+/// another submission's heap sync alone.
+fn alone() -> MutexGuard<'static, ()> {
+    match PART.try_lock() {
+        Ok(held) => held,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            let from = Instant::now();
+            let held = PART.lock().unwrap_or_else(|e| e.into_inner());
+            super::slot_late::waited(from);
+            held
+        }
+    }
+}
+
 /// A heap sync before a submission begins (`SHADER_HEAPS` held): what it is
-/// to hold to its end. `None` without the switch.
+/// to hold to its end. `None` without the switch (and without
+/// `VICTORY_SLOT_LATE=close`, whose submissions take turns: [`alone`]).
 pub(super) fn call() -> Option<MutexGuard<'static, ()>> {
     if setting() == How::Off {
-        return None;
+        return super::slot_late::closes().then(alone);
     }
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {

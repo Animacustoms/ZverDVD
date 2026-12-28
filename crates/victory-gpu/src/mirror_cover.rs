@@ -30,8 +30,10 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock, RwLock, RwLockReadGuard, TryLockError};
+use std::sync::{Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
+
+use crate::gate::{Gate, GateRead, GateWrite};
 
 /// Whether `VICTORY_MIRROR_COVER=1` (read once; said once).
 pub(crate) fn on() -> bool {
@@ -102,7 +104,7 @@ static W_LONGEST_NS: [AtomicU64; 3] = [AtomicU64::new(0), AtomicU64::new(0), Ato
 /// A shared take of `lock` (`BUILDING`) for `slots` slots: tried first, and
 /// when that fails, the blocking take timed by thread kind. Without the
 /// switch, the plain blocking take.
-pub(crate) fn read<'a>(lock: &'a RwLock<()>, slots: usize) -> RwLockReadGuard<'a, ()> {
+pub(crate) fn read<'a>(lock: &'a Gate, slots: usize) -> GateRead<'a> {
     if !on() {
         return lock.read().unwrap_or_else(|e| e.into_inner());
     }
@@ -361,12 +363,12 @@ fn closers_line(frames: u64, [takes, ns, longest]: [u64; 3]) -> Option<String> {
 pub(crate) struct Writing<'a> {
     why: usize,
     held: Instant,
-    _guard: std::sync::RwLockWriteGuard<'a, ()>,
+    _guard: GateWrite<'a>,
 }
 
 /// An exclusive take of `lock` (`BUILDING`) for `why`: its wait and its hold
 /// are counted.
-pub(crate) fn write<'a>(lock: &'a RwLock<()>, why: Why) -> Writing<'a> {
+pub(crate) fn write<'a>(lock: &'a Gate, why: Why) -> Writing<'a> {
     let why = why as usize;
     let waiting = Instant::now();
     WAITING[why].fetch_add(1, Relaxed);
@@ -766,7 +768,7 @@ mod tests {
     #[test]
     fn an_exclusive_take_is_counted_by_its_reason_and_a_failed_shared_try_meets_it() {
         // A lock of this test's own; the counts are the process's (no other test takes these reasons' counts down).
-        static LOCK: RwLock<()> = RwLock::new(());
+        static LOCK: Gate = Gate::new();
         let before = (F_X_TAKES[Why::Unwrap as usize].load(Relaxed), F_X_HOLD_NS[Why::Unwrap as usize].load(Relaxed));
         let writing = write(&LOCK, Why::Unwrap);
         assert_eq!(met(), Met::Held(Why::Unwrap as usize));

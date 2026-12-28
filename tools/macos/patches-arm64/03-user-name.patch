@@ -1,0 +1,32 @@
+ntdll: the user of the Windows side has a fixed name, the one CrossOver's Wine gives it. Wine takes the Mac user's name, and the
+game would look for its save in another folder than the one it was put in.
+
+From:     WinMac Hybrid
+Changed:  new here
+
+Taken from: WinMac Hybrid (HybridMac) 9921af4, tools/macos/patches-arm64/16-user-name.patch, unchanged.
+SHA-256 of the patch: 3d59659c36aa4ac7bc6ac44d785d1a627cc7620e7b99fe4639f3cbbe9e146cad
+
+Author:   bobaknabe (HybridMac, https://github.com/TheHandsomeShr3k/HybridMac)
+Licence:  LGPL-2.1-or-later, as Wine
+---
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index e60d30dfb8f45f433ea751cf91673a41e5de7494..ec6decba897c39f081e34d1fe4164e7a4d82febc 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -357,7 +357,15 @@ static void set_home_dir(void)
+     if ((p = strrchr( name, '/' ))) name = p + 1;
+     if ((p = strrchr( name, '\\' ))) name = p + 1;
+     home_dir = strdup( home );
++#ifdef __APPLE__
++    /* winmac-macos: the user of the Windows side always has the same name, the
++     * one CrossOver's Wine gives it. The game's saves and settings are then in
++     * the same folder with either Wine, whoever starts it, and the name of the
++     * person at this Mac does not get into the profile or into any log. */
++    user_name = "crossover";
++#else
+     user_name = strdup( name );
++#endif
+ }
+ 
+ 

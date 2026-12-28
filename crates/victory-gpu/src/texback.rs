@@ -14,6 +14,13 @@
 //! Without them, in the mission after the boat cutscene the boat sinks into
 //! a pit in the water and the mission fails.
 //!
+//! mac: a second case, found by bgrishin for WinMac (pull request #533): the
+//! phone's camera. The title draws the photo into a 960x536 R8G8B8A8_UNORM
+//! texture (`f28`) of a linear layout and encodes the gallery's JPEG from
+//! that memory on the CPU; without it every photo is saved black. It is a
+//! render target, and those are noted on the Metal path alone
+//! (`crate::list::metal`, where a pass opens).
+//!
 //! For textures of the kinds the switch names:
 //!
 //! 1. a draw or dispatch that binds one for unordered access through a
@@ -118,6 +125,7 @@ fn parse(value: Option<&str>) -> Result<Vec<Kind>, String> {
 fn describe(&(w, h, f): &Kind) -> String {
     let name = match f {
         16 => " (R32G32_FLOAT)",
+        28 => " (R8G8B8A8_UNORM)",
         36 => " (R16G16_UINT)",
         41 => " (R32_FLOAT)",
         _ => "",
@@ -135,13 +143,17 @@ fn start_line(kinds: &[Kind]) -> String {
     )
 }
 
-/// Tests: the water's kinds, whatever the environment, while any test that
+/// The phone camera's photo, which the profile's list names beside them.
+#[cfg(test)]
+const PHOTO: &str = "960x536f28";
+
+/// Tests: the water's kinds and the photo's, whatever the environment, while any test that
 /// asked for them runs (two did at once, and the one done first turned them
 /// off under the other).
 #[cfg(test)]
 static FORCED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Turns the water's kinds on for a test until what this gives is dropped.
+/// Turns those kinds on for a test until what this gives is dropped.
 #[cfg(test)]
 pub(crate) fn force() -> Forced {
     FORCED.fetch_add(1, Ordering::Relaxed);
@@ -163,8 +175,8 @@ impl Drop for Forced {
 fn kinds() -> &'static [Kind] {
     #[cfg(test)]
     if FORCED.load(Ordering::Relaxed) != 0 {
-        static WATER_KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
-        return WATER_KINDS.get_or_init(|| parse(Some(WATER)).unwrap_or_default());
+        static TESTED: OnceLock<Vec<Kind>> = OnceLock::new();
+        return TESTED.get_or_init(|| parse(Some(&format!("{WATER},{PHOTO}"))).unwrap_or_default());
     }
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
@@ -937,6 +949,21 @@ mod tests {
         assert_eq!(parse(Some("256x256f")), Err("256x256f".into()));
     }
 
+    /// The profile's list, the one every mode plays with: the water's kinds
+    /// and the phone camera's photo, and nothing else.
+    #[test]
+    fn the_profile_names_the_water_and_the_photo() {
+        let profile = include_str!("../../../tools/macos/profile-zverdvd.txt");
+        let eco = include_str!("../../../tools/macos/profile-zverdvd_eco.txt");
+        let values = |list: &str| list.lines().filter_map(|l| l.strip_prefix("VICTORY_TEXTURE_BACK=")).map(str::to_owned).collect::<Vec<_>>();
+        let named = values(profile);
+        assert_eq!(named.len(), 1);
+        assert_eq!(parse(Some(&named[0])), parse(Some(&format!("{WATER},{PHOTO}"))));
+        assert_eq!(values(eco), Vec::<String>::new(), "eco takes the profile's");
+        assert_eq!(parse(Some(PHOTO)), Ok(vec![(960, 536, 28)]));
+        assert!(start_line(&parse(Some(PHOTO)).unwrap()).ends_with("960x536 f28 (R8G8B8A8_UNORM)"));
+    }
+
     #[test]
     fn the_start_line_names_the_kinds() {
         let line = start_line(&parse(Some("1")).unwrap());
@@ -1067,6 +1094,35 @@ mod tests {
         let mut again = vec![0xcdu8; layout.size as usize];
         let short = &mapped[..subs[2].offset as usize + 100];
         assert!(matches!(tile_all(&layout, 3, &subs, short, &mut again), Err((Error::TooSmall, 2, 0))));
+    }
+
+    /// The phone camera's photo: a linear layout, whose rows of 3,840 bytes
+    /// lie one after another, is filled whole, each texel where the title's
+    /// encoder reads it.
+    #[test]
+    fn the_photos_linear_rows_are_filled_whole() {
+        let t = Texture::new(&TextureDesc {
+            dimension: Dimension::Tex2d,
+            width: 960,
+            height: 536,
+            depth_or_array: 1,
+            mips: 1,
+            format: 28,
+            samples: 1,
+            swizzle: Swizzle::LINEAR,
+        })
+        .unwrap();
+        let layout = &t.planes[0].layout;
+        assert!(layout.addressable());
+        assert_eq!(layout.size, 960 * 536 * 4);
+        let (subs, total) = footprints(960, 536, 4, 1);
+        let mapped: Vec<u8> = (0..total as u32 / 4).flat_map(|i| (i.wrapping_mul(0x9e37_79b1) | 1).to_le_bytes()).collect();
+        let mut tiled = vec![0u8; layout.size as usize];
+        tile_all(layout, 1, &subs, &mapped, &mut tiled).unwrap();
+        for (x, y) in [(0, 0), (959, 0), (0, 1), (480, 267), (959, 535)] {
+            assert_eq!(layout.offset(0, x, y, 0).unwrap(), u64::from(y * 3840 + x * 4), "({x}, {y})");
+        }
+        assert!(tiled == mapped, "the rows are not the picture's");
     }
 
     /// A pipe and bank XOR mode is not tiled (these are refused when

@@ -1,0 +1,53 @@
+ntdll: when Wine looks for free address space, it steps over what macOS or Metal has mapped there in one go.
+
+From:     the original WinMac (https://github.com/sahib453/WinMac), tools/macos/patches-wine12/ntdll-skip-host-mappings.patch,
+          made for Wine 12.0-rc1
+Changed:  nothing
+
+Taken from: WinMac Hybrid (HybridMac) 9921af4, tools/macos/patches-arm64/20-skip-host-mappings.patch, unchanged.
+SHA-256 of the patch: 7dd6380ccded39df5ed74d3d1e32037b57d653078fd3f89f35f793fe5ed164eb
+
+Author:   the authors of VIctory for macOS (their issue #50; for CrossOver's Wine it is tools/macos/patches/ntdll-skip-host-mappings.patch
+          here); brought to Wine 12.0-rc1 by dartersfloss (WinMac, https://github.com/sahib453/WinMac, 0bdc68f)
+Licence:  LGPL-2.1-or-later, as Wine
+---
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index b2df50ab9f1afdd90dd9d3a1219ab643669f24e3..f5833630c565d6fe66984413942fba9335291546 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -1373,6 +1373,35 @@ static void* try_map_free_area( void *base, void *end, ptrdiff_t step,
+             (step < 0 && (char *)start - (char *)base < -step) ||
+             step == 0)
+             break;
++#ifdef __APPLE__
++        /* winmac-macos: memory the host mapped outside Wine (Metal's, for
++         * one) looks free to Wine, which stepped through it one granule at a
++         * time. Skip past the mapping that is in the way. */
++        {
++            mach_vm_address_t addr = (mach_vm_address_t)start;
++            mach_vm_size_t rsize = 0;
++            vm_region_basic_info_data_64_t info;
++            mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++            mach_port_t object = MACH_PORT_NULL;
++            kern_return_t kr = mach_vm_region( mach_task_self(), &addr, &rsize, VM_REGION_BASIC_INFO_64,
++                                               (vm_region_info_t)&info, &count, &object );
++            if (object != MACH_PORT_NULL) mach_port_deallocate( mach_task_self(), object );
++            if (!kr && addr < (mach_vm_address_t)start + size)
++            {
++                size_t mask = (step > 0 ? step : -step) - 1;
++                char *next;
++                if (step > 0)
++                    next = (char *)(((addr + rsize) + mask) & ~(mach_vm_address_t)mask);
++                else
++                    next = (addr < size) ? NULL : (char *)((addr - size) & ~(mach_vm_address_t)mask);
++                if (step > 0 ? next > (char *)start : (next && next < (char *)start))
++                {
++                    start = next;
++                    continue;
++                }
++            }
++        }
++#endif
+         start = (char *)start + step;
+     }
+ 

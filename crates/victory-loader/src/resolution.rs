@@ -2,7 +2,7 @@
 //! `VICTORY_RENDER_SCALE`, `VICTORY_RENDER_SIZE`, `VICTORY_UPSCALER`,
 //! `VICTORY_UI_SIZE`; each off
 //! without it): places in the title's code and data changed at load, each
-//! compared byte for byte first and left alone, said so, if it differs
+//! compared first (byte for byte, or by the hash of all its bytes) and left alone, said so, if it differs
 //! (another build of the title).
 //!
 //! What the title does (game_scarlett_master.exe 1.0.2.1, image offsets):
@@ -67,6 +67,8 @@
 //!   decides).
 // Ported from avatarmanz/VIctory-7900XTX (crates/victory-loader/src/resolution.rs,
 // commit e151e71 and its follow-up for the back buffer pool check), GPL-3.0-or-later.
+
+use crate::title_code::Code;
 
 /// What became of a site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,6 +237,53 @@ pub struct Site {
     pub bytes: &'static [u8],
 }
 
+/// A place to change that is longer than an instruction or two: the title's
+/// code there is known by its hash.
+pub struct Block {
+    pub what: &'static str,
+    pub code: Code,
+}
+
+/// A place to change, of either kind.
+pub trait Place {
+    fn at(&self) -> usize;
+    fn what(&self) -> &'static str;
+    /// How many bytes are compared; the replacement is at most as long.
+    fn len(&self) -> usize;
+    /// Whether these `len` bytes are the title's.
+    fn is(&self, found: &[u8]) -> bool;
+}
+
+impl Place for Site {
+    fn at(&self) -> usize {
+        self.at
+    }
+    fn what(&self) -> &'static str {
+        self.what
+    }
+    fn len(&self) -> usize {
+        self.bytes.len()
+    }
+    fn is(&self, found: &[u8]) -> bool {
+        found == self.bytes
+    }
+}
+
+impl Place for Block {
+    fn at(&self) -> usize {
+        self.code.at
+    }
+    fn what(&self) -> &'static str {
+        self.what
+    }
+    fn len(&self) -> usize {
+        self.code.len
+    }
+    fn is(&self, found: &[u8]) -> bool {
+        self.code.is(found)
+    }
+}
+
 /// The screen size setter, its screen height, and what +0x22434a0 calls when
 /// the height changed.
 pub const SET_SCREEN_SIZE: usize = 0x2478130;
@@ -242,23 +291,10 @@ pub const SCREEN_HEIGHT: usize = 0xa9438d0;
 pub const HEIGHT_CHANGED: usize = 0xd8c3a0;
 
 /// +0x22434a0 from +0x224352b to +0x2243568: the settings' size handed to
-/// the screen size.
-pub const OUTPUT: Site = Site {
-    at: 0x224352b,
+/// the screen size, and what is to be done when the height changed.
+pub const OUTPUT: Block = Block {
     what: "settings' output size applied",
-    bytes: &[
-        0x8b, 0x0d, 0x9b, 0x03, 0x70, 0x08, // mov ecx, [+0xa9438cc]
-        0x8b, 0x86, 0x04, 0x02, 0x00, 0x00, // mov eax, [rsi+204h]
-        0x39, 0xc1, 0x75, 0x0d, // cmp ecx, eax ; jne
-        0x8b, 0x96, 0x08, 0x02, 0x00, 0x00, // mov edx, [rsi+208h]
-        0xe8, 0xea, 0x4b, 0x23, 0x00, 0xeb, 0x20, // call +0x2478130 ; jmp +0x2243568
-        0x8b, 0xbe, 0x08, 0x02, 0x00, 0x00, // mov edi, [rsi+208h]
-        0x8b, 0x2d, 0x7c, 0x03, 0x70, 0x08, // mov ebp, [+0xa9438d0]
-        0x89, 0xc1, 0x89, 0xfa, // mov ecx, eax ; mov edx, edi
-        0xe8, 0xd3, 0x4b, 0x23, 0x00, // call +0x2478130
-        0x39, 0xfd, 0x74, 0x07, 0xb1, 0x01, // cmp ebp, edi ; je ; mov cl, 1
-        0xe8, 0x38, 0x8e, 0xb4, 0xfe, // call +0xd8c3a0
-    ],
+    code: Code { at: 0x224352b, len: 61, hash: "f25c4444265c7e41" },
 };
 
 /// +0x247ad10, after the back buffers are made in their pool (64 MB on
@@ -340,37 +376,27 @@ pub const DIV_TRAMP: Site = Site {
 };
 
 /// The upscaler picker, +0x7e93f0, to its first `ret`.
-pub const PICKER: Site = Site {
-    at: 0x7e93f0,
+pub const PICKER: Block = Block {
     what: "upscaler picker",
-    bytes: &[
-        0x48, 0x83, 0xec, 0x28, 0x80, 0x3d, 0x6d, 0xf0, 0x3a, 0x07, 0x00, 0x75, 0x09, 0x83, 0x3d,
-        0x68, 0xf0, 0x3a, 0x07, 0x00, 0x74, 0x28, 0xe8, 0x35, 0xbd, 0x88, 0xff, 0x8a, 0x0d, 0x5b,
-        0xf0, 0x3a, 0x07, 0x80, 0xe1, 0x40, 0x80, 0xf9, 0x01, 0xb9, 0x07, 0x00, 0x00, 0x00, 0x83,
-        0xd9, 0x00, 0x84, 0xc0, 0xb8, 0x06, 0x00, 0x00, 0x00, 0x0f, 0x45, 0xc1, 0x48, 0x83, 0xc4,
-        0x28, 0xc3,
-    ],
+    code: Code { at: 0x7e93f0, len: 62, hash: "d83fdff002c321de" },
 };
 
 /// The last entry of the title's display mode list (+0x615c0c0, five of
 /// 16 bytes: width, height, refresh rate as a fraction), 3840x2160 at 60/1.
 /// Data, not code; only the list's builder +0x5a38910 reads it.
-pub const DISPLAY_MODE: Site = Site {
-    at: 0x615c100,
+pub const DISPLAY_MODE: Block = Block {
     what: "the title's largest display mode (its interface size)",
-    bytes: &[
-        0x00, 0x0f, 0x00, 0x00, 0x70, 0x08, 0x00, 0x00, // 3840, 2160
-        0x3c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, // 60 / 1
-    ],
+    code: Code { at: 0x615c100, len: 16, hash: "abfb5438d8153b6a" },
 };
 
-/// What goes at [`DISPLAY_MODE`] for `width` x `height` (the refresh rate
-/// kept).
+/// What goes at [`DISPLAY_MODE`] for `width` x `height` (at 60/1, as
+/// it is).
 pub fn display_mode_code(width: u32, height: u32) -> Vec<u8> {
-    let mut c = Vec::with_capacity(DISPLAY_MODE.bytes.len());
+    let mut c = Vec::with_capacity(DISPLAY_MODE.code.len);
     c.extend(width.to_le_bytes());
     c.extend(height.to_le_bytes());
-    c.extend(&DISPLAY_MODE.bytes[8..]);
+    c.extend(60u32.to_le_bytes());
+    c.extend(1u32.to_le_bytes());
     c
 }
 
@@ -381,8 +407,8 @@ fn rel(to: usize, next: usize) -> [u8; 4] {
 
 /// What goes at [`OUTPUT`] for `width` x `height` (the same length).
 pub fn output_code(width: u32, height: u32) -> Vec<u8> {
-    let at = OUTPUT.at;
-    let mut c = Vec::with_capacity(OUTPUT.bytes.len());
+    let (at, end) = (OUTPUT.code.at, OUTPUT.code.len);
+    let mut c = Vec::with_capacity(end);
     c.push(0xb8); // mov eax, width
     c.extend(width.to_le_bytes());
     c.extend([0x89, 0x86, 0x04, 0x02, 0x00, 0x00]); // mov [rsi+204h], eax
@@ -394,7 +420,6 @@ pub fn output_code(width: u32, height: u32) -> Vec<u8> {
     c.extend([0x89, 0xc1, 0x89, 0xfa]); // mov ecx, eax ; mov edx, edi
     c.push(0xe8); // call the setter
     c.extend(rel(SET_SCREEN_SIZE, at + c.len() + 4));
-    let end = OUTPUT.bytes.len();
     c.extend([0x39, 0xfd, 0x74, (end - (c.len() + 4)) as u8]); // cmp ebp, edi ; je end
     c.extend([0xb1, 0x01, 0xe8]); // mov cl, 1 ; call
     c.extend(rel(HEIGHT_CHANGED, at + c.len() + 4));
@@ -513,18 +538,13 @@ pub fn parse_ffx_scale(spec: &str, output: (u32, u32)) -> Option<f32> {
 ///
 /// # Safety
 /// The image is mapped.
-pub unsafe fn matches(base: usize, size: usize, site: &Site) -> Patched {
-    if site
-        .at
-        .checked_add(site.bytes.len())
-        .is_none_or(|end| end > size)
-    {
+pub unsafe fn matches(base: usize, size: usize, site: &dyn Place) -> Patched {
+    if site.at().checked_add(site.len()).is_none_or(|end| end > size) {
         return Patched::Failed("outside the image");
     }
     // SAFETY: inside the mapped image (checked above).
-    let there =
-        unsafe { std::slice::from_raw_parts((base + site.at) as *const u8, site.bytes.len()) };
-    if there == site.bytes {
+    let there = unsafe { std::slice::from_raw_parts((base + site.at()) as *const u8, site.len()) };
+    if site.is(there) {
         Patched::Done
     } else {
         Patched::Differs
@@ -536,7 +556,7 @@ pub unsafe fn matches(base: usize, size: usize, site: &Site) -> Patched {
 /// # Safety
 /// The image stays mapped and no thread runs its code yet.
 #[cfg(windows)]
-pub unsafe fn write(base: usize, size: usize, site: &Site, code: &[u8]) -> Patched {
+pub unsafe fn write(base: usize, size: usize, site: &dyn Place, code: &[u8]) -> Patched {
     // SAFETY: the caller's promise.
     unsafe { write_together(base, size, &[(site, code)]) }
 }
@@ -548,12 +568,12 @@ pub unsafe fn write(base: usize, size: usize, site: &Site, code: &[u8]) -> Patch
 /// # Safety
 /// The image stays mapped and no thread runs its code yet.
 #[cfg(windows)]
-pub unsafe fn write_together(base: usize, size: usize, parts: &[(&Site, &[u8])]) -> Patched {
+pub unsafe fn write_together(base: usize, size: usize, parts: &[(&dyn Place, &[u8])]) -> Patched {
     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    for (site, code) in parts {
-        if code.len() > site.bytes.len() {
+    for &(site, code) in parts {
+        if code.len() > site.len() {
             return Patched::Failed("replacement longer than the bytes compared");
         }
         // SAFETY: the caller's promise.
@@ -569,7 +589,7 @@ pub unsafe fn write_together(base: usize, size: usize, parts: &[(&Site, &[u8])])
     // runs it yet.
     unsafe {
         for (site, code) in parts {
-            let at = base + site.at;
+            let at = base + site.at();
             let mut old = 0;
             if VirtualProtect(at as *const _, code.len(), PAGE_EXECUTE_READWRITE, &mut old) == 0 {
                 for &(at, len, old) in opened.iter().rev() {
@@ -581,7 +601,7 @@ pub unsafe fn write_together(base: usize, size: usize, parts: &[(&Site, &[u8])])
             opened.push((at, code.len(), old));
         }
         for (site, code) in parts {
-            std::ptr::copy_nonoverlapping(code.as_ptr(), (base + site.at) as *mut u8, code.len());
+            std::ptr::copy_nonoverlapping(code.as_ptr(), (base + site.at()) as *mut u8, code.len());
         }
         for &(at, len, old) in opened.iter().rev() {
             let mut was = 0;
@@ -594,7 +614,7 @@ pub unsafe fn write_together(base: usize, size: usize, parts: &[(&Site, &[u8])])
 
 /// Sites written together, each with its replacement.
 #[cfg(windows)]
-type Group = Vec<(&'static Site, Vec<u8>)>;
+type Group = Vec<(&'static dyn Place, Vec<u8>)>;
 
 /// Applies what the switches ask for; a line each in the log and on
 /// standard output.
@@ -610,7 +630,7 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     let mut asked: Vec<(Group, String)> = Vec::new();
     let output = asked_output();
     if let Some((w, h)) = output {
-        let mut group = vec![(&OUTPUT, output_code(w, h))];
+        let mut group: Group = vec![(&OUTPUT, output_code(w, h))];
         if (w, h) != (3840, 2160) {
             group.push((&POOL_CHECK, pool_check_code()));
         }
@@ -653,7 +673,7 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
     if let Some(s) = scale {
         // The scale and the largest render size follow it together; above
         // 1.0 the render size method's clamp goes with them.
-        let mut group = vec![
+        let mut group: Group = vec![
             (&OWN_SCALE, own_scale_code(s)),
             (&OWN_SCALE_MAX, own_scale_max_code()),
         ];
@@ -696,33 +716,94 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
         "div-by-zero clamp".into(),
     ));
     for (group, value) in asked {
-        let parts: Vec<(&Site, &[u8])> = group.iter().map(|(s, c)| (*s, c.as_slice())).collect();
+        let parts: Vec<(&dyn Place, &[u8])> = group.iter().map(|(s, c)| (*s, c.as_slice())).collect();
         // SAFETY: the caller's promise.
         let done = unsafe { write_together(base, size, &parts) };
         for (site, _) in &parts {
-            let offset = format!("{:#x}", site.at);
+            let (offset, what) = (format!("{:#x}", site.at()), site.what());
             match done {
                 Patched::Done => {
-                    tracing::info!(site = %offset, what = site.what, value, "resolution: patched")
+                    tracing::info!(site = %offset, what, value, "resolution: patched")
                 }
                 Patched::Differs => {
-                    tracing::warn!(site = %offset, what = site.what, "resolution: not patched, the title's bytes at one of the sites written together are not the ones expected (another build?)")
+                    tracing::warn!(site = %offset, what, "resolution: not patched, the title's bytes at one of the sites written together are not the ones expected (another build?)")
                 }
                 Patched::Failed(why) => {
-                    tracing::warn!(site = %offset, what = site.what, why, "resolution: not patched")
+                    tracing::warn!(site = %offset, what, why, "resolution: not patched")
                 }
             }
-            println!(
-                "resolution: {} ({value}) at title+{offset}: {done:?}",
-                site.what
-            );
+            println!("resolution: {what} ({value}) at title+{offset}: {done:?}");
         }
     }
+}
+
+/// The three blocks in an image (`VICTORY_TEST_TITLE_IMAGE`): those and no other, and the calls, loads and jumps of
+/// the first are the ones [`output_code`] keeps. For the test of all guards ([`crate::title_guards`]).
+#[cfg(all(test, windows))]
+pub(crate) fn known_in<'a>(code: impl Fn(usize, usize) -> &'a [u8]) {
+    let picker = code(PICKER.code.at, PICKER.code.len);
+    PICKER.code.is_only(picker);
+    assert_eq!(picker[PICKER.code.len - 1], 0xc3, "it ends with a return");
+
+    DISPLAY_MODE.code.is_only(code(DISPLAY_MODE.code.at, DISPLAY_MODE.code.len));
+
+    let b = code(OUTPUT.code.at, OUTPUT.code.len);
+    OUTPUT.code.is_only(b);
+    let target = |op_end: usize| {
+        (OUTPUT.code.at + op_end) as i64 + i64::from(i32::from_le_bytes(b[op_end - 4..op_end].try_into().unwrap()))
+    };
+    assert_eq!(target(27), SET_SCREEN_SIZE as i64);
+    assert_eq!(target(50), SET_SCREEN_SIZE as i64);
+    assert_eq!(target(61), HEIGHT_CHANGED as i64);
+    assert_eq!(target(41), SCREEN_HEIGHT as i64);
+    assert_eq!(target(6), (SCREEN_HEIGHT - 4) as i64, "the width before it");
+    // The first jump to the else path at 29; the two others both land at the end.
+    assert_eq!((b[14], 16 + b[15] as usize), (0x75, 29));
+    assert_eq!((b[27], 29 + b[28] as usize), (0xeb, 61));
+    assert_eq!((b[52], 54 + b[53] as usize), (0x74, 61));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A block known by its hash is written over its own bytes only: with any one of them another nothing is written, not
+    /// there and not at the site that goes with it.
+    #[cfg(windows)]
+    #[test]
+    fn a_block_with_other_bytes_is_left_alone() {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, VirtualAlloc, VirtualFree};
+        const LEN: usize = 61;
+        let ours: Vec<u8> = (0..LEN as u8).map(|b| b.wrapping_mul(7)).collect();
+        let hash: &'static str = Box::leak(blake3::hash(&ours).to_hex()[..16].to_owned().into_boxed_str());
+        let block = Block { what: "test", code: Code { at: 0x100, len: LEN, hash } };
+        let site = Site { at: 0x200, what: "with it", bytes: &[1, 2, 3, 4] };
+        let new = [0xcc; LEN];
+        // SAFETY: fresh memory of our own, let go at the end.
+        unsafe {
+            let place = VirtualAlloc(std::ptr::null(), 0x1000, MEM_COMMIT | MEM_RESERVE, 0x40) as *mut u8;
+            assert!(!place.is_null());
+            let base = place as usize;
+            let all = || std::slice::from_raw_parts(place, 0x1000).to_vec();
+            place.add(0x200).copy_from_nonoverlapping([1u8, 2, 3, 4].as_ptr(), 4);
+            let write = || write_together(base, 0x1000, &[(&site, &[9; 4]), (&block, &new)]);
+            assert_eq!(write(), Patched::Differs, "nothing of it there");
+            for i in 0..LEN {
+                place.add(0x100).copy_from_nonoverlapping(ours.as_ptr(), LEN);
+                *place.add(0x100 + i) ^= 0x80;
+                let before = all();
+                assert_eq!(write(), Patched::Differs, "byte {i}");
+                assert!(all() == before, "byte {i}: written all the same");
+            }
+            place.add(0x100).copy_from_nonoverlapping(ours.as_ptr(), LEN);
+            assert_eq!(matches(base, 0x100 + LEN - 1, &block), Patched::Failed("outside the image"));
+            assert_eq!(write_together(base, 0x1000, &[(&block, &[0; LEN + 1])]), Patched::Failed("replacement longer than the bytes compared"));
+            assert_eq!(write(), Patched::Done);
+            assert_eq!((&all()[0x100..0x100 + LEN], &all()[0x200..0x204]), (&new[..], &[9u8; 4][..]));
+            assert_eq!(write(), Patched::Differs, "once written it is not the title's any more");
+            VirtualFree(place.cast(), 0, MEM_RELEASE);
+        }
+    }
 
     #[test]
     fn switches_parse() {
@@ -788,40 +869,17 @@ mod tests {
         assert_eq!((OWN_SCALE_CLAMP.bytes[2], c[2]), (0x5d, 0x28));
     }
 
-    /// The calls and loads in the bytes compared are the ones the
-    /// replacement keeps.
-    #[test]
-    fn the_output_block_is_the_titles() {
-        let b = OUTPUT.bytes;
-        assert_eq!(b.len(), 61);
-        let target = |op_end: usize| {
-            (OUTPUT.at + op_end) as i64
-                + i64::from(i32::from_le_bytes(
-                    b[op_end - 4..op_end].try_into().unwrap(),
-                ))
-        };
-        assert_eq!(target(27), SET_SCREEN_SIZE as i64);
-        assert_eq!(target(50), SET_SCREEN_SIZE as i64);
-        assert_eq!(target(61), HEIGHT_CHANGED as i64);
-        assert_eq!(target(41), SCREEN_HEIGHT as i64);
-        assert_eq!(target(6), (SCREEN_HEIGHT - 4) as i64, "the width before it");
-        // jne to the else path at 29; jmp +0x20 and je +7 both land at the end.
-        assert_eq!((b[14], 16 + b[15] as usize), (0x75, 29));
-        assert_eq!((b[27], 29 + b[28] as usize), (0xeb, 61));
-        assert_eq!((b[52], 54 + b[53] as usize), (0x74, 61));
-    }
-
     #[test]
     fn the_output_code_keeps_the_titles_else_path() {
         let c = output_code(1920, 1080);
-        assert_eq!(c.len(), OUTPUT.bytes.len());
+        assert_eq!(c.len(), OUTPUT.code.len);
         assert_eq!(c[0], 0xb8);
         assert_eq!(c[1..5], 1920u32.to_le_bytes());
         assert_eq!(c[5..11], [0x89, 0x86, 0x04, 0x02, 0x00, 0x00]);
         assert_eq!(c[12..16], 1080u32.to_le_bytes());
         assert_eq!(c[16..22], [0x89, 0xbe, 0x08, 0x02, 0x00, 0x00]);
         let target = |op_end: usize| {
-            (OUTPUT.at + op_end) as i64
+            (OUTPUT.code.at + op_end) as i64
                 + i64::from(i32::from_le_bytes(
                     c[op_end - 4..op_end].try_into().unwrap(),
                 ))
@@ -839,12 +897,13 @@ mod tests {
         assert!(c[50..].iter().all(|&x| x == 0xcc));
     }
 
-    /// The display mode entry is the last of the title's five modes, the
-    /// 3840x2160 one; the replacement keeps its refresh rate.
+    /// The display mode entry known by its hash is the last of the title's
+    /// five modes, the 3840x2160 one at 60/1, as made here from those
+    /// numbers; the replacement keeps its refresh rate.
     #[test]
     fn the_display_mode_code() {
-        let b = DISPLAY_MODE.bytes;
-        assert_eq!(b.len(), 16);
+        let b = display_mode_code(MODES[4].0, MODES[4].1);
+        DISPLAY_MODE.code.is_only(&b);
         let word = |at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
         assert_eq!((word(0), word(4)), MODES[4]);
         assert_eq!((word(8), word(12)), (60, 1));
@@ -853,7 +912,6 @@ mod tests {
         assert_eq!(c[..4], 1920u32.to_le_bytes());
         assert_eq!(c[4..8], 1080u32.to_le_bytes());
         assert_eq!(c[8..], b[8..]);
-        assert_eq!(display_mode_code(3840, 2160), b);
     }
 
     #[test]

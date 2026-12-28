@@ -15,8 +15,8 @@
 //!
 //! - it returns to a place of [`PLACES`] of the title's image that the
 //!   switch's value names;
-//! - the title's code there is the one known (the call, and [`SHARED`]: the
-//!   flag's taking that jumps on, the `Sleep(0)` it jumps to). It is looked
+//! - the title's code there is the one known (the call, [`FLAG`]: the
+//!   flag's taking that jumps on, and [`SLEEP`]: the `Sleep(0)` it jumps to). It is looked
 //!   at once a place, at the first call that returns there; any other code,
 //!   and every call from that place goes to the host as without the switch,
 //!   which the log says;
@@ -32,6 +32,8 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
+use victory_loader::title_code::Code;
+
 use super::sleep_zero::YIELDS;
 
 /// The switch.
@@ -41,14 +43,11 @@ pub(crate) const SWITCH: &str = "VICTORY_SLEEP_ZERO_SKIP";
 /// call before each: both `call 0x11fa20`.
 const PLACES: [(usize, [u8; 5]); 2] = [(YIELDS[0], [0xe8, 0x1d, 0x8f, 0x79, 0xff]), (YIELDS[1], [0xe8, 0x78, 0xa0, 0xe6, 0xfc])];
 
-/// The title's code that makes those calls a `Sleep(0)`, by offset in its
-/// image.
-const SHARED: [(usize, &[u8]); 2] = [
-    // The end of 0x11fa20: lock cmpxchg [rcx + rdx], r8b; je 0x4fb0e90; ret
-    (0x0011_fa40, &[0xf0, 0x44, 0x0f, 0xb0, 0x04, 0x11, 0x0f, 0x84, 0x44, 0x14, 0xe9, 0x04, 0xc3]),
-    // xor ecx, ecx; jmp [the import slot of Sleep]
-    (0x04fb_0e90, &[0x31, 0xc9, 0x48, 0xff, 0x25, 0xff, 0x2c, 0x7e, 0x01]),
-];
+/// The title's code that makes those calls a `Sleep(0)`: the end of 0x11fa20,
+/// which takes the flag and jumps on to [`SLEEP`] where it is taken already.
+const FLAG: Code = Code { at: 0x0011_fa40, len: 13, hash: "c6d06bd785a4f57f" };
+/// By offset in its image: xor ecx, ecx; jmp [the import slot of Sleep]
+const SLEEP: (usize, &[u8]) = (0x04fb_0e90, &[0x31, 0xc9, 0x48, 0xff, 0x25, 0xff, 0x2c, 0x7e, 0x01]);
 
 /// How many of [`PLACES`] the switch's value names, and whether they go by
 /// halves.
@@ -96,19 +95,19 @@ pub(crate) fn half_b() -> bool {
     halves() && victory_gpu::ab_half_b()
 }
 
-/// Whether the title's code at place `k` is the one known; `read` gives the
-/// byte at an offset in its image, `None` past the end. The offset it
-/// differs at.
-fn check(k: usize, read: impl Fn(usize) -> Option<u8>) -> Result<(), usize> {
+/// Whether the title's code at place `k` is the one known, its flag's taking
+/// `flag` ([`FLAG`]); `read` gives the byte at an offset in its image, `None`
+/// past the end. The offset it differs at; for the flag's taking, known by its
+/// hash, the offset it starts at.
+fn check(k: usize, flag: &Code, read: impl Fn(usize) -> Option<u8>) -> Result<(), usize> {
+    let same = |at: usize, code: &[u8]| code.iter().enumerate().find(|&(i, byte)| read(at + i) != Some(*byte)).map_or(Ok(()), |(i, _)| Err(at + i));
     let (back, call) = &PLACES[k];
-    for (at, code) in [(back - call.len(), &call[..])].into_iter().chain(SHARED) {
-        for (i, byte) in code.iter().enumerate() {
-            if read(at + i) != Some(*byte) {
-                return Err(at + i);
-            }
-        }
+    same(back - call.len(), call)?;
+    let found: Option<Vec<u8>> = (flag.at..flag.at + flag.len).map(&read).collect();
+    if !found.is_some_and(|found| flag.is(&found)) {
+        return Err(flag.at);
     }
-    Ok(())
+    same(SLEEP.0, SLEEP.1)
 }
 
 /// What is known of a place: nothing yet, its address, or that the title's
@@ -144,7 +143,7 @@ fn find(k: usize, caller: usize) -> Option<bool> {
     let base = caller - back;
     // SAFETY: a byte of the title's image, mapped for the life of the process, at an offset the image holds.
     let read = |at: usize| (victory_loader::title_offset(base + at) == Some(at)).then(|| unsafe { ((base + at) as *const u8).read() });
-    Some(match check(k, read) {
+    Some(match check(k, &FLAG, read) {
         Ok(()) => {
             tracing::info!("sleep yield: met at title+{back:#x}, the title's code there is the one known: it is left out from here on ({SWITCH})");
             true
@@ -189,28 +188,40 @@ mod tests {
         assert_eq!(parse(Some("2"), Some("yield")), (2, true));
     }
 
-    /// The pieces of code lead from one to the next, and any other byte in
-    /// them, or an image too short, is found.
+    fn rel(rva: usize, code: &[u8], k: usize) -> usize {
+        (rva + k + 4).wrapping_add_signed(i32::from_le_bytes(code[k..k + 4].try_into().unwrap()) as isize)
+    }
+
+    /// The pieces of code lead from one to the next (the flag's taking in the
+    /// user's copy of the image).
     #[test]
-    fn the_code_checked_is_the_calls_the_flag_and_the_sleep() {
-        let rel = |rva: usize, code: &[u8], k: usize| {
-            (rva + k + 4).wrapping_add_signed(i32::from_le_bytes(code[k..k + 4].try_into().unwrap()) as isize)
-        };
+    fn the_code_leads_from_the_call_to_the_sleep() {
         for (back, call) in PLACES {
             assert_eq!((call[0], rel(back - 5, &call, 1)), (0xe8, 0x0011_fa20), "the call goes to the flag's taking");
         }
-        assert!(SHARED[0].0 > 0x0011_fa20);
-        assert_eq!(rel(SHARED[0].0, SHARED[0].1, 8), SHARED[1].0, "which jumps on to the Sleep");
+        assert!(FLAG.at > 0x0011_fa20);
+        if let Some(flag) = crate::title_image::known("the flag's taking", &FLAG) {
+            assert_eq!((rel(FLAG.at, &flag, 8), flag[12]), (SLEEP.0, 0xc3), "which jumps on to the Sleep, or returns");
+        }
+    }
 
+    /// Any other byte in the pieces, or an image too short, is found (bytes of
+    /// our own for the flag's taking).
+    #[test]
+    fn the_code_checked_is_the_calls_the_flag_and_the_sleep() {
+        let ours: Vec<u8> = (0..FLAG.len as u8).map(|i| 0x40 ^ i.wrapping_mul(37)).collect();
+        let flag = crate::title_image::of(FLAG.at, &ours);
         for (k, (back, call)) in PLACES.iter().enumerate() {
-            let pieces = [(back - 5, &call[..]), SHARED[0], SHARED[1]];
+            let pieces = [(back - 5, &call[..]), (FLAG.at, &ours[..]), SLEEP];
             let byte = |at: usize| pieces.iter().find_map(|(rva, code)| code.get(at.checked_sub(*rva)?).copied());
-            assert_eq!(check(k, byte), Ok(()));
-            assert_eq!(check(1 - k, byte), Err(PLACES[1 - k].0 - 5), "the other place's call is not there");
+            assert_eq!(check(k, &flag, byte), Ok(()));
+            assert_eq!(check(k, &FLAG, byte), Err(FLAG.at), "ours is not the title's");
+            assert_eq!(check(1 - k, &flag, byte), Err(PLACES[1 - k].0 - 5), "the other place's call is not there");
             for (rva, code) in pieces {
                 for at in rva..rva + code.len() {
-                    assert_eq!(check(k, |a| byte(a).map(|b| if a == at { b ^ 1 } else { b })), Err(at));
-                    assert_eq!(check(k, |a| byte(a).filter(|_| a != at)), Err(at));
+                    let told = if rva == FLAG.at { rva } else { at };
+                    assert_eq!(check(k, &flag, |a| byte(a).map(|b| if a == at { b ^ 1 } else { b })), Err(told));
+                    assert_eq!(check(k, &flag, |a| byte(a).filter(|_| a != at)), Err(told));
                 }
             }
         }

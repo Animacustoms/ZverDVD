@@ -28,14 +28,14 @@
 //! descriptors) and found no buffer view at computed indices.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
 
 use super::{VIEW_TAG, View, view_at};
 use crate::metal::pages::{self, Ours, Table};
-use crate::metal::{Handle, SamplerArgs};
+use crate::metal::{Handle, SamplerArgs, follow_mips};
 use crate::object::This;
 
 /// One entry, as the converter's runtime lays it out.
@@ -95,9 +95,15 @@ struct SlotMeta {
     texture: Option<Arc<crate::metal::texture::MetalTexture>>,
     depth: Option<(Arc<crate::metal::texture::MetalTexture>, bool)>,
     texback: Option<usize>,
+    /// mac (`VICTORY_SLOT_TEXTURES`, [`textures`]): the texture a read-only
+    /// view is of, a target too; none without the switch.
+    viewed: Option<Arc<crate::metal::texture::MetalTexture>>,
     /// A texture view's title resource (0: no texture view), whatever the
     /// view's format, levels or twin: [`MetalHeap::slot_resource`].
     tex_root: u64,
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): the level the view of `texture`
+    /// begins with (0 where it was not said).
+    tex_level: u8,
     /// mac: what the slot was made, for the heap sync's counts
     /// (`crate::metal::upload_stats::kind`; log only).
     kind: u8,
@@ -179,8 +185,10 @@ mod unkept {
 /// (0.1 takes a frame in those runs).
 fn building_short() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if cfg!(test) && BUILDING_SHORT_TEST.load(Ordering::Relaxed) {
-        return true;
+    #[cfg(test)]
+    match BUILDING_SHORT_TEST.load(Ordering::Relaxed) {
+        0 => {}
+        asked => return asked == 2,
     }
     *ON.get_or_init(|| {
         let on = crate::switch::on("VICTORY_BUILDING_SHORT");
@@ -201,8 +209,20 @@ pub(crate) const SHORT_CHUNK: usize = 256;
 /// mac (`VICTORY_SLOT_NULLS`): slots of empty references.
 pub(crate) mod nulls;
 
+/// mac (`VICTORY_SLOT_TEXTURES`): slots of texture views, from what their records were made before.
+pub(crate) mod textures;
+
+/// mac (`VICTORY_SLOT_CACHE`): the wrap of a buffer view, named in its record.
+pub(crate) mod slot_cache;
+
+/// mac (`VICTORY_HEAP_SYNC_SCRATCH`): a heap sync's lists, the thread's own.
+pub(crate) mod scratch;
+
 /// mac: the typed views no slot names any more (`VICTORY_TYPED_VIEW_SWEEP`).
 pub(crate) mod typed_sweep;
+
+/// mac: what an entry names, for a recorded dispatch (`VICTORY_RECORD_PASS`).
+pub(crate) mod named;
 
 /// mac: slots made while mapped views enter and leave, many threads at once.
 #[cfg(test)]
@@ -256,8 +276,10 @@ pub(crate) fn stall_point() {
     }
 }
 
-/// Tests turn the switch on and off for the process.
-static BUILDING_SHORT_TEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Tests turn the switch off (1) and on (2) for the process, whatever the
+/// environment says; 0: as the environment says.
+#[cfg(test)]
+static BUILDING_SHORT_TEST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
 #[cfg(test)]
 thread_local! {
@@ -591,6 +613,7 @@ impl Drop for CountsPoured {
     fn drop(&mut self) {
         direct::pour();
         nulls::pour();
+        textures::pour();
         made::pour();
     }
 }
@@ -798,7 +821,20 @@ mod direct {
     /// it, for a heap with or without its address and stride tables; or why
     /// it is given to the usual way. `BUILDING` is held shared, as for
     /// [`super::entry`].
+    #[cfg(test)]
     pub(super) fn slot(i: u32, generation: u32, addresses: bool, strides: bool) -> Result<MadeSlot, usize> {
+        slot_of(i, generation, addresses, strides, 0)
+    }
+
+    /// The bytes a view of shape `number` has in its resource (offset, size),
+    /// if views of the shape go the direct way.
+    pub(super) fn range(number: usize) -> Option<(u64, u64)> {
+        short(number, crate::shader_cache::descriptor_as_data()).map(|s| (s.offset, s.size))
+    }
+
+    /// `slot`, of the record in the title's slot at `at`, whose other
+    /// bytes may say where the view is (`super::slot_cache`; 0: not known).
+    pub(super) fn slot_of(i: u32, generation: u32, addresses: bool, strides: bool, at: u64) -> Result<MadeSlot, usize> {
         let records = crate::shader_cache::descriptor_as_data();
         let (address, size, stand, slot_kind, words, stride) = if let Some((address, size)) = inline::constant(i, generation) {
             // (A constant buffer view: no range for its address words, read as a raw buffer: `host`.)
@@ -829,7 +865,11 @@ mod direct {
         let epoch_before = crate::metal::memory::wrap_epoch();
         // Shaders may reach it at computed addresses too (`crate::metal::pages`).
         crate::metal::pages::name_holding(address, size);
-        let place = crate::metal::memory::translate(address, size);
+        let place = if slot_kind == kind::BUFFER {
+            super::slot_cache::translate(at, [i, generation], address, size)
+        } else {
+            crate::metal::memory::translate(address, size)
+        };
         let whole = place.as_ref().is_some_and(|p| p.wrap_id != 0 && size <= p.left as u64);
         if !whole {
             // The usual way makes the slot next, under the same hold of `BUILDING`: it takes what
@@ -945,7 +985,7 @@ mod direct {
         let meta = |m: &SlotMeta| {
             (
                 (m.wrap_id, m.wrap_handle, m.null_view, m.missed_va),
-                (m.texture.is_some(), m.depth.is_some(), m.texback, m.tex_root),
+                (m.texture.is_some(), m.depth.is_some(), m.texback, m.tex_root, m.tex_level),
                 (m.kind, m.named, m.unkept),
                 (m.mip, m.mip_ident, m.mip_null),
             )
@@ -980,6 +1020,8 @@ mod direct {
     pub(super) fn all_made() {
         FOUND.with_borrow_mut(Vec::clear);
         super::nulls::all_made();
+        super::textures::all_made();
+        super::slot_cache::pour();
         let unmet = EXPECTED.with_borrow_mut(|e| std::mem::take(e).len());
         if unmet != 0 {
             UNMET.fetch_add(unmet as u64, Ordering::Relaxed);
@@ -1027,6 +1069,22 @@ mod direct {
             a(given[OTHER]),
         )
     }
+}
+
+/// mac: `VICTORY_SLOT_DIRECT=1`, for `VICTORY_SLOT_LATE`.
+pub(super) fn direct_on() -> bool {
+    direct::mode() == direct::Mode::On
+}
+
+/// mac (`VICTORY_SLOT_LATE`): whether the record at `handle`, a mapped slot of
+/// the title's view heap, is of a constant buffer view or of a view known to
+/// be of a plain buffer: a draw asks nothing of such a slot.
+pub(super) fn plain_buffer(handle: u64) -> bool {
+    // SAFETY: the caller's.
+    let [tag, i, generation] = unsafe { (handle as *const [u32; 3]).read_unaligned() };
+    tag == VIEW_TAG
+        && (super::inline::constant(i, generation).is_some()
+            || super::inline::placed(i, generation).is_some_and(|(_, number)| direct::short(number, crate::shader_cache::descriptor_as_data()).is_some()))
 }
 
 /// mac (`VICTORY_SLOT_DIRECT`, log only): its line for every frame summary,
@@ -2468,6 +2526,11 @@ pub(crate) struct MetalHeap {
     /// texture each slot shows (0: none, or another view); empty for samplers
     /// and without the switch.
     slot_mip_idents: Box<[AtomicU64]>,
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): the level each slot's view of its
+    /// texture begins with, as it counts there ([`MetalHeap::follow_slot`];
+    /// `follow_mips::NONE`: no texture); empty for samplers and without the
+    /// switch. Written under the slot's stripe.
+    slot_levels: Box<[AtomicU8]>,
 }
 
 /// mac (`crate::put_off`): what a draw needs at once of a slot put off: the
@@ -2480,6 +2543,30 @@ pub(crate) type PutOffUse = (Option<(Arc<crate::metal::texture::MetalTexture>, b
 unsafe impl Send for MetalHeap {}
 // SAFETY: as above.
 unsafe impl Sync for MetalHeap {}
+
+/// mac (`VICTORY_HEAP_TABLES_LAZY=1`, off by default): a twin's numbers by
+/// slot come from memory the system hands out zeroed ([`slot_table`]).
+fn tables_lazy() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_HEAP_TABLES_LAZY"))
+}
+
+/// `len` numbers by slot, all zero. `lazy`: from memory the system hands out
+/// zeroed, where a page takes memory once something touches it; else every
+/// one is written here, and all of them take memory, those of the slots the
+/// title never uses too. From WinMac #571 (b5d43606, by dartersfloss,
+/// crates/winmac-gpu/src/descriptor/metal.rs `zeroed_slots`,
+/// GPL-3.0-or-later), where it is so without a switch.
+fn slot_table(len: usize, lazy: bool) -> Box<[AtomicU64]> {
+    if !lazy {
+        return (0..len).map(|_| AtomicU64::new(0)).collect();
+    }
+    const { assert!(align_of::<AtomicU64>() == align_of::<u64>() && size_of::<AtomicU64>() == size_of::<u64>()) };
+    let words = Box::into_raw(vec![0u64; len].into_boxed_slice());
+    // SAFETY: ours alone; an `AtomicU64` has the bit validity of a `u64`, and
+    // (checked above) its size and alignment, so the box is freed as it was made.
+    unsafe { Box::from_raw(words as *mut [AtomicU64]) }
+}
 
 impl MetalHeap {
     /// A twin of `count` slots, all null. Returned in `Arc` so its address is
@@ -2509,9 +2596,11 @@ impl MetalHeap {
             unsafe { VirtualFree(entries.cast(), 0, MEM_RELEASE) };
             return None;
         };
-        let keys = (0..count).map(|_| AtomicU64::new(0)).collect();
-        let slot_wraps = (0..count).map(|_| AtomicU64::new(0)).collect();
-        let slot_nulls = (0..count).map(|_| AtomicU64::new(0)).collect();
+        let lazy = tables_lazy();
+        let by_slot = || slot_table(count as usize, lazy);
+        let keys = by_slot();
+        let slot_wraps = by_slot();
+        let slot_nulls = by_slot();
         let chunks = (count as usize).div_ceil(1 << WRAP_CHUNK_SHIFT);
         let chunk_seen = (0..chunks).map(|_| [const { AtomicU64::new(0) }; 8]).collect();
         // Every entry a null one to begin with: the title's unwritten slots
@@ -2544,13 +2633,24 @@ impl MetalHeap {
             depth_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             texback_slots: RwLock::new(HashMap::new()),
             texback_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
-            slot_tex_root: (!sampler && (cfg!(test) || crate::metal::barrier_stats::wave_dry() || crate::list::light_sets::on())).then(|| (0..count).map(|_| AtomicU64::new(0)).collect()),
+            slot_tex_root: (!sampler && (cfg!(test) || crate::metal::barrier_stats::wave_dry() || crate::list::light_sets::on())).then(by_slot),
             put_off: Mutex::new(Vec::new()),
             draining: Mutex::new(()),
             late_bits: (0..(count as usize).div_ceil(64)).map(|_| AtomicU64::new(0)).collect(),
             late_missed: AtomicU64::new(0),
-            slot_mip_idents: if sampler || !crate::mips::on() { Box::default() } else { (0..count).map(|_| AtomicU64::new(0)).collect() },
+            slot_mip_idents: if sampler || !crate::mips::on() { Box::default() } else { by_slot() },
+            slot_levels: if sampler || !follow_mips::on() {
+                Box::default()
+            } else {
+                (0..count).map(|_| AtomicU8::new(follow_mips::NONE)).collect()
+            },
         };
+        if lazy && count > 0 {
+            // (The keys are read for every slot at the first scan.)
+            let tables = 2 + u64::from(heap.slot_tex_root.is_some()) + u64::from(!heap.slot_mip_idents.is_empty());
+            let most_kib = u64::from(count) * 8 * tables >> 10;
+            tracing::info!(slots = count, sampler, most_kib, "VICTORY_HEAP_TABLES_LAZY=1: a heap's numbers by slot take memory where a slot is used");
+        }
         if !sampler {
             // The null views shaders read where a slot holds no buffer view:
             // null raw views with a stand-in for typed accesses (a texture
@@ -2649,7 +2749,8 @@ impl MetalHeap {
         let e = unsafe { self.entries.add(idx).read_volatile() };
         // A null view (of a null resource, or of a texture that is not there): memory of ours.
         if e.gpu != 0 && (e.gpu == pages::null_gpu(false) || e.gpu == pages::null_gpu(true)) {
-            return SlotResource::Null;
+            // (With [`texture_gpu`]'s switch a texture without a root has it too: told only by its least level.)
+            return if e.metadata == 0 { SlotResource::Null } else { SlotResource::Unknown };
         }
         // A buffer view's entry: its GPU address, and its bytes in the low half of the metadata.
         let bytes = e.metadata & 0xffff_ffff;
@@ -2718,7 +2819,8 @@ impl MetalHeap {
                 reg_end = end as u64;
                 reg_ok = ok;
             }
-            if reg_ok {
+            // mac (`VICTORY_SLOT_RETURN=1`): one held back stays empty, here too.
+            if reg_ok && !self.returned(i, at) {
                 self.mirror(i, at);
             }
         }
@@ -2786,12 +2888,40 @@ impl MetalHeap {
         self.differs(index, unsafe { (handle as *const [u32; 3]).read_unaligned() })
     }
 
+    /// mac (`VICTORY_SLOT_RUN=ahead`): asks for the memory of slot `index`,
+    /// whose record is at `handle`: the record and the key, and with
+    /// `written` what a changed slot is written to. Reads nothing.
+    #[inline]
+    pub(crate) fn ask_ahead(&self, index: u32, handle: u64, written: bool) {
+        use crate::list::metal::slot_run::ask;
+        let idx = index as usize;
+        let Some(key) = self.keys.get(idx) else { return };
+        ask(handle as *const u8);
+        ask((&raw const *key).cast());
+        if written {
+            ask(self.entries.wrapping_add(idx).cast_const().cast());
+            if let Some(wrap) = self.slot_wraps.get(idx) {
+                ask((&raw const *wrap).cast());
+            }
+        }
+    }
+
     /// Whether slot `index`, one of the heap's, is made from another record than this one.
     #[inline]
     fn differs(&self, index: u32, [tag, i, generation]: [u32; 3]) -> bool {
         let key = u64::from(generation) << 32 | u64::from(i);
         let cur = self.keys[index as usize].load(Ordering::Acquire);
         !((tag == VIEW_TAG && key != 0 && cur == key) || ((tag != VIEW_TAG || key == 0) && cur == 0))
+    }
+
+    /// mac (`VICTORY_SLOT_RETURN=1`): whether slot `index` was emptied as its wrap went, and the title has returned the
+    /// slot (its return is held back): it stays empty, for its record may name memory that is another's by now. Asked
+    /// before the stripes are taken.
+    #[inline]
+    fn returned(&self, index: u32, handle: u64) -> bool {
+        crate::slot_return::holds()
+            && self.keys.get(index as usize).is_some_and(|key| key.load(Ordering::Acquire) == FORGOTTEN_KEY)
+            && crate::slot_return::waits(handle)
     }
 
     /// Mirrors a batch of changed `(index, handle)` slots, sorting by slot index
@@ -2809,6 +2939,18 @@ impl MetalHeap {
 
     /// [`Self::sync_indices`], putting off or not as `put_off` says.
     fn sync_indices_with(&self, slots: &mut [(u32, u64)], put_off: bool) -> Option<Vec<PutOffUse>> {
+        // mac (`VICTORY_SLOT_RETURN=1`): the slots to stay empty are left out.
+        let mut kept = slots.len();
+        if crate::slot_return::holds() {
+            kept = 0;
+            for r in 0..slots.len() {
+                if !self.returned(slots[r].0, slots[r].1) {
+                    slots.swap(kept, r);
+                    kept += 1;
+                }
+            }
+        }
+        let slots = &mut slots[..kept];
         if slots.is_empty() {
             return None;
         }
@@ -2961,6 +3103,8 @@ impl MetalHeap {
             }
         };
         let mut slots = std::mem::take(&mut *self.put_off.lock().unwrap_or_else(|e| e.into_inner()));
+        // mac (`VICTORY_SLOT_RETURN=1`): asked with `BUILDING` held; nothing is taken under that switch's lock but the clock's.
+        slots.retain(|&(index, handle)| !self.returned(index, handle));
         if slots.is_empty() {
             return;
         }
@@ -3002,6 +3146,7 @@ impl MetalHeap {
             self.leave_out_ready(&mut slots);
         }
         crate::put_off::taken(taken, taken - slots.len());
+        slots.retain(|&(index, handle)| !self.returned(index, handle));
         if slots.is_empty() {
             return;
         }
@@ -3010,7 +3155,7 @@ impl MetalHeap {
         crate::mirror_cover::visited(self as *const Self as usize, &crate::put_off::ranges(&slots));
         // On this thread alone: rayon's workers waited for BUILDING here and
         // took cores from the streaming threads (series pa, 12 Dec).
-        self.sync_changed(&slots, None);
+        super::slot_late::hold(|| self.sync_changed(&slots, None));
         crate::put_off::made(slots.len(), making);
     }
 
@@ -3033,7 +3178,8 @@ impl MetalHeap {
         // (`crate::metal::upload_stats`, log only).
         use crate::metal::upload_stats::{self as stats, C as Stat};
         let mut cleared = 0u64;
-        let mut changed = Vec::new();
+        // mac (`VICTORY_HEAP_SYNC_SCRATCH=1`): the thread's own; a new one without it.
+        let (mut changed, room) = scratch::taken(&scratch::CHANGED);
         // mac (`VICTORY_HEAP_SYNC_REPORT=1`, log only): of the slots made a view,
         // those whose view record was made into a slot before.
         let report = stats::report();
@@ -3057,6 +3203,10 @@ impl MetalHeap {
                 if (tag == VIEW_TAG && key != 0 && cur == key) || ((tag != VIEW_TAG || key == 0) && cur == 0) {
                     continue;
                 }
+                // mac (`VICTORY_SLOT_RETURN=1`): the title is done with it, and what it showed is gone.
+                if self.returned(idx, handle) {
+                    continue;
+                }
                 let clears = tag != VIEW_TAG || key == 0;
                 cleared += u64::from(clears);
                 if report && !clears {
@@ -3070,6 +3220,7 @@ impl MetalHeap {
             }
         }
         if changed.is_empty() {
+            scratch::back(&scratch::CHANGED, changed, room);
             return;
         }
         if sampled != 0 {
@@ -3085,13 +3236,51 @@ impl MetalHeap {
         stats::add(Stat::Cleared, cleared);
         stats::add(Stat::Written, changed.len() as u64 - cleared);
         let writing = std::time::Instant::now();
-        self.sync_changed(&changed, None);
+        // mac (`VICTORY_SLOT_LATE=close`; the call alone without it): the wraps they show are held for the submissions.
+        super::slot_late::submitted(changed.len());
+        super::slot_late::hold(|| self.sync_changed(&changed, None));
         stats::since(Stat::ChangedNs, writing);
+        scratch::back(&scratch::CHANGED, changed, room);
+    }
+
+    /// mac (`VICTORY_SLOT_LATE=close`): on a closing list's thread, the slots
+    /// of `ranges` (mapped) of plain buffer views whose record is another
+    /// are made, [`SHORT_CHUNK`] at a time, while `BUILDING` is free: how
+    /// many were, how many are left, and how many times a stripe's lock was
+    /// taken for those made (once for its slots that follow each other).
+    pub(super) fn make_told(&self, ranges: &[(u32, u32)], start: u64, step: u64) -> (u64, u64, u64) {
+        let slots = ranges.iter().flat_map(|&(first, last)| first..last.min(self.count));
+        let changed: Vec<(u32, u64)> =
+            slots.map(|index| (index, start + u64::from(index) * step)).filter(|&(index, handle)| self.needs_mirror(index, handle) && plain_buffer(handle) && !self.returned(index, handle)).collect();
+        let (mut made, mut locks) = (0, 0);
+        let stripe = |&(index, _): &(u32, u64)| (index as usize >> 8) & (SLOT_LOCKS - 1);
+        for piece in changed.chunks(SHORT_CHUNK) {
+            let building = match crate::metal::memory::BUILDING.try_read() {
+                Ok(held) => held,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => break,
+            };
+            self.sync_changed(piece, Some(building));
+            made += piece.len();
+            locks += piece.chunk_by(|a, b| stripe(a) == stripe(b)).count();
+        }
+        (made as u64, (changed.len() - made) as u64, locks as u64)
+    }
+
+    /// mac (`VICTORY_SLOT_LATE=close`): whether slot `index` shows another
+    /// record than the one at `handle` (mapped), or none since its wrap went.
+    pub(super) fn unmade(&self, index: u32, handle: u64) -> bool {
+        self.needs_mirror(index, handle)
+    }
+
+    /// mac (`VICTORY_SLOT_LATE=close`): whether slot `index` shows nothing since its wrap went.
+    pub(super) fn was_forgotten(&self, index: u32) -> bool {
+        self.keys.get(index as usize).is_some_and(|key| key.load(Ordering::Acquire) == FORGOTTEN_KEY)
     }
 
     /// Makes `changed` slots (sorted, distinct) under `BUILDING.read()`:
     /// `held` where the caller took it (mac: `crate::put_off`), else taken here.
-    fn sync_changed(&self, changed: &[(u32, u64)], held: Option<std::sync::RwLockReadGuard<'static, ()>>) {
+    fn sync_changed(&self, changed: &[(u32, u64)], held: Option<crate::gate::GateRead<'static>>) {
         // mac: the slots made, by what (`crate::metal::upload_stats::kind`; log
         // only), added once when the sync is done.
         use crate::metal::upload_stats::{self as stats, kind};
@@ -3130,7 +3319,7 @@ impl MetalHeap {
                     None
                 } else {
                     // mac (`VICTORY_SLOT_DIRECT`): from the record's words, if it is of a kind that goes so.
-                    let direct = self.direct(&mut stripe, idx, key, i, generation, &mut kinds, nulls_now);
+                    let direct = self.direct(&mut stripe, idx, key, (i, generation, handle), &mut kinds, nulls_now);
                     let (d, n) = if let Direct::Written(written) = direct {
                         written
                     } else {
@@ -3187,7 +3376,8 @@ impl MetalHeap {
             stats::add_made(asked, found, stale);
             return;
         }
-        let mut drops = Vec::new();
+        // mac (`VICTORY_HEAP_SYNC_SCRATCH=1`): the thread's own; a new one without it.
+        let (mut drops, drops_room) = scratch::taken(&scratch::LET_GO);
         // mac (`VICTORY_BUILDING_SHORT=1`, [`building_short`]): where this sync
         // takes BUILDING itself, it lets it go about every SHORT_CHUNK slots,
         // the uses of the slots made so far noted first; one hold otherwise.
@@ -3237,7 +3427,7 @@ impl MetalHeap {
                         kinds[usize::from(kind::EMPTY)] += 1;
                     } else {
                         // mac (`VICTORY_SLOT_DIRECT`): from the record's words, if it is of a kind that goes so.
-                        let direct = self.direct(&mut stripe, idx, key, i, generation, &mut kinds, nulls_now);
+                        let direct = self.direct(&mut stripe, idx, key, (i, generation, handle), &mut kinds, nulls_now);
                         if let Direct::Written((drop_item, use_item)) = direct {
                             if let Some(d) = drop_item {
                                 drops.push(d);
@@ -3315,7 +3505,7 @@ impl MetalHeap {
             batch_keys.clear();
             SYNC_LISTS.set(SyncLists { noted, stripe_live, batch_keys });
         }
-        drop(drops);
+        scratch::back(&scratch::LET_GO, drops, drops_room);
         stats::add_kinds(&kinds);
         stats::add_made(asked, found, stale);
     }
@@ -3346,6 +3536,42 @@ impl MetalHeap {
         row[slot].store(wrap_id, Ordering::Release);
     }
 
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`; a look at a length without it):
+    /// slot `i` showed `old` and shows `new` from its level on. The caller
+    /// holds the slot's stripe. The new one counts before the old one goes:
+    /// a texture whose only slot is written again is never without one.
+    fn follow_slot(
+        &self,
+        i: usize,
+        old: Option<&Arc<crate::metal::texture::MetalTexture>>,
+        new: Option<(&Arc<crate::metal::texture::MetalTexture>, u8)>,
+    ) {
+        let Some(kept) = self.slot_levels.get(i) else { return };
+        let level = new.map_or(follow_mips::NONE, |(_, level)| level);
+        let was = kept.swap(level, Ordering::Relaxed);
+        let same = old.zip(new).is_some_and(|(old, (new, _))| Arc::ptr_eq(old, new));
+        if same && was == level {
+            return;
+        }
+        if let Some((new, level)) = new {
+            crate::metal::texture::enter_level(new, level);
+        }
+        if let Some(old) = old.filter(|_| was != follow_mips::NONE) {
+            crate::metal::texture::leave_level(old, was);
+        }
+    }
+
+    /// mac (`VICTORY_METAL_FOLLOW_MIPS=1`): the heap goes, and its slots with it.
+    fn unfollow_all(&self) {
+        for i in 0..self.slot_levels.len() {
+            if self.tex_bits[i >> 6].load(Ordering::Relaxed) & (1u64 << (i & 63)) == 0 {
+                continue;
+            }
+            let stripe = self.slot_locks[(i >> 8) & (SLOT_LOCKS - 1)].lock().unwrap_or_else(|e| e.into_inner());
+            self.follow_slot(i, stripe.get(&(i as u32)), None);
+        }
+    }
+
     /// Clears slot `index` to unwritten while holding `BUILDING.read()` and its stripe lock.
     #[allow(clippy::type_complexity)]
     fn clear_in_stripe(
@@ -3367,6 +3593,7 @@ impl MetalHeap {
             if let Some(old) = &old_tex {
                 crate::metal::texture::remove_slot(old);
             }
+            self.follow_slot(idx_u, old_tex.as_ref(), None);
         }
         if (self.depth_bits[idx_u >> 6].load(Ordering::Relaxed) & bit) != 0 {
             old_depth = self.depth_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index);
@@ -3448,6 +3675,7 @@ impl MetalHeap {
             let mut meta = SlotMeta::default();
             let entry = entry(view, self.sampler, &mut meta);
             let ident = if meta.mip_null { 0 } else { meta.mip_ident };
+            self.follow_slot(i, stripe.get(&index), meta.texture.as_ref().map(|t| (t, meta.tex_level)));
             let old = match meta.texture {
                 Some(t) => {
                     self.tex_bits[i >> 6].fetch_or(bit, Ordering::Release);
@@ -3605,6 +3833,21 @@ impl MetalHeap {
         if nulls::mode() == nulls::Mode::Check {
             nulls::check(key, &slot);
         }
+        // mac (`VICTORY_SLOT_TEXTURES`; one load without it): compared with what was kept of the record, whatever the usual
+        // way made (a null view where a texture was kept is the difference that matters most); then a texture view's slot
+        // is kept, while the view's pin still holds its resource.
+        let kept_textures = textures::now();
+        if kept_textures == textures::Now::Check {
+            textures::check(key, &slot);
+        }
+        if kept_textures != textures::Now::Off
+            && slot.meta.viewed.is_some()
+            && self.memory.is_some()
+            && self.strides.is_some()
+            && let Some(v) = view.get()
+        {
+            textures::keep(key, v, v.has_held(), &slot);
+        }
         let written = self.write_made_in_stripe(stripe, index, key, view, slot, kinds);
         if let (Some(started), Some(entry_made), Some(words_made)) = (timer, entry_made, words_made) {
             crate::metal::upload_stats::kind_timed(started, kind);
@@ -3614,7 +3857,7 @@ impl MetalHeap {
     }
 
     /// mac (`VICTORY_SLOT_DIRECT`, [`direct`]): slot `index` of record `key`
-    /// (words `i`, `generation`) from the record's words, while holding
+    /// (words `i`, `generation`, in the title's slot at `at`) from the record's words, while holding
     /// `BUILDING.read()` and its stripe lock: written so with `=1`
     /// ([`Direct::Written`], with what [`Self::write_made_in_stripe`] gives
     /// back: the wrap to note for the slots' chunk before the lock is let
@@ -3629,8 +3872,7 @@ impl MetalHeap {
         stripe: &mut SlotTextures<Arc<crate::metal::texture::MetalTexture>>,
         index: u32,
         key: u64,
-        i: u32,
-        generation: u32,
+        (i, generation, at): (u32, u32, u64),
         kinds: &mut [u64; crate::metal::upload_stats::kind::COUNT],
         nulls: nulls::Now,
     ) -> Direct {
@@ -3647,13 +3889,20 @@ impl MetalHeap {
             return Direct::Written(self.write_made_in_stripe(stripe, index, key, Pin::Owned(None), slot, kinds));
         }
         let mode = direct::mode();
-        if mode == direct::Mode::Off || self.sampler {
+        if self.sampler {
             return Direct::No;
         }
-        match direct::slot(i, generation, self.memory.is_some(), self.strides.is_some()) {
+        if mode == direct::Mode::Off {
+            return self.textured(stripe, index, key, kinds);
+        }
+        match direct::slot_of(i, generation, self.memory.is_some(), self.strides.is_some(), at) {
             Err(why) => {
-                direct::given(why);
-                Direct::No
+                // mac (`VICTORY_SLOT_TEXTURES`): no buffer's record: a texture's, made before?
+                let textured = self.textured(stripe, index, key, kinds);
+                if !matches!(textured, Direct::Written(_)) {
+                    direct::given(why);
+                }
+                textured
             }
             Ok(slot) if mode == direct::Mode::Check => {
                 direct::expect(key, slot);
@@ -3664,6 +3913,29 @@ impl MetalHeap {
                 Direct::Written(self.write_made_in_stripe(stripe, index, key, Pin::Owned(None), slot, kinds))
             }
         }
+    }
+
+    /// mac (`VICTORY_SLOT_TEXTURES`, [`textures`]; one load without it): slot
+    /// `index` of record `key`, a texture view's, from what the record was
+    /// made before; as [`Self::direct`], which asks it.
+    fn textured(
+        &self,
+        stripe: &mut SlotTextures<Arc<crate::metal::texture::MetalTexture>>,
+        index: u32,
+        key: u64,
+        kinds: &mut [u64; crate::metal::upload_stats::kind::COUNT],
+    ) -> Direct {
+        let now = textures::now();
+        if now == textures::Now::Off || self.memory.is_none() || self.strides.is_none() {
+            return Direct::No;
+        }
+        let Some(slot) = textures::slot(key) else { return Direct::No };
+        if now == textures::Now::Check {
+            textures::expect(key, slot);
+            return Direct::Checked;
+        }
+        textures::found();
+        Direct::Written(self.write_made_in_stripe(stripe, index, key, Pin::Owned(None), slot, kinds))
     }
 
     /// mac (`VICTORY_HEAP_SYNC_CACHE=1`, [`made`]): whether this heap's slots
@@ -3778,6 +4050,11 @@ impl MetalHeap {
         let chunk = index >> WRAP_CHUNK_SHIFT;
         let wrap_noted = (wrap_id != 0 && !self.chunk_has_wrap(chunk, wrap_id)).then_some((wrap_id, chunk));
         if new_tex.is_some() || had_tex {
+            self.follow_slot(
+                idx_u,
+                if had_tex { stripe.get(&index) } else { None },
+                new_tex.as_ref().map(|t| (t, meta.tex_level)),
+            );
             let same_tex = match (if had_tex { stripe.get(&index) } else { None }, new_tex.as_ref()) {
                 (Some(a), Some(b)) => Arc::ptr_eq(a, b),
                 (None, None) => true,
@@ -4428,6 +4705,7 @@ impl Drop for MetalHeap {
         let self_addr = self as *const MetalHeap as usize;
         forget_missed_heap(self_addr);
         forget_late(self_addr);
+        self.unfollow_all();
         for stripe in self.slot_locks.iter() {
             let textures = stripe.lock().unwrap_or_else(|e| e.into_inner()).take_all();
             for t in textures {
@@ -4503,6 +4781,7 @@ fn entry(view: &View, sampler: bool, meta: &mut SlotMeta) -> Entry {
                     None => {
                         meta.depth = None;
                         meta.texback = None;
+                        meta.viewed = None;
                         meta.tex_root = 0;
                         null_view(desc.as_ref(), unordered)
                     }
@@ -4775,6 +5054,15 @@ fn srv_swizzle(format: u64, mapping: u32) -> u64 {
     }
 }
 
+/// The GPU address a texture's entry carries, which nothing reads but a
+/// program that takes the slot for a buffer's: 0, its length being 0 as well.
+/// With `VICTORY_METAL_PULL_OWN_CHECKS=1` that of a null view's memory: a
+/// program with checks of its own may read a view's first bytes and then
+/// gives 0 for them.
+fn texture_gpu(unordered: bool) -> u64 {
+    if crate::pipeline::pull_own_checks() { pages::null_gpu(unordered) } else { 0 }
+}
+
 /// A texture entry for a shader-resource (or unordered-access) view of title
 /// texture `resource` with D3D12 view description `desc` (none: all of it
 /// in its own format): its Metal view's id. The texture is listed for the
@@ -4815,11 +5103,17 @@ fn texture_entry_of(
             t = n;
         }
     }
-    if !t.target {
+    // (A target's slot holds it too where targets may go: `VICTORY_METAL_TARGET_EVICT`. One load for a target without it.)
+    if !t.target || crate::metal::texture::dead_targets::on() {
         meta.texture = Some(t.clone());
     }
     if format::has_depth(t.format) || format::has_stencil(t.format) {
         meta.depth = Some((t.clone(), unordered));
+    }
+    // mac (`VICTORY_SLOT_TEXTURES`): what a slot kept by its record is of. (A view in another layout may promote `t`
+    // below: `t` then says itself that it is no longer found, and what is kept is not used.)
+    if !unordered && textures::now() != textures::Now::Off {
+        meta.viewed = Some(t.clone());
     }
     let all = |n: u32, of: u32| if n == u32::MAX || n == 0 { of } else { n };
     if unordered {
@@ -4871,7 +5165,7 @@ fn texture_entry_of(
                 format::mtl::R32_FLOAT
             };
             let view = pt.view((view_format, kind, level, 1, slice, slices, 0))?;
-            return Some(Entry { gpu: 0, view: view.resource_id, metadata: 0 });
+            return Some(Entry { gpu: texture_gpu(unordered), view: view.resource_id, metadata: 0 });
         }
     }
     // Single-sample RGB9E5_FLOAT textures are backed by R32_UINT so aliased
@@ -4889,9 +5183,9 @@ fn texture_entry_of(
         if format != t.format || swizzle != 0 {
             let slices = if t.kind == 7 { 1 } else { t.depth_or_layers.max(1) };
             let view = t.view((format, t.kind, 0, t.mips, 0, slices, swizzle))?;
-            return Some(Entry { gpu: 0, view: view.resource_id, metadata: 0 });
+            return Some(Entry { gpu: texture_gpu(unordered), view: view.resource_id, metadata: 0 });
         }
-        return Some(Entry { gpu: 0, view: t.resource_id, metadata: 0 });
+        return Some(Entry { gpu: texture_gpu(unordered), view: t.resource_id, metadata: 0 });
     };
     let (dxgi, dimension) = (d[0], d[1]);
     // Metal texture types by D3D12 view dimension (SRV and UAV numbering
@@ -4938,6 +5232,7 @@ fn texture_entry_of(
     let level = level.min(t.mips.saturating_sub(1));
     let levels = levels.min(t.mips.saturating_sub(level)).max(1);
     crate::metal::texture::note_viewed_mip(&t, level);
+    meta.tex_level = level.min(254) as u8;
     let max_slices = if t.kind == 7 { 1 } else { t.depth_or_layers.max(1) };
     let slice = if t.kind == 7 { 0 } else { slice.min(max_slices.saturating_sub(1)) };
     let avail = max_slices.saturating_sub(slice).max(1);
@@ -4995,7 +5290,7 @@ fn texture_entry_of(
             0
         }
     };
-    Some(Entry { gpu: 0, view: view.resource_id, metadata: u64::from(min_lod_bits) })
+    Some(Entry { gpu: texture_gpu(unordered), view: view.resource_id, metadata: u64::from(min_lod_bits) })
 }
 
 /// A buffer view's entry: `len` bytes of title memory at `at`, as view
@@ -5446,6 +5741,8 @@ fn typed_view(
 /// is released): what it was made is no longer kept.
 pub(crate) fn forget_made(index: u32, generation: u32) {
     made::forget(u64::from(generation) << 32 | u64::from(index));
+    // mac (`VICTORY_SLOT_TEXTURES`): the same of a texture view's.
+    textures::forget(index);
 }
 
 /// Wrap instance `wrap_id` is released (`crate::metal::memory`): the slots
@@ -5984,8 +6281,10 @@ mod tests {
         crate::metal::queue::execute(crate::queue::for_test(), &[]);
     }
 
+    /// (The view's number has a high bit no real one has: a sweep of typed views goes over the slots of every live
+    /// heap, and small numbers made up here were the real ones of another test's views.)
     fn numbered(v: u64) -> Entry {
-        Entry { gpu: v, view: v + 1, metadata: v + 2 }
+        Entry { gpu: v, view: 1 << 62 | (v + 1), metadata: v + 2 }
     }
 
     /// From the WinMac port (GPL-3.0).
@@ -6652,6 +6951,128 @@ mod tests {
         }
     }
 
+    /// `VICTORY_METAL_PULL_OWN_CHECKS` (`Options::mesh_pull_own_checks`): a
+    /// program that checks its buffer reads itself, built without the
+    /// converter's bounds checks, gives bit for bit what it gives with the
+    /// converter's: of whole views, of views that end before a read, inside
+    /// one or inside a dword, and of an empty one with zeros at its start;
+    /// raw, structured and typed, half of whose elements read lie past the
+    /// end. Built without either it does not. Elements whose bytes wrap in 32
+    /// bits are the one difference: the converter asks for the wrapped byte
+    /// alone and reads the view's start, where D3D and the program's own
+    /// check, by the element's number, give 0.
+    #[test]
+    fn a_program_with_checks_of_its_own_reads_what_the_converters_give() {
+        use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+        use victory_shader::emit::test_programs::{RAW_READ_DWORDS, RAW_READ_ROW, RAW_READ_THREADS, RAW_READ_VIEWS, raw_reads};
+        let name = "a_program_with_checks_of_its_own_reads_what_the_converters_give";
+        let Some(m) = crate::metal::metal().filter(|_| std::env::var_os("VICTORY_MSC_LIB").is_some()) else {
+            println!("SKIPPED {name}: no Metal bridge or converter");
+            return;
+        };
+        if std::env::var("VICTORY_METAL_MSC_FLAGS").is_ok_and(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).is_ok_and(|f| f & 1 == 0)) {
+            println!("SKIPPED {name}: the converter's mask leaves every bounds check out");
+            return;
+        }
+        let layout = RootLayout {
+            params: vec![Param { kind: ParamKind::Uav, register: 0, space: victory_shader::emit::ROOT_CBV_SPACE, visibility: Visibility::All }],
+            samplers: Vec::new(),
+            flags: RootLayout::flags_for(true),
+        };
+        let signed = |dxil: &[u8]| with_root_signature(dxil, &layout.serialize()).expect("root signature");
+        let programs = |wild: bool| {
+            let plain = raw_reads(false, wild);
+            assert!(victory_shader::emit::own_checks(&plain).is_none());
+            let (own, checking) = victory_shader::emit::own_checks(&raw_reads(true, wild)).expect("asked to");
+            assert_eq!(own, Ok(()));
+            [signed(&plain), signed(&checking)]
+        };
+        let ([plain, checking], [plain_wild, checking_wild]) = (programs(false), programs(true));
+        // With the converter's checks, with its own, and with neither; then the first two with elements far
+        // outside (with neither, those would fault).
+        let pipelines = [
+            m.compute_pipeline(&plain),
+            m.compute_pipeline_unchecked(&checking),
+            m.compute_pipeline_unchecked(&plain),
+            m.compute_pipeline(&plain_wild),
+            m.compute_pipeline_unchecked(&checking_wild),
+        ]
+        .map(|p| p.expect("pipeline"));
+        // A typed view of 16 elements of four floats, 100 and up; past its end lie 7s of the same memory.
+        let typed = PastViews::new(m);
+        let mut srv = [0u32; 10];
+        (srv[0], srv[1], srv[6]) = (2, 1, 16);
+        let mut meta = SlotMeta::default();
+        let typed_entry = buffer_view(typed.memory[0], 1 << 16, Some(&srv), false, &mut meta);
+        // SAFETY: the GPU is idle; the 16 elements after the view's, in its 64 KiB.
+        unsafe { std::slice::from_raw_parts_mut((typed.memory[0] + 256) as *mut f32, 64) }.fill(7.0);
+        // SAFETY: a fresh allocation of ours, of a heap's first entries.
+        let at = unsafe { VirtualAlloc(std::ptr::null(), 1 << 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        let heap = m.wrap(at as *const u8, 1 << 16).expect("wrap the heap");
+        let (data, out, zeros) = (m.new_buffer(1 << 20).expect("buffer"), m.new_buffer(1 << 16).expect("buffer"), m.new_buffer(1 << 20).expect("buffer"));
+        const ALL: usize = RAW_READ_THREADS * RAW_READ_ROW;
+        // SAFETY: they hold as much, and the GPU is idle when they are looked at.
+        let (given, got) = unsafe {
+            std::slice::from_raw_parts_mut(zeros.cpu as *mut u32, 1 << 18).fill(0);
+            (std::slice::from_raw_parts_mut(data.cpu as *mut u32, 1 << 18), std::slice::from_raw_parts_mut(out.cpu as *mut u32, ALL))
+        };
+        for (k, v) in given.iter_mut().enumerate() {
+            *v = (k as u32).wrapping_mul(0x9E37_79B9) | 1;
+        }
+        // The views' bytes: a round's all start 128 KiB apart; 0 is the empty view.
+        let rounds: [[u32; RAW_READ_VIEWS]; 4] = [
+            [1 << 17, 16384, 16388, 16400, 128, 0],
+            [4, 8, 12, 16, 20, 0],
+            [40, 44, 48, 52, 56, 60],
+            [1, 3, 43, 57, 16387, 16389],
+        ];
+        let mut wrong = 0;
+        for bytes in rounds {
+            for (k, bytes) in bytes.into_iter().enumerate() {
+                let gpu = if bytes == 0 { zeros.gpu } else { data.gpu + (k as u64) * (1 << 17) };
+                // SAFETY: entries 1 to 6 of the heap; the GPU is idle.
+                unsafe { (at as *mut Entry).add(k + 1).write(Entry { gpu, view: stand_in_default(), metadata: u64::from(bytes) }) };
+            }
+            // SAFETY: entry 7, the typed view's; the GPU is idle.
+            unsafe { (at as *mut Entry).add(1 + RAW_READ_VIEWS).write(typed_entry) };
+            let [with, own, without, with_wild, own_wild] = [0, 1, 2, 3, 4].map(|k: usize| {
+                got.fill(0xDEAD_BEEF);
+                let mut s = crate::metal::Stream::default();
+                s.dispatch(pipelines[k].handle, pipelines[k].threads, (heap.handle, 0), &out.gpu.to_le_bytes(), [1, 1, 1]);
+                let serial = m.submit(&mut s).expect("submit");
+                assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "{name}: the GPU did not finish");
+                assert_eq!(m.errors(), 0, "{name}: GPU errors");
+                got.to_vec()
+            });
+            for (what, with, own) in [("near", &with, &own), ("wild", &with_wild, &own_wild)] {
+                assert!(!with.contains(&0xDEAD_BEEF), "all was stored");
+                for (i, (with, own)) in with.iter().zip(own).enumerate() {
+                    let (thread, at) = (i / RAW_READ_ROW, i % RAW_READ_ROW);
+                    let (view, dword) = (at / RAW_READ_DWORDS, at % RAW_READ_DWORDS);
+                    // The last read of a view, of elements far past its end.
+                    if what == "wild" && view < RAW_READ_VIEWS && dword >= RAW_READ_DWORDS - 4 {
+                        assert_eq!(*own, 0, "{what} elements, views of {bytes:?} bytes: thread {thread}, view {view}, dword {dword}");
+                        continue;
+                    }
+                    assert_eq!(own, with, "{what} elements, views of {bytes:?} bytes: thread {thread}, view {view}, dword {dword}");
+                }
+            }
+            for (t, row) in own.chunks(RAW_READ_ROW).enumerate() {
+                let want = std::array::from_fn(|k| if t < 16 { 100.0 + (4 * t + k) as f32 } else { 0.0f32 });
+                let got: [f32; 4] = std::array::from_fn(|k| f32::from_bits(row[RAW_READ_ROW - 4 + k]));
+                assert_eq!(got, want, "element {t} of the typed view");
+            }
+            wrong += without.iter().zip(&with).filter(|(a, b)| a != b).count();
+        }
+        assert!(wrong > 1000, "the checks count here: {wrong}");
+        for p in pipelines {
+            m.release(p.handle);
+        }
+        for h in [data.handle, out.handle, zeros.handle, heap.handle] {
+            m.release(h);
+        }
+    }
+
     /// `VICTORY_NOFENCE` (`Options::own_reads`): a program that reads a texture
     /// it writes gives the same texels with its first read through a
     /// read-only view of the same descriptor, and its read after the write
@@ -7034,6 +7455,318 @@ mod tests {
             }
             m.release(pipeline);
         }
+    }
+
+    /// `VICTORY_NUMBER_CHAINS=1` (`Options::number_chains`): a chain of
+    /// comparisons and the table made of it give the same on the GPU, for the
+    /// chain's own numbers, those between and past them, and far ones (what
+    /// they give is `test_programs::CHAIN`'s).
+    #[test]
+    fn a_number_looked_up_is_the_chains() {
+        use victory_shader::emit::root::{Visibility, with_root_signature};
+        use victory_shader::emit::{Options, test_programs};
+        let name = "a_number_looked_up_is_the_chains";
+        let Some(m) = crate::metal::metal().filter(|_| std::env::var_os("VICTORY_MSC_LIB").is_some()) else {
+            println!("SKIPPED {name}: no Metal bridge or converter");
+            return;
+        };
+        let views = PastViews::new(m);
+        let [(chain_dxil, chain), (table_dxil, table)] = [false, true].map(|number_chains| {
+            let host = test_programs::number_chain(Options { number_chains, store_guard: true, ..Options::default() }).expect("translated");
+            let layout = crate::pipeline::layout::layout(&[(&host, Visibility::All)], true, true);
+            assert!(layout == views.layout);
+            let container = with_root_signature(&host.dxil, &layout.root.for_stage(Visibility::All).serialize()).expect("root signature");
+            (host.dxil, m.compute_pipeline(&container).expect("pipeline").handle)
+        });
+        assert!(chain_dxil != table_dxil);
+        let far = [255, 256, 257, 0x7FFF_FFFF, 0x8000_0000, 0x8000_0001, u32::MAX - 31, u32::MAX - 1, u32::MAX];
+        for x in (0..80).chain(far) {
+            let memory = [x; 16];
+            // SAFETY: the GPU is idle; the raw view's 16 dwords.
+            unsafe { std::ptr::copy_nonoverlapping(memory.as_ptr(), views.memory[0] as *mut u32, 16) };
+            let gives = test_programs::CHAIN.iter().find(|c| c.0 == x).map_or(test_programs::CHAIN_ELSE, |c| c.1);
+            for (what, pipeline) in [("chain", chain), ("table", table)] {
+                let got = views.run(pipeline, 0, 0);
+                assert_eq!(got[..16], [[gives as f32, 0.0, 0.0, 0.0]; 16], "{what}, {x:#x}");
+            }
+        }
+        for p in [chain, table] {
+            m.release(p);
+        }
+    }
+
+    /// The switches a translation has in the title that may change what Metal's
+    /// compiler takes a float for.
+    fn title_floats() -> victory_shader::emit::Options {
+        victory_shader::emit::Options {
+            host_daz: true,
+            fast_minmax: true,
+            med3_nan: true,
+            rcp_fast: true,
+            f16_host: true,
+            plain_legacy_mul: true,
+            store_guard: true,
+            ..Default::default()
+        }
+    }
+
+    /// The answers to `test_programs::CLASS_MASKS` for the f32 of bits `x`,
+    /// the first highest.
+    fn class_answers(x: u32) -> u32 {
+        let size = x & 0x7FFF_FFFF;
+        let (infinite, nan) = (size == 0x7F80_0000, size > 0x7F80_0000);
+        [infinite, nan, infinite || nan, !infinite && !nan, size == 0].iter().fold(0, |n, &yes| n * 2 + u32::from(yes))
+    }
+
+    /// `VICTORY_CLASS_BITS=1` (`Options::class_bits`): the classes of numbers
+    /// read and of numbers computed (1/0, 0 times infinity, products past the
+    /// largest float, roots of negative numbers), as Metal compiles both forms
+    /// of the program: the short form says what the bits say, with abs, neg
+    /// and `v_cmpx` too, and what the long form says. (Metal's compiler may
+    /// know a test for infinity in the compare, and may leave one out that it
+    /// thinks is of a finite number.)
+    #[test]
+    fn classes_by_bits_are_the_classes() {
+        use victory_shader::emit::root::{Visibility, with_root_signature};
+        use victory_shader::emit::{Options, test_programs};
+        let name = "classes_by_bits_are_the_classes";
+        let Some(m) = crate::metal::metal().filter(|_| std::env::var_os("VICTORY_MSC_LIB").is_some()) else {
+            println!("SKIPPED {name}: no Metal bridge or converter");
+            return;
+        };
+        let views = PastViews::new(m);
+        const INFINITE: u32 = 0b10100;
+        const NAN: u32 = 0b01100;
+        let edges = [
+            0x0000_0000u32, 0x0000_0001, 0x007F_FFFF, 0x0080_0000, 0x3F80_0000, 0x4000_0000, 0x5F80_0000, 0x7149_F2CA, 0x7F7F_FFFF, 0x7F80_0000, 0x7F80_0001, 0x7FBF_FFFF, 0x7FC0_0000, 0x7FFF_FFFF, 0x477F_E000, 0x4780_0000,
+        ];
+        let options = [Options { store_guard: true, ..Options::default() }, title_floats()];
+        for (which, options) in options.into_iter().enumerate() {
+            let [(long_dxil, long), (short_dxil, short)] = [false, true].map(|class_bits| {
+                let host = test_programs::classes(Options { class_bits, ..options }).expect("translated");
+                let layout = crate::pipeline::layout::layout(&[(&host, Visibility::All)], true, true);
+                assert!(layout == views.layout);
+                let container = with_root_signature(&host.dxil, &layout.root.for_stage(Visibility::All).serialize()).expect("root signature");
+                (host.dxil, m.compute_pipeline(&container).expect("pipeline").handle)
+            });
+            assert!(long_dxil != short_dxil);
+            let (mut random, mut denormals_apart) = (0x9E37_79B9u32, 0);
+            for round in 0..256 {
+                let xs: [u32; 16] = match round {
+                    0 => edges,
+                    1 => edges.map(|x| x | 0x8000_0000),
+                    _ => std::array::from_fn(|_| {
+                        random ^= random << 13;
+                        random ^= random >> 17;
+                        random ^= random << 5;
+                        random
+                    }),
+                };
+                // SAFETY: the GPU is idle; the raw view's 16 dwords.
+                unsafe { std::ptr::copy_nonoverlapping(xs.as_ptr(), views.memory[0] as *mut u32, 16) };
+                let [long, short] = [long, short].map(|p| views.run(p, 0, 0));
+                for ((&x, long), short) in xs.iter().zip(&long).zip(&short) {
+                    let [long, short] = [long, short].map(|v| v.map(|f| f as u32));
+                    let is = format!("switches {which}, {x:#010x}: long {long:x?}, short {short:x?}");
+                    let one = class_answers(x);
+                    // v_cmpx, and the four signs of the number itself.
+                    assert_eq!((short[0], short[2]), (one, one * 0x8421), "{is}");
+                    assert_eq!(long[0], one, "{is}");
+                    // (The long form may flush a denormal where it negates.)
+                    let denormal = matches!(x & 0x7FFF_FFFF, 1..=0x007F_FFFF);
+                    if denormal {
+                        denormals_apart += u32::from(long[2] != short[2]);
+                    } else {
+                        assert_eq!(long[2], short[2], "{is}");
+                    }
+                    // What is computed.
+                    assert_eq!((long[1], long[3]), (short[1], short[3]), "{is}");
+                    let [rcp, times, square, root] = [15, 10, 5, 0].map(|s| short[1] >> s & 31);
+                    let f = f32::from_bits(x);
+                    if f == 0.0 {
+                        assert_eq!((rcp, times), (INFINITE, NAN), "{is}");
+                    }
+                    if f.is_finite() && f.abs() > 1.0e20 {
+                        assert_eq!(square, INFINITE, "{is}");
+                    }
+                    if f < -1.0e-30 {
+                        assert_eq!(root, NAN, "{is}");
+                    }
+                    if f.is_nan() {
+                        assert_eq!([rcp, times, square, root], [NAN; 4], "{is}");
+                    }
+                }
+            }
+            println!("{name}: switches {which}: denormals the long form calls zeros when negated: {denormals_apart}");
+            for p in [long, short] {
+                m.release(p);
+            }
+        }
+    }
+
+    /// `test_programs::class_sweep` over the f32s whose highest byte is one of
+    /// `bytes`, and over every f16, with the title's switches and without.
+    fn sweep_classes(name: &str, bytes: impl Iterator<Item = u32> + Clone) {
+        use victory_shader::emit::root::{Visibility, with_root_signature};
+        use victory_shader::emit::{Options, test_programs};
+        let Some(m) = crate::metal::metal().filter(|_| std::env::var_os("VICTORY_MSC_LIB").is_some()) else {
+            println!("SKIPPED {name}: no Metal bridge or converter");
+            return;
+        };
+        let views = PastViews::new(m);
+        let start = std::time::Instant::now();
+        for options in [Options { store_guard: true, ..Options::default() }, title_floats()] {
+            let [whole, half] = [false, true].map(|half| {
+                let host = test_programs::class_sweep(half, Options { class_bits: true, ..options }).expect("translated");
+                let layout = crate::pipeline::layout::layout(&[(&host, Visibility::All)], true, true);
+                assert!(layout == views.layout);
+                let container = with_root_signature(&host.dxil, &layout.root.for_stage(Visibility::All).serialize()).expect("root signature");
+                m.compute_pipeline(&container).expect("pipeline").handle
+            });
+            let run = |pipeline, base: u32| {
+                let mut memory = [base; 16];
+                memory[1..6].copy_from_slice(&test_programs::CLASS_MASKS);
+                // SAFETY: the GPU is idle; the raw view's 16 dwords.
+                unsafe { std::ptr::copy_nonoverlapping(memory.as_ptr(), views.memory[0] as *mut u32, 16) };
+                views.run(pipeline, 0, 0)
+            };
+            // Both infinities and both zeros; the NaNs; the finite numbers.
+            let halves = run(half, 0)[..16].iter().fold([0.0; 4], |sum: [f32; 4], v| std::array::from_fn(|k| sum[k] + v[k]));
+            assert_eq!(halves, [0.0, 4.0, 2.0 * 1023.0, 2.0 * 31_744.0], "{name}: f16");
+            let length = test_programs::class_sweep_length(false);
+            for byte in bytes.clone() {
+                for (t, got) in (0u32..).zip(&run(whole, byte << 24)[..16]) {
+                    let first = (byte << 24) + t * length;
+                    let size = first & 0x7FFF_FFFF;
+                    let marked = u32::from(size == 0 || size == 0x7F80_0000);
+                    let (nans, finite) = if size >= 0x7F80_0000 { (length - marked, 0) } else { (0, length) };
+                    assert_eq!(got.map(|f| f as u32), [0, marked, nans, finite], "{name}: from {first:#010x}");
+                }
+            }
+            for p in [whole, half] {
+                m.release(p);
+            }
+        }
+        println!("{name}: {:.1?}", start.elapsed());
+    }
+
+    /// The f32s about the ends of the classes: no answer of the short form
+    /// (`VICTORY_CLASS_BITS=1`) is another than the long form's.
+    #[test]
+    fn a_sweep_of_classes_finds_no_difference() {
+        sweep_classes("a_sweep_of_classes_finds_no_difference", [0x00, 0x3F, 0x7F, 0x80, 0xFF].into_iter());
+    }
+
+    /// The same over all 2^32.
+    #[test]
+    #[ignore = "a minute or more of the GPU"]
+    fn a_sweep_of_all_classes_finds_no_difference() {
+        sweep_classes("a_sweep_of_all_classes_finds_no_difference", 0..=0xFF);
+    }
+
+    /// `test_programs::halves_sweep` over the f32s whose highest byte is one of
+    /// `bytes`, and `test_programs::halves` of some edges, with the title's
+    /// switches: `VICTORY_F16_NEAREST=1` rounds to nearest even as IEEE 754
+    /// has it, with an overflow to 65,504 in the programs not listed for the
+    /// infinity (`mac_switches::f16_unbounded_for`), and the form that rounds
+    /// toward zero, which the switch leaves alone, toward zero.
+    fn sweep_halves(name: &str, bytes: impl Iterator<Item = u32> + Clone) {
+        use victory_shader::emit::root::{Visibility, with_root_signature};
+        use victory_shader::emit::{HostShader, Options, test_programs};
+        use victory_shader::ShaderError;
+        let Some(m) = crate::metal::metal().filter(|_| std::env::var_os("VICTORY_MSC_LIB").is_some()) else {
+            println!("SKIPPED {name}: no Metal bridge or converter");
+            return;
+        };
+        let views = PastViews::new(m);
+        let start = std::time::Instant::now();
+        let pipeline = |host: Result<HostShader, ShaderError>| {
+            let host = host.expect("translated");
+            let layout = crate::pipeline::layout::layout(&[(&host, Visibility::All)], true, true);
+            assert!(layout == views.layout);
+            let container = with_root_signature(&host.dxil, &layout.root.for_stage(Visibility::All).serialize()).expect("root signature");
+            m.compute_pipeline(&container).expect("pipeline").handle
+        };
+        let run = |pipeline, xs: [u32; 16]| {
+            // SAFETY: the GPU is idle; the raw view's 16 dwords.
+            unsafe { std::ptr::copy_nonoverlapping(xs.as_ptr(), views.memory[0] as *mut u32, 16) };
+            views.run(pipeline, 0, 0)
+        };
+        let limited = Options { f16_nearest: true, ..title_floats() };
+        let nearest = Options { f16_unbounded: true, ..limited };
+        let (even, zero): (fn(u32) -> u32, fn(u32) -> u32) = (|x| test_programs::half_of(x, false), |x| test_programs::half_of(x, true));
+        // (What, whether the program rounds toward zero, its options, its f16s.)
+        let kinds = [("nearest", false, nearest, even), ("nearest, limited", false, limited, test_programs::limited_half_of), ("toward zero", true, nearest, zero)];
+        // One by one first: a sweep only says in which 2^20 numbers it is.
+        // 1 + 2^-11 and 1 + 3 * 2^-11 (ties), a third, both sides of 65,520,
+        // 2^-25 and above, a denormal half with a tie, infinities, a NaN.
+        let edges = [
+            0x3F80_1000u32, 0x3F80_3000, 0x3EAA_AAAB, 0xBEAA_AAAB, 0x477F_EFFF, 0x477F_F000, 0xC77F_F000, 0x4780_0000, 0x3300_0000, 0x3300_0001, 0x3800_1000, 0x3800_3000, 0x7F80_0000, 0xFF80_0000, 0x7FC0_0000, 0x8000_0000,
+        ];
+        let mut wrong = Vec::new();
+        for (label, toward_zero, options, half) in [("without the switch", false, title_floats(), even)].into_iter().chain(kinds) {
+            let p = pipeline(test_programs::halves(toward_zero, options));
+            let of = |f: f32| half(f.to_bits());
+            let mut differ = 0;
+            for (x, got) in edges.iter().zip(&run(p, edges)) {
+                let f = f32::from_bits(*x);
+                let first = of(f);
+                // (An f16 as an f32: the product of two is exact.)
+                let widened = match (first >> 10 & 31, first & 0x3FF) {
+                    (31, 0) => f32::INFINITY,
+                    (31, _) => f32::NAN,
+                    (0, low) => low as f32 * 2f32.powi(-24),
+                    (power, low) => (1024 + low) as f32 * 2f32.powi(power as i32 - 25),
+                };
+                let want = [first, of(f * f), of(widened * widened)];
+                let got = [1, 2, 3].map(|k| if got[k] as u32 & 0x7FFF > 0x7C00 { 0x7E00 } else { got[k] as u32 });
+                if got != want {
+                    differ += 1;
+                    println!("{name}: {label}: {f:e} ({x:#010x}): {got:x?}, IEEE {want:x?}");
+                }
+            }
+            if label != "without the switch" && differ > 0 {
+                wrong.push(format!("{label}: {differ} of the edges"));
+            }
+            m.release(p);
+        }
+        let length = test_programs::HALVES_SWEEP_LENGTH;
+        for (label, toward_zero, options, half) in kinds {
+            let p = pipeline(test_programs::halves_sweep(toward_zero, options));
+            for byte in bytes.clone() {
+                let got = run(p, [byte << 24; 16]);
+                let want = std::thread::scope(|s| {
+                    let folds: Vec<_> = (0..16u32)
+                        .map(|t| s.spawn(move || test_programs::fold_halves((0..length).map(|k| (byte << 24) + t * length + k), half)))
+                        .collect();
+                    folds.into_iter().map(|f| f.join().expect("folded")).collect::<Vec<_>>()
+                });
+                for (t, (got, want)) in got.iter().zip(want).enumerate() {
+                    // (The first is the whole fold as a float, which has not its low bits.)
+                    let got = got[1] as u32 | (got[2] as u32) << 16;
+                    if got != want {
+                        wrong.push(format!("{label}: from {:#010x}", (byte << 24) + t as u32 * length));
+                    }
+                }
+            }
+            m.release(p);
+        }
+        println!("{name}: {:.1?}", start.elapsed());
+        assert!(wrong.is_empty(), "{name}: {} not as IEEE 754: {:?}", wrong.len(), &wrong[..wrong.len().min(24)]);
+    }
+
+    /// The f32s about the ends of the f16s: denormal ones, 1, the largest,
+    /// infinities and NaNs.
+    #[test]
+    fn a_half_is_rounded_as_the_program_says() {
+        sweep_halves("a_half_is_rounded_as_the_program_says", [0x00, 0x32, 0x33, 0x38, 0x3F, 0x47, 0x7F, 0xB3, 0xBF, 0xFF].into_iter());
+    }
+
+    /// The same over all 2^32.
+    #[test]
+    #[ignore = "a minute or more of the GPU and of every core"]
+    fn every_half_is_rounded_as_the_program_says() {
+        sweep_halves("every_half_is_rounded_as_the_program_says", 0..=0xFF);
     }
 
     /// `VICTORY_RCP_FAST=1` (`Options::rcp_fast`): the reciprocals of a
@@ -7524,12 +8257,15 @@ mod tests {
                 if marked.0.metadata != 48 {
                     return None;
                 }
-                assert!(pins.holds(kept.wrap_handle), "{name}: slot {slot}: the wrap is not pinned");
+                // (With `VICTORY_SLOT_LATE=close` a sync's wraps are held for the submissions, till another test's end lets them go.)
+                if !pins.holds(kept.wrap_handle) && !super::super::slot_late::tests::holds(kept.wrap_handle) {
+                    return None;
+                }
                 assert_eq!((marked.0.gpu, marked.0.view), (usual.0.gpu, usual.0.view));
                 assert_eq!((marked.1, marked.2, marked.3, marked.4, marked.5), (usual.1, usual.2, usual.3, usual.4, usual.5), "{name}: slot {slot}");
                 Some(usual)
             });
-            assert!(written.is_some(), "{name}: slot {slot} is not written from what was kept");
+            assert!(written.is_some(), "{name}: slot {slot} is not written from what was kept, or its wrap is not pinned");
         }
         // Two formats at one address: two texture buffers.
         let both = rig.heap();
@@ -7859,7 +8595,7 @@ mod tests {
         // and a wrap made without residency (`VICTORY_METAL_LAZY_WRAPS`), resident once looked up.
         let whole = crate::metal::memory::translate(data, 1).expect("wrapped");
         crate::metal::memory::wrap_slice(shared as usize, 1 << 16, whole.handle, 0, whole.gpu);
-        crate::metal::memory::wrap_committed_as(lazy as usize, 1 << 16, true, (true, false));
+        crate::metal::memory::wrap_committed_as(lazy as usize, 1 << 16, true, (true, false), 32 << 20);
         let lazy_state = || crate::metal::memory::tests_wrap(lazy as usize).expect("wrapped").2;
         assert_eq!(lazy_state(), Some((true, 0)), "{name}: the lazy wrap is not out of the set");
         // A placed buffer of `len` bytes at `at`: a shader view (structured: 32 records of 16 bytes from
@@ -8025,6 +8761,52 @@ mod tests {
             // SAFETY: ours, no longer used.
             unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) };
         }
+    }
+
+    /// mac (`VICTORY_SLOT_RETURN=1`): a slot whose wrap went while its return is held back is not made again from its record,
+    /// by a sync of what was forgotten, of a range or of a draw's; once its wait is over it is.
+    #[test]
+    fn a_slot_held_back_is_not_made_again_from_its_record() {
+        let name = "a_slot_held_back_is_not_made_again_from_its_record";
+        let _alone = BUILDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        if crate::metal::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge");
+            return;
+        }
+        // SAFETY: a fresh allocation of ours.
+        let data = unsafe { VirtualAlloc(std::ptr::null(), 1 << 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as u64;
+        assert!(data != 0);
+        let heap = MetalHeap::new(false, 8).expect("a view heap");
+        let [i, generation] = super::super::inline::words(&View::Constant(data, 256), false).expect("named whole");
+        let key = u64::from(generation) << 32 | u64::from(i);
+        let records = [[VIEW_TAG, i, generation, 0]; 8];
+        let start = records.as_ptr() as u64;
+        let key_of = |slot: usize| heap.keys[slot].load(Ordering::Acquire);
+        let forget = || {
+            for slot in 0..2 {
+                heap.keys[slot].store(FORGOTTEN_KEY, Ordering::Release);
+            }
+            heap.forgotten.lock().unwrap().extend([0, 1]);
+            heap.forgotten_epoch.store(u64::MAX, Ordering::Release);
+        };
+        let syncs: [(&str, &dyn Fn()); 3] = [
+            ("forgotten", &|| heap.sync_forgotten(start, 16)),
+            ("range", &|| heap.sync_ranges(&[(0, 2)], start, 16)),
+            ("draw", &|| {
+                heap.sync_indices_with(&mut [(0, start), (1, start + 16)], false);
+            }),
+        ];
+        for (sync, run) in syncs {
+            forget();
+            let held = crate::slot_return::held_back(start);
+            run();
+            assert_eq!((key_of(0), key_of(1)), (FORGOTTEN_KEY, key), "{sync}: the slot held back alone stays empty");
+            drop(held);
+            heap.sync_ranges(&[(0, 2)], start, 16);
+            assert_eq!(key_of(0), key, "{sync}: its wait over, it is made as any");
+        }
+        // SAFETY: ours, no longer used.
+        unsafe { VirtualFree(data as *mut _, 0, MEM_RELEASE) };
     }
 
     /// mac (`VICTORY_MIRROR_VIEW_NOLOCK=1`): a mapped view that takes no
@@ -8346,6 +9128,135 @@ mod tests {
         }
     }
 
+    /// mac (`VICTORY_LEAVE_WAIT=1`, `metal::memory::leave_wait`): a thread
+    /// lets a view that went go whole and is stopped between the leaving
+    /// views' count set to 0 and the first slot emptied. Another then does
+    /// what comes before a submission (the leaving views let go, the
+    /// forgotten slots synced), or enters another page at the same address
+    /// first. Without the switch it goes past the stopped one, and the slot
+    /// still names the page that went; with it, it waits, and the slot is
+    /// empty, or made from the page that came.
+    #[test]
+    fn who_needs_views_let_go_waits_for_the_thread_that_does_it() {
+        use crate::metal::memory::{UNWRAP_BATCH_TEST, VIEW_NOLOCK_TEST, leave, leave_now, leave_wait, unwrap_deferred, wrap_slice};
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let name = "who_needs_views_let_go_waits_for_the_thread_that_does_it";
+        let _alone = BUILDING_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge");
+            return;
+        };
+        /// The switches back, whatever the test's end.
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                UNWRAP_BATCH_TEST.store(false, Ordering::Relaxed);
+                VIEW_NOLOCK_TEST.store(false, Ordering::Relaxed);
+                *leave_wait::TEST_ON.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *leave_wait::TEST_STOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+        }
+        let _back = Back;
+        const PAGE: usize = 1 << 16;
+        const LONG: Duration = Duration::from_secs(20);
+        const SHORT: Duration = Duration::from_secs(5);
+        const TRIES: usize = 3;
+        // SAFETY: fresh allocations of ours; the views' addresses are reserved only (nothing reads them here).
+        let alloc = |kind, len: usize| unsafe { VirtualAlloc(std::ptr::null(), len, kind, PAGE_READWRITE) } as u64;
+        let (backing, records) = (alloc(MEM_RESERVE | MEM_COMMIT, 2 * PAGE), alloc(MEM_RESERVE | MEM_COMMIT, PAGE));
+        let views = alloc(MEM_RESERVE, 4 * TRIES * PAGE);
+        assert!(backing != 0 && records != 0 && views != 0);
+        let section = m.wrap(backing as *const u8, 2 * PAGE).expect("a buffer over the pages");
+        let (handle, gpu) = (section.handle, section.gpu);
+        UNWRAP_BATCH_TEST.store(true, Ordering::Relaxed);
+        VIEW_NOLOCK_TEST.store(true, Ordering::Relaxed);
+
+        // The slot's address when the other thread was through, and whether it was through while the first stood; `None`
+        // where it stood for another reason than the switch.
+        let run = |k: usize, waits: bool, enters: bool| -> Option<(u64, bool)> {
+            *leave_wait::TEST_ON.lock().unwrap_or_else(|e| e.into_inner()) = Some(waits);
+            let (view, record) = (views as usize + k * PAGE, records + k as u64 * 0x100);
+            wrap_slice(view, PAGE, handle, 0, gpu);
+            let heap = MetalHeap::new(false, 8).expect("a view heap");
+            let [i, generation] = super::super::inline::words(&View::Constant(view as u64 + 0x100, 256), false).expect("named whole");
+            // SAFETY: inside `records`.
+            unsafe { (record as *mut [u32; 3]).write([VIEW_TAG, i, generation]) };
+            // SAFETY: inside the heap's entries.
+            let slot = || unsafe { heap.entries.read() }.gpu;
+            heap.sync_ranges(&[(0, 8)], record, 16);
+            heap.sync_forgotten(record, 16);
+            assert_eq!(slot(), gpu + 0x100, "made from the first page");
+
+            let (stopped, is_stopped) = channel::<()>();
+            let (go, may_go) = channel::<()>();
+            *leave_wait::TEST_STOP.lock().unwrap_or_else(|e| e.into_inner()) = Some((
+                view,
+                Box::new(move || {
+                    let _ = stopped.send(());
+                    let _ = may_go.recv_timeout(LONG);
+                }),
+            ));
+            let _ = unwrap_deferred(view, PAGE);
+            std::thread::scope(|scope| {
+                // (Another test's submission may be the one that takes it: it is stopped the same.)
+                scope.spawn(|| leave_now(leave::SUBMISSION));
+                is_stopped.recv_timeout(LONG).expect("nobody let the view go");
+                let (through, is_through) = channel::<u64>();
+                let slot = &slot;
+                let heap = &heap;
+                let begun = leave_wait::TEST_WAITING.load(Ordering::Acquire);
+                scope.spawn(move || {
+                    if enters {
+                        wrap_slice(view, PAGE, handle, PAGE, gpu + PAGE as u64);
+                    } else {
+                        leave_now(leave::HEAP_SYNC);
+                    }
+                    heap.sync_forgotten(record, 16);
+                    let _ = through.send(slot());
+                });
+                // With the switch: until it waits, and a while more, in which it is not through.
+                let since = std::time::Instant::now();
+                while waits && leave_wait::TEST_WAITING.load(Ordering::Acquire) == begun && since.elapsed() < SHORT {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                let waited = leave_wait::TEST_WAITING.load(Ordering::Acquire) != begun;
+                let early = is_through.recv_timeout(if waits { Duration::from_millis(100) } else { SHORT });
+                let _ = go.send(());
+                match early {
+                    Ok(at) => Some((at, true)),
+                    Err(_) => {
+                        let at = is_through.recv_timeout(LONG).expect("the other thread did not end");
+                        (waits && waited).then_some((at, false))
+                    }
+                }
+            })
+        };
+        // (Another test's view may leave while the first thread stands: the count is not 0 then, and the second takes
+        // `BUILDING` for that one, with the switch or without. Such a run says nothing, and is done again.)
+        let said = |k: usize, waits: bool, enters: bool| {
+            (0..TRIES).find_map(|n| run(k + 4 * n, waits, enters)).expect("without the switch it stood each time, or with it never waited")
+        };
+        let empty = pages::null_gpu(false);
+        // Before a submission's heap sync.
+        assert_eq!(said(0, false, false), (gpu + 0x100, true), "without the switch the sync goes past the slot of a page that went");
+        assert_eq!(said(1, true, false), (empty, false), "with it the slot is empty before the sync");
+        // Another page at the address.
+        assert_eq!(said(2, false, true), (gpu + 0x100, true), "without the switch the slot stays with the page that went");
+        assert_eq!(said(3, true, true), (gpu + PAGE as u64 + 0x100, false), "with it the slot is made from the page that came");
+
+        for k in 0..4 * TRIES {
+            let _ = unwrap_deferred(views as usize + k * PAGE, PAGE);
+        }
+        // (The switch is on since the last run: whoever lets them go, they are gone after this.)
+        leave_now(leave::SUBMISSION);
+        m.release(handle);
+        for at in [backing, records, views] {
+            // SAFETY: ours, no longer used.
+            unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) };
+        }
+    }
+
     /// mac (`VICTORY_MIRROR_VIEW_NOLOCK=1`): a view may enter at any step of
     /// a slot that found no wrap for its memory, since nothing keeps the
     /// two apart any more; whichever step it is, the slot is made from the
@@ -8434,11 +9345,11 @@ mod tests {
         // What a heap's slots are once the batch is made, and how many times the lock was let go in it.
         let made = |short: bool| {
             let heap = MetalHeap::new(false, 1024).expect("a view heap");
-            BUILDING_SHORT_TEST.store(short, Ordering::Relaxed);
+            BUILDING_SHORT_TEST.store(1 + u8::from(short), Ordering::Relaxed);
             let before = crate::mirror_cover::let_go_count();
             heap.sync_ranges(&[(0, SLOTS)], records, 16);
             let let_go = crate::mirror_cover::let_go_count() - before;
-            BUILDING_SHORT_TEST.store(false, Ordering::Relaxed);
+            BUILDING_SHORT_TEST.store(0, Ordering::Relaxed);
             // SAFETY: inside the heap's entries.
             let slots: Vec<(Entry, u64, u64)> = (0..SLOTS as usize)
                 .map(|s| (unsafe { heap.entries.add(s).read() }, heap.keys[s].load(Ordering::Acquire), heap.slot_wraps[s].load(Ordering::Relaxed)))
@@ -8446,6 +9357,12 @@ mod tests {
             (slots, let_go)
         };
         let (whole, let_go_whole) = made(false);
+        // (The same with `VICTORY_HEAP_SYNC_SCRATCH=1`, twice: the second time in the lists the first left.)
+        scratch::FORCED.set(Some(scratch::Mode::On));
+        for _ in 0..2 {
+            assert_eq!(made(false).0, whole);
+        }
+        scratch::FORCED.set(None);
         let (pieces, let_go_pieces) = made(true);
         assert_eq!(let_go_whole, 0, "one hold without the switch");
         assert_eq!(let_go_pieces, 2, "700 slots of three stripes: three pieces");
@@ -9481,7 +10398,15 @@ mod tests {
             .collect();
         clear(1);
         clear(4);
-        assert!(gone(Mode::Sweep(1)) >= ids.len());
+        let told = sweep(Mode::Sweep(1), Some(wrap_id));
+        assert!(
+            told.gone >= ids.len(),
+            "{name}: {} of the {} views made went; {} were in the table; the test's wrap is {wrap_id}, the one there now {:?}",
+            told.gone,
+            ids.len(),
+            told.views,
+            crate::metal::memory::translate(rig.data, 1).map(|p| p.wrap_id)
+        );
         let waiting = tests_state(wrap_id, id).1.len();
         assert!(ids.iter().all(|id| tests_state(wrap_id, *id).1.contains(id)));
         // (Not before the next sweep has looked for them once more; one that a slot names then stays, and is told of.)
@@ -9566,6 +10491,8 @@ mod tests {
         for slot in (0..THREADS).flat_map(|t| 256 * t..256 * t + SLOTS) {
             let id = heap.entry_at(slot).view;
             assert!(typed_sweep::tests_state(wrap_id, id).0, "{name}: slot {slot} names a view that is not there");
+            // (What `numbered` stands on: no real view's number has its bit.)
+            assert_eq!(id >> 62, 0, "{name}: Metal gives numbers like those the tests make up");
         }
     }
 
@@ -10074,5 +11001,44 @@ mod tests {
         // Anisotropic.
         let a = sampler_args(&[0x55, 1, 1, 1, 0, 8, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!((a.min, a.mag, a.anisotropy), (1, 1, 8));
+    }
+
+    /// `VICTORY_HEAP_TABLES_LAZY`: the numbers by slot are zeros either way and
+    /// kept as written; lazily they take memory only where one was. (After
+    /// WinMac's test of #571.)
+    #[test]
+    fn numbers_by_slot_take_memory_only_where_written() {
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let held = || {
+            let mut c = PROCESS_MEMORY_COUNTERS { cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32, ..Default::default() };
+            // SAFETY: our own process and a structure of the size named.
+            assert_ne!(unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) }, 0);
+            c.WorkingSetSize
+        };
+        const LEN: usize = 16 << 20;
+        const BYTES: usize = LEN * size_of::<AtomicU64>();
+        // (Other tests of the process take and leave memory meanwhile: the least of some tries.)
+        let took = |lazy: bool| {
+            (0..5)
+                .map(|_| {
+                    let before = held();
+                    let table = slot_table(LEN, lazy);
+                    let took = held().saturating_sub(before);
+                    assert_eq!(table.len(), LEN);
+                    for slot in [0, LEN / 2, LEN - 1] {
+                        assert_eq!(table[slot].swap(slot as u64 + 1, Ordering::Relaxed), 0);
+                        assert_eq!(table[slot].load(Ordering::Relaxed), slot as u64 + 1);
+                    }
+                    assert_eq!(table[1].load(Ordering::Relaxed), 0);
+                    took
+                })
+                .min()
+                .unwrap()
+        };
+        let lazily = took(true);
+        println!("{BYTES} bytes by slot: lazily {lazily}, written {}", took(false));
+        assert!(lazily < BYTES / 4, "an unwritten table of {BYTES} bytes took {lazily}");
+        assert!(slot_table(0, true).is_empty() && slot_table(0, false).is_empty());
     }
 }

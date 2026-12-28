@@ -37,6 +37,11 @@ mod ds;
 #[cfg(windows)]
 #[path = "gameinput_rush.rs"]
 mod rush;
+// macOS port: `VICTORY_MOUSE=direct`, the mouse taken straight to the camera,
+// the menus and the map, and who gave input last.
+#[cfg(windows)]
+#[path = "gameinput_mouse.rs"]
+mod pointer;
 
 /// `VICTORY_DUALSENSE=1`: PlayStation pads are read over HID.
 #[cfg(windows)]
@@ -156,6 +161,21 @@ struct PadState {
     right_y: f32,
 }
 
+#[cfg(windows)]
+impl PadState {
+    /// The two sticks and the triggers.
+    fn axes(&self) -> [f32; 6] {
+        [
+            self.left_x,
+            self.left_y,
+            self.right_x,
+            self.right_y,
+            self.left_trigger,
+            self.right_trigger,
+        ]
+    }
+}
+
 /// One key held down: scan code (0xE0xx when extended), character, key.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -186,6 +206,11 @@ trait Source: Send {
     fn mouse(&mut self) -> PadState {
         PadState::default()
     }
+    /// macOS port (`VICTORY_MOUSE=direct`): the mouse's part of this poll,
+    /// `None` in every other mode. `pad`: the pad gave input last. (No
+    /// default: a source around another one must pass it on.)
+    #[cfg(windows)]
+    fn direct(&mut self, pad: bool, keys: &[KeyState]) -> Option<pointer::Direct>;
 }
 
 fn fallback(keys: &[KeyState], driving: bool) -> PadState {
@@ -450,12 +475,26 @@ struct State {
     /// that key was down at the last poll.
     driving: bool,
     drive_key: bool,
+    /// macOS port (`VICTORY_MOUSE=direct`): whether the title has the player
+    /// at the wheel of a vehicle; `None` in every other mode, where the
+    /// rumble tells (`auto_driving`).
+    wheel: Option<bool>,
+    /// macOS port (`VICTORY_MOUSE=direct`): where the title has the actions
+    /// of the keys; the usual places in every other mode.
+    #[cfg(windows)]
+    layout: crate::mouse::layout::Layout,
     /// Automatic driving: since when the title's trigger rumble (engine,
     /// brakes) has been on with no mouse fire, when it was last on, and
     /// whether it switched driving on.
     trig_since: Option<Instant>,
     trig_last: Option<Instant>,
     auto_driving: bool,
+    /// macOS port (`VICTORY_MOUSE=direct`): the mouse's part of this poll,
+    /// and who gave input last.
+    #[cfg(windows)]
+    direct: Option<pointer::Direct>,
+    #[cfg(windows)]
+    last: pointer::Last,
 }
 
 /// The title's last trigger-motor level (f32 bits, the higher of the two):
@@ -510,9 +549,16 @@ impl Hub {
                 mouse: PadState::default(),
                 driving: false,
                 drive_key: false,
+                wheel: None,
+                #[cfg(windows)]
+                layout: Default::default(),
                 trig_since: None,
                 trig_last: None,
                 auto_driving: false,
+                #[cfg(windows)]
+                direct: None,
+                #[cfg(windows)]
+                last: pointer::Last::default(),
             }),
             returned: Condvar::new(),
         }));
@@ -546,15 +592,27 @@ impl Hub {
 
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
+        #[cfg(windows)]
+        let pad_last = self.state().last.is_pad();
+        #[cfg(windows)]
+        let direct;
         let (pads, keys, scripted, mouse) = {
             let mut source = lock(&self.source);
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
             let keys = source.keys();
             let scripted = source.scripted_keys();
+            #[cfg(windows)]
+            {
+                direct = source.direct(pad_last, &keys);
+            }
             (pads, keys, scripted, source.mouse())
         };
         let mut state = self.state();
         state.mouse = mouse;
+        #[cfg(windows)]
+        {
+            state.direct = direct;
+        }
         let events = state.poll(&self.devices, self.one_pad, pads, keys, &scripted);
         drop(state);
         self.deliver(events);
@@ -615,7 +673,7 @@ impl State {
         devices: &[Device; DEVICES],
         one_pad: bool,
         pads: [Option<PadState>; PADS],
-        keys: Vec<KeyState>,
+        #[cfg_attr(not(windows), allow(unused_mut))] mut keys: Vec<KeyState>,
         scripted: &[KeyState],
     ) -> Vec<Event> {
         let now = now();
@@ -643,13 +701,21 @@ impl State {
                 return self.poll_scenario(devices, pad, one_pad, now, events);
             }
         }
+        #[cfg(windows)]
+        let typed = self.last_input(&mut pads, &mut keys, one_pad);
+        #[cfg(not(windows))]
+        let typed: Option<Vec<KeyState>> = None;
+        // The keys that are the pad's.
+        let pad_keys = typed.as_ref().unwrap_or(&keys);
         if one_pad {
-            return self.poll_one_pad(devices, pads, keys, scripted, now, events);
+            let pad_keys = pad_keys.clone();
+            return self.poll_one_pad(devices, pads, keys, &pad_keys, scripted, now, events);
         }
         // macOS port (`VICTORY_RUSH=1`; one load without it): the keyboard's
         // stand-in is the first pad for the whole run ([`rush::Rush::pad_first`]).
         #[cfg(windows)]
-        let stand_in = (pads[0].is_none() && self.rush.pad_first()).then(|| self.keyboard_pad(&keys));
+        let stand_in =
+            (pads[0].is_none() && self.rush.pad_first()).then(|| self.keyboard_pad(pad_keys));
         #[cfg(not(windows))]
         let stand_in: Option<PadState> = None;
         pads[0] = pads[0].or(stand_in);
@@ -659,7 +725,7 @@ impl State {
             let pad = self.mac.latch(slot, pad, now);
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
-        let base = stand_in.unwrap_or_else(|| self.keyboard_pad(&keys));
+        let base = stand_in.unwrap_or_else(|| self.keyboard_pad(pad_keys));
         let fallback = (!any_pad).then(|| {
             #[cfg(any(test, feature = "diagnostics"))]
             if !scripted.is_empty() {
@@ -679,6 +745,58 @@ impl State {
         events
     }
 
+    /// macOS port (`VICTORY_MOUSE=direct`): who gave input last has the
+    /// title's pad, for the buttons and the look alike. The pad: keyboard
+    /// and mouse give nothing. Keyboard and mouse: their pad stands in the
+    /// first connected pad's place and the others are at rest, so that no
+    /// device comes or goes. The keys that are the pad's now, `None` in
+    /// every other mode, where nothing changes.
+    ///
+    /// `VICTORY_MOUSE=full`: the title itself tells them apart, so the pads
+    /// stay as they are; the stand-in pad has no key, and with Command down
+    /// the title's keyboard has none either.
+    #[cfg(windows)]
+    fn last_input(
+        &mut self,
+        pads: &mut [Option<PadState>; PADS],
+        keys: &mut Vec<KeyState>,
+        one_pad: bool,
+    ) -> Option<Vec<KeyState>> {
+        let direct = self.direct.take()?;
+        if direct.full {
+            if direct.command {
+                keys.clear();
+            }
+            crate::full::pads::note(pads.iter().map(|p| p.map(|p| (p.buttons, p.axes()))));
+            self.last.step(pads, keys, direct.used);
+            self.mouse = PadState::default();
+            self.wheel = Some(false);
+            return Some(Vec::new());
+        }
+        let keys = &keys[..];
+        let all = if direct.command { &[] } else { keys };
+        let keys = &direct.pads(keys)[..];
+        if self.last.step(pads, all, direct.used) {
+            self.mouse = PadState::default();
+            return Some(Vec::new());
+        }
+        self.mouse = direct.pad;
+        self.wheel = Some(direct.driver);
+        self.layout = direct.layout;
+        if pads.iter().any(Option::is_some) {
+            for pad in pads.iter_mut().flatten() {
+                *pad = PadState::default();
+            }
+            if !one_pad {
+                let typed = self.keyboard_pad(keys);
+                if let Some(pad) = pads.iter_mut().flatten().next() {
+                    *pad = typed;
+                }
+            }
+        }
+        Some(keys.to_vec())
+    }
+
     /// The keyboard's stand-in pad with the mouse on it; a press of
     /// [`DRIVE_KEY`] toggles driving.
     fn keyboard_pad(&mut self, keys: &[KeyState]) -> PadState {
@@ -693,7 +811,12 @@ impl State {
             self.driving = false;
         }
         self.auto_drive(Instant::now());
-        merge_pad(fallback(keys, self.driving || self.auto_driving), self.mouse)
+        let driving = self.driving || self.wheel.unwrap_or(self.auto_driving);
+        #[cfg(windows)]
+        let typed = pointer::typed(keys, driving, self.layout);
+        #[cfg(not(windows))]
+        let typed = fallback(keys, driving);
+        merge_pad(typed, self.mouse)
     }
 
     /// Driving switches itself on after the trigger rumble has lasted 0.8 s
@@ -756,11 +879,13 @@ impl State {
     /// macOS port: [`State::poll`] with `VICTORY_ONE_PAD` (gameinput_mac.rs):
     /// the host slots stay empty and the keyboard's stand-in, always there,
     /// takes the keys, scripted keys and every host pad.
+    #[allow(clippy::too_many_arguments)]
     fn poll_one_pad(
         &mut self,
         devices: &[Device; DEVICES],
         pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
+        pad_keys: &[KeyState],
         scripted: &[KeyState],
         now: u64,
         mut events: Vec<Event>,
@@ -769,7 +894,7 @@ impl State {
             let _ = self.mac.latch(slot, None, now);
             self.update(devices, slot, None, now, &mut events);
         }
-        let base = self.keyboard_pad(&keys);
+        let base = self.keyboard_pad(pad_keys);
         #[cfg(any(test, feature = "diagnostics"))]
         let base = if scripted.is_empty() {
             base
@@ -1570,6 +1695,8 @@ mod host {
         rearm: super::mac::PadRearm,
         /// macOS port: the mouse on the keyboard's stand-in pad.
         mouse: Mouse,
+        /// macOS port: `VICTORY_MOUSE=direct`.
+        pointer: super::pointer::Pointer,
         /// macOS port: the script's keys of the last `keys` call.
         scripted: Vec<u8>,
     }
@@ -1650,6 +1777,18 @@ mod host {
 
         fn mouse(&mut self) -> PadState {
             self.mouse.read()
+        }
+
+        fn direct(&mut self, pad: bool, keys: &[KeyState]) -> Option<super::pointer::Direct> {
+            match crate::mouse::mode() {
+                crate::mouse::Mode::Direct => Some(self.pointer.read(pad, keys)),
+                crate::mouse::Mode::Full => Some(self.pointer.read_full(pad, focused())),
+                crate::mouse::Mode::Stick => {
+                    self.pointer.end_full();
+                    None
+                }
+                crate::mouse::Mode::Off => None,
+            }
         }
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
@@ -1800,11 +1939,13 @@ mod host {
         const START: f32 = 0.18;
 
         fn settings() -> Option<f32> {
+            // One answer for all who may have the mouse (`crate::mouse`), at
+            // every poll: `full` may end while the title runs.
+            if crate::mouse::mode() != crate::mouse::Mode::Stick {
+                return None;
+            }
             static SENS: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
             *SENS.get_or_init(|| {
-                if std::env::var("VICTORY_MOUSE").as_deref() == Ok("0") {
-                    return None;
-                }
                 let sens = std::env::var("VICTORY_MOUSE_SENS")
                     .ok()
                     .and_then(|v| v.trim().parse::<f32>().ok())
@@ -1943,6 +2084,8 @@ mod tests {
         keys: Vec<KeyState>,
         scripted: Vec<KeyState>,
         rumble: Vec<(usize, u16, u16)>,
+        #[cfg(windows)]
+        direct: Option<pointer::Direct>,
     }
 
     struct Fake(Arc<Mutex<FakeHost>>);
@@ -1959,6 +2102,10 @@ mod tests {
         }
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
             self.0.lock().unwrap().rumble.push((slot, low, high));
+        }
+        #[cfg(windows)]
+        fn direct(&mut self, _pad: bool, _keys: &[KeyState]) -> Option<pointer::Direct> {
+            self.0.lock().unwrap().direct
         }
     }
 
@@ -2089,6 +2236,167 @@ mod tests {
             Some(Provenance::Hle)
         );
         assert_eq!(r.classify("GameInput.dll", &ImportSymbol::Ordinal(2)), None);
+    }
+
+    /// `VICTORY_MOUSE=direct`: the pad of the one who gave input last, whole,
+    /// in the place of the pad that is there; no device comes or goes.
+    #[cfg(windows)]
+    #[test]
+    fn the_last_to_give_input_has_the_pad() {
+        for one in [false, true] {
+            let (hub, host) = fake_with(one);
+            let shown = |hub: &Hub| {
+                let index = if one { FALLBACK } else { 1 };
+                match &hub.state().slots[index].history.back().unwrap().value {
+                    Value::Pad(p) => *p,
+                    Value::Keys(_) => unreachable!(),
+                }
+            };
+            let mouse = |buttons, used| {
+                let pad = PadState {
+                    buttons,
+                    ..PadState::default()
+                };
+                Some(pointer::Direct {
+                    pad,
+                    used,
+                    ..Default::default()
+                })
+            };
+            // The pad at rest, and the mouse, which held a button all along.
+            let pushed = PadState {
+                left_x: 1.0,
+                buttons: X,
+                ..PadState::default()
+            };
+            host.lock().unwrap().direct = mouse(RIGHT_STICK, false);
+            host.lock().unwrap().pads[1] = Some(pushed);
+            hub.poll();
+            assert_eq!(shown(hub), pushed, "the pad alone");
+            let log = Log::default();
+            register(hub, GAMEPAD_KIND, 2, &log);
+            log.lock().unwrap().clear();
+            // A key: the pad still pushed is out, buttons and stick alike.
+            host.lock().unwrap().keys = vec![key(b'D'), key(0x0D)];
+            host.lock().unwrap().direct = mouse(RIGHT_STICK, true);
+            hub.poll();
+            let typed = PadState {
+                left_x: 1.0,
+                buttons: A | RIGHT_STICK,
+                ..PadState::default()
+            };
+            assert_eq!(shown(hub), typed);
+            // With Command down the keys are the system's.
+            host.lock().unwrap().direct = Some(pointer::Direct {
+                command: true,
+                ..Default::default()
+            });
+            hub.poll();
+            assert_eq!(shown(hub), PadState::default());
+            // At the wheel W is the pedal.
+            host.lock().unwrap().direct = Some(pointer::Direct {
+                driver: true,
+                ..Default::default()
+            });
+            host.lock().unwrap().keys = vec![key(b'W')];
+            hub.poll();
+            assert_eq!(
+                shown(hub),
+                PadState {
+                    right_trigger: 1.0,
+                    ..PadState::default()
+                }
+            );
+            // The pad again, with the key still down.
+            host.lock().unwrap().pads[1] = Some(PadState {
+                buttons: X | Y,
+                ..pushed
+            });
+            hub.poll();
+            assert_eq!(
+                shown(hub),
+                PadState {
+                    buttons: X | Y,
+                    ..pushed
+                }
+            );
+            assert!(log.lock().unwrap().is_empty(), "a device came or went");
+        }
+    }
+
+    /// `VICTORY_MOUSE=full`: the title has the keyboard and the pad side by
+    /// side; no key is a pad's button as well, whether a pad is there or not.
+    #[cfg(windows)]
+    #[test]
+    fn a_key_of_the_titles_own_is_no_pads_button() {
+        for one in [false, true] {
+            let (hub, host) = fake_with(one);
+            let pad = |hub: &Hub, index: usize| match hub.state().slots[index].history.back() {
+                Some(reading) => match &reading.value {
+                    Value::Pad(p) => *p,
+                    Value::Keys(_) => unreachable!(),
+                },
+                None => panic!("no pad {index}"),
+            };
+            let keys = |hub: &Hub| match &hub.state().slots[KEYBOARD].history.back().unwrap().value {
+                Value::Keys(k) => k.len(),
+                Value::Pad(_) => unreachable!(),
+            };
+            let full = |command| {
+                Some(pointer::Direct {
+                    pad: PadState {
+                        buttons: RIGHT_STICK,
+                        ..PadState::default()
+                    },
+                    used: true,
+                    command,
+                    full: true,
+                    ..Default::default()
+                })
+            };
+            // No pad: the stand-in is there, at rest; the key is the title's.
+            host.lock().unwrap().keys = vec![key(b'D'), key(0x0D)];
+            host.lock().unwrap().direct = full(false);
+            hub.poll();
+            assert_eq!(pad(hub, FALLBACK), PadState::default());
+            assert_eq!(keys(hub), 2);
+            // A pad pushed beside them stays what it is.
+            let pushed = PadState {
+                left_x: 1.0,
+                buttons: X,
+                ..PadState::default()
+            };
+            host.lock().unwrap().pads[0] = Some(pushed);
+            host.lock().unwrap().direct = full(false);
+            hub.poll();
+            assert_eq!(pad(hub, if one { FALLBACK } else { 0 }), pushed);
+            assert_eq!(keys(hub), 2);
+            assert!(hub.state().last.is_pad());
+            // Command: the keys are the system's.
+            host.lock().unwrap().direct = full(true);
+            hub.poll();
+            assert_eq!(keys(hub), 0);
+        }
+    }
+
+    /// Without the mode a pad and its keys are what they were: the key does
+    /// not reach the pad that is there.
+    #[test]
+    fn without_the_mode_the_pad_stays_the_pad() {
+        let (hub, host) = fake();
+        let pushed = PadState {
+            left_x: 1.0,
+            buttons: X,
+            ..PadState::default()
+        };
+        host.lock().unwrap().pads[0] = Some(pushed);
+        hub.poll();
+        host.lock().unwrap().keys = vec![key(0x0D)];
+        hub.poll();
+        match &hub.state().slots[0].history.back().unwrap().value {
+            Value::Pad(p) => assert_eq!(*p, pushed),
+            Value::Keys(_) => unreachable!(),
+        }
     }
 
     /// `VICTORY_ONE_PAD` (from trustno1 e878a2dd1): a host pad switched on

@@ -13,12 +13,22 @@
 //! per-module counters every that many seconds and logs the modules with
 //! requests left, so a stall names what it waits for. It reads only (through
 //! `ReadProcessMemory`, so a pointer that is not mapped yet reads as nothing)
-//! and only in Series 1.0.2.1, whose getter it checks byte for byte first.
+//! and only in Series 1.0.2.1, whose getter it checks first, by the hash of
+//! all its bytes; where the engine is it reads from that getter.
 #![cfg_attr(not(windows), allow(dead_code))]
 
-/// The engine's getter, `mov rax, [rip + disp]; ret`, in Series 1.0.2.1.
-const GETTER_RVA: usize = 0x4d9_eda0;
-const GETTER: [u8; 8] = [0x48, 0x8b, 0x05, 0x99, 0xc4, 0x8a, 0x02, 0xc3];
+use victory_loader::title_code::Code;
+
+/// The engine's getter, whole, in Series 1.0.2.1: it loads the engine's
+/// pointer from a place given relative to itself.
+const GETTER: Code = Code { at: 0x4d9_eda0, len: 8, hash: "dede96f6887ce108" };
+
+/// Where the engine's pointer is in the image, as the `getter` found there
+/// says; `None` if it is not `known`, the one these offsets are for.
+fn engine_at(known: &Code, getter: &[u8; 8]) -> Option<usize> {
+    let disp = i32::from_le_bytes([getter[3], getter[4], getter[5], getter[6]]);
+    known.is(getter).then(|| (known.at + 7).wrapping_add_signed(disp as isize))
+}
 /// The per-module counters in the engine: 49 modules of 0xc0 bytes from
 /// +0x48, each with five 64-bit counts 0x18 bytes apart; their totals
 /// follow. The wait loop copies these 0x2c48 bytes and waits for the five
@@ -91,14 +101,15 @@ fn read(at: usize, out: &mut [u8]) -> bool {
 #[cfg(windows)]
 fn watch(base: usize, every: std::time::Duration) {
     let mut getter = [0u8; 8];
-    if !read(base + GETTER_RVA, &mut getter) || getter != GETTER {
+    let there = read(base + GETTER.at, &mut getter);
+    let Some(engine) = engine_at(&GETTER, &getter).filter(|_| there) else {
         tracing::info!(
-            "VICTORY_STREAM_WATCH: not Series 1.0.2.1's streaming engine getter at +{GETTER_RVA:#x}; no watch"
+            "VICTORY_STREAM_WATCH: not Series 1.0.2.1's streaming engine getter at +{:#x}; no watch",
+            GETTER.at
         );
         return;
-    }
-    let disp = i32::from_le_bytes([getter[3], getter[4], getter[5], getter[6]]);
-    let global = (base + GETTER_RVA + 7).wrapping_add_signed(disp as isize);
+    };
+    let global = base + engine;
     tracing::info!(every_s = every.as_secs(), "VICTORY_STREAM_WATCH: watching the title's streaming requests");
     let mut stats = vec![0u8; STATS_LEN];
     let mut last = None;
@@ -144,6 +155,41 @@ mod tests {
         let (modules, totals) = pending(&stats);
         assert_eq!(modules, vec![(3, [0, 0, 7, 0, 0]), (48, [0, 0, 0, 0, 1])]);
         assert_eq!(totals, [8, 0, 0, 0, 0]);
+    }
+
+    /// The engine's place comes from a getter that is known; one with any byte
+    /// another names none. (The title's own: from the user's copy of its
+    /// image, `VICTORY_TEST_TITLE_IMAGE`.)
+    #[test]
+    fn a_getter_with_other_bytes_names_no_engine() {
+        let refuses = |known: &Code, getter: [u8; 8]| {
+            for i in 0..8 {
+                let mut other = getter;
+                other[i] ^= 1;
+                assert_eq!(engine_at(known, &other), None, "byte {i}");
+            }
+            engine_at(known, &getter)
+        };
+        let ours = [1, 2, 3, 0xf0, 0xff, 0xff, 0xff, 8];
+        let hash: &'static str = Box::leak(blake3::hash(&ours).to_hex()[..16].to_owned().into_boxed_str());
+        assert_eq!(refuses(&Code { at: 0x1000, len: 8, hash }, ours), Some(0x1000 + 7 - 16));
+        assert_eq!(engine_at(&GETTER, &ours), None);
+
+        let Some(path) = std::env::var_os("VICTORY_TEST_TITLE_IMAGE").filter(|p| !p.is_empty()) else {
+            println!("SKIPPED the title's getter: VICTORY_TEST_TITLE_IMAGE names no image");
+            return;
+        };
+        let file = std::fs::read(path).expect("the image");
+        let word = |at: usize| u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
+        let pe = word(0x3c);
+        let table = pe + 24 + (word(pe + 20) & 0xffff);
+        let at = (0..word(pe + 6) & 0xffff)
+            .map(|i| table + 40 * i)
+            .find(|s| (word(s + 12)..word(s + 12) + word(s + 16)).contains(&GETTER.at))
+            .map(|s| GETTER.at - word(s + 12) + word(s + 20))
+            .expect("a section");
+        // The streaming engine's pointer, as `victory_loader::pool_watch` names it.
+        assert_eq!(refuses(&GETTER, file[at..at + 8].try_into().unwrap()), Some(0x0764_b240));
     }
 
     // The totals' five counts fit in the bytes read.

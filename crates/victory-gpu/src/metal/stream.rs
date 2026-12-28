@@ -75,6 +75,12 @@ pub(crate) enum Kind {
     /// mac (`VICTORY_WIRE_OVERLAY`, `super::wire_overlay`): darkens an upscaled output by a wire coverage
     /// target ([`Stream::wire_resolve`]).
     WireResolve = 30,
+    /// mac (`VICTORY_METAL_SMALL_PASSES`): a full-target pass of the title's as a compute kernel
+    /// ([`Stream::small_pass`]).
+    SmallPass = 31,
+    /// mac (`VICTORY_METAL_OCCLUSION_QUERIES`; ABI 58): what the draws after it in the pass show is counted
+    /// ([`Stream::visibility`]).
+    Visibility = 32,
 }
 
 /// What an indirect execution runs per record ([`Stream::indirect`]).
@@ -149,6 +155,11 @@ pub(crate) type Handle = u64;
 pub(crate) enum Fix {
     /// `words[handle]` a buffer, `words[offset]` the byte offset in it.
     Place { handle: usize, offset: usize },
+    /// mac (`VICTORY_METAL_INDIRECT_ZEROS=1`; from HybridMac 17f0c32): as
+    /// `Place`, of what an indirect command reads its counts from: zeros
+    /// where no wrap holds that memory any more
+    /// ([`super::indirect_gone::counts_place`]).
+    Counts { handle: usize, offset: usize },
     /// `words[word]` a GPU address.
     Gpu { word: usize },
     /// The 8 bytes at byte `byte` of argument unit `unit`: a GPU address.
@@ -194,15 +205,32 @@ pub(crate) struct Stream {
     /// other data: the GPU wrote into it and the title crashed, and
     /// released ones faulted the GPU).
     fixups: Vec<Fixup>,
+    /// Log only (`VICTORY_METAL_INDIRECT_GONE`; empty without it): its
+    /// indirect commands ([`Stream::note_indirect`]).
+    indirects: Vec<super::indirect_gone::Note>,
     /// The first operand word of the last command recorded.
     last_op: usize,
     /// The argument unit the last command kept.
     last_kept: usize,
     /// Whether the most recently pushed command was a barrier (deduplicates consecutive barriers).
     last_barrier: bool,
+    /// mac (`VICTORY_METAL_BARRIER_REACH`, `crate::barrier_reach`): the words
+    /// there were with the last dispatch it was told of (0: none), and how
+    /// many barriers were made one with the barrier before them.
+    reach_mark: usize,
+    joined: u32,
     /// Log only: the class of the title's barrier call the next barrier
     /// word is of ([`Stream::barrier_class`]; 0: none noted).
     class_next: u8,
+    /// mac (`VICTORY_METAL_GEOMETRY_WAIT`): the `BARRIER_GEOMETRY_*` bits of
+    /// the next barrier's word ([`Stream::barrier_geometry`]; 0: none).
+    geometry_next: u64,
+    /// Where the words after the last render pass begin (0: none has ended
+    /// here), for [`Stream::between_passes`].
+    pass_ended: usize,
+    /// The first operand word of the last render pass begun, for
+    /// [`Stream::visibility`].
+    pass_op: usize,
     /// Log only: the bits of the next dispatch's word ([`Stream::run_bits`];
     /// 0: none).
     run_next: u64,
@@ -212,7 +240,14 @@ pub(crate) struct Stream {
     dry_barriers: u32,
     /// The passes recorded now are of half B ([`Stream::PASS_HALF_B_BIT`]).
     half_b: bool,
+    /// mac (`VICTORY_METAL_ROOM=1`; `None` without it): the room to take
+    /// with the first command.
+    room: Option<super::room::Sizes>,
 }
+
+/// Where a title address is now: a buffer, the offset in it, the offset
+/// within its wrap or span, the GPU address, and the page table's pair id.
+type Found = (Handle, u64, u64, u64, Option<u32>);
 
 impl Stream {
     /// Encoded header word of a standalone `Kind::Barrier` command.
@@ -233,6 +268,13 @@ impl Stream {
     pub(crate) const BARRIER_NO_RENDER_BIT: u64 = 1 << 36;
     /// In a render pass, what comes after reads it in its fragment stage alone.
     pub(crate) const BARRIER_FRAGMENT_BIT: u64 = 1 << 37;
+    /// mac (`VICTORY_METAL_GEOMETRY_WAIT`, `super::geometry_wait`): vertices
+    /// after it read what a pass before wrote, as the title names them, or as
+    /// they are within a wider side. Unlike the hints, two barriers in a row
+    /// have what either has: the bits only ever add a wait.
+    pub(crate) const BARRIER_GEOMETRY_NAMED_BIT: u64 = 1 << 43;
+    pub(crate) const BARRIER_GEOMETRY_WITHIN_BIT: u64 = 1 << 44;
+    const BARRIER_GEOMETRY_BITS: u64 = Self::BARRIER_GEOMETRY_NAMED_BIT | Self::BARRIER_GEOMETRY_WITHIN_BIT;
     const BARRIER_SCOPE_BITS: u64 = Self::BARRIER_TEXTURES_BIT | Self::BARRIER_BUFFERS_BIT;
 
     /// The hints of two barriers recorded one after another, as one barrier:
@@ -254,6 +296,9 @@ impl Stream {
     }
 
     fn push(&mut self, kind: Kind, operands: &[u64]) {
+        if let Some(sizes) = self.room.take() {
+            self.take_room(sizes);
+        }
         match kind {
             Kind::Barrier => self.dry_barriers += u32::from(self.dry_prev),
             // A compute dispatch (an indirect one: kind 2).
@@ -277,6 +322,9 @@ impl Stream {
 
     /// Copies `arguments` into the stream's bytes; their place, for a patch.
     fn keep(&mut self, arguments: &[u8]) -> usize {
+        if let Some(sizes) = self.room.take() {
+            self.take_room(sizes);
+        }
         let at = self.bytes.len();
         self.last_kept = at;
         let units = arguments.len().div_ceil(16);
@@ -329,18 +377,72 @@ impl Stream {
     pub(crate) fn barrier_scoped(&mut self, hints: u64) {
         super::barrier_stats::stream(!self.last_barrier);
         let class = u64::from(std::mem::take(&mut self.class_next));
+        let geometry = std::mem::take(&mut self.geometry_next);
         if !self.last_barrier {
             let at = self.words.len();
             self.push(Kind::Barrier, &[]);
-            self.words[at] |= hints | class << Self::BARRIER_CLASS_SHIFT;
+            self.words[at] |= hints | geometry | class << Self::BARRIER_CLASS_SHIFT;
         } else if let Some(last) = self.words.last_mut() {
             // (A barrier that coalesces is one word, the last. Of two with
             // a class it has the stricter; one with none, a call without
             // groups or a barrier of ours, leaves the two without.)
             let was = (*last & Self::BARRIER_CLASS_BITS) >> Self::BARRIER_CLASS_SHIFT;
             let class = if was == 0 || class == 0 { 0 } else { was.max(class) };
-            *last = Self::merged_barrier(*last & !Self::BARRIER_CLASS_BITS, hints) | class << Self::BARRIER_CLASS_SHIFT;
+            let geometry = geometry | *last & Self::BARRIER_GEOMETRY_BITS;
+            *last = Self::merged_barrier(*last & !Self::BARRIER_CLASS_BITS, hints) | geometry | class << Self::BARRIER_CLASS_SHIFT;
+            self.joined = self.joined.wrapping_add(1);
         }
+    }
+
+    /// mac (`VICTORY_METAL_BARRIER_REACH`, this and the five below): the
+    /// dispatch just recorded is one it was told of.
+    pub(crate) fn reach_mark(&mut self) {
+        self.reach_mark = self.words.len();
+    }
+
+    /// Whether nothing but a barrier was recorded since.
+    pub(crate) fn reach_goes_on(&self) -> bool {
+        self.reach_mark != 0 && self.words.len() == self.reach_mark + usize::from(self.last_barrier)
+    }
+
+    /// Whether the barrier the stream ends with is one for everything, a
+    /// compute encoder's too; `None` where it ends with none.
+    pub(crate) fn whole_barrier(&self) -> Option<bool> {
+        let word = self.words.last().filter(|_| self.last_barrier)?;
+        Some(word & (Self::BARRIER_SCOPE_BITS | Self::BARRIER_NO_COMPUTE_BIT) == 0)
+    }
+
+    pub(crate) fn joined(&self) -> u32 {
+        self.joined
+    }
+
+    /// Takes the barrier the stream ends with out of it, for
+    /// [`Stream::put_barrier`] after the dispatch recorded next.
+    pub(crate) fn take_barrier(&mut self) -> Option<u64> {
+        if !std::mem::take(&mut self.last_barrier) {
+            return None;
+        }
+        self.commands -= 1;
+        self.words.pop()
+    }
+
+    /// The barrier with this word, as [`Stream::take_barrier`] gave it.
+    pub(crate) fn put_barrier(&mut self, word: u64) {
+        let at = self.words.len();
+        self.push(Kind::Barrier, &[]);
+        self.words[at] = word;
+    }
+
+    /// mac (`VICTORY_METAL_GEOMETRY_WAIT`, `super::geometry_wait`): the
+    /// barrier recorded next is of a call that says this of the geometry
+    /// after it. Never called without the switch.
+    pub(crate) fn barrier_geometry(&mut self, says: super::geometry_wait::Says) {
+        use super::geometry_wait::Says;
+        self.geometry_next |= match says {
+            Says::Nothing => 0,
+            Says::Within => Self::BARRIER_GEOMETRY_WITHIN_BIT,
+            Says::Named => Self::BARRIER_GEOMETRY_NAMED_BIT,
+        };
     }
 
     /// Log only (`crate::barrier_classes`, `VICTORY_METAL_BARRIER_RUNS=1`): the
@@ -533,7 +635,28 @@ impl Stream {
         }
         o[48..52].copy_from_slice(&[u64::from(size.0), u64::from(size.1), u64::from(samples), u64::from(layers)]);
         self.push(Kind::Pass, &o);
+        self.pass_op = self.last_op;
     }
+
+    /// mac (`VICTORY_METAL_OCCLUSION_QUERIES`; from WinMac #313): from here on in the open pass the samples
+    /// that pass the depth and stencil tests are counted into the 8 bytes at `offset` of `buffer` (`mode` 2; 1:
+    /// whether there was any), until the next such command (0: not counted). A pass has one such buffer, and
+    /// the bridge begins it as a pass of its own, whatever `VICTORY_METAL_MERGE_PASSES`. Where the bridge
+    /// leaves a draw out while it counts, it writes 1 to the 8 bytes at `part` of the buffer.
+    pub(crate) fn visibility(&mut self, mode: u64, buffer: Handle, offset: u64, part: u64) {
+        if mode != 0 {
+            debug_assert!(self.pass_op != 0, "outside a pass");
+            if self.pass_op != 0 {
+                debug_assert_eq!(self.words[self.pass_op - 1] & 0xffff, Kind::Pass as u64);
+                self.words[self.pass_op + 42] |= Self::PASS_COUNTED_BIT;
+            }
+        }
+        self.push(Kind::Visibility, &[mode, buffer, offset, part]);
+    }
+
+    /// In a pass's depth actions (operand 42), with a depth target or not: it
+    /// has [`Stream::visibility`] commands (the bridge's `K_PASS_COUNTED`).
+    pub(crate) const PASS_COUNTED_BIT: u64 = 1 << 18;
 
     /// In a pass's depth actions (operand 42): the title's depth view is
     /// read-only, so the pass may sample the depth it is bound to
@@ -546,6 +669,18 @@ impl Stream {
     /// of a run with `VICTORY_METAL_AB=clearpass` (the bridge's
     /// `K_PASS_HALF_B`, read for its "ab clearpass" line alone).
     pub(crate) const PASS_HALF_B_BIT: u64 = 1 << 17;
+
+    /// In the same operand: the pass has an encoder of its own, whatever
+    /// `VICTORY_METAL_MERGE_PASSES` (the bridge's `K_PASS_APART`). It says
+    /// nothing to the pass behind it.
+    pub(crate) const PASS_APART_BIT: u64 = 1 << 19;
+
+    /// Marks the pass just begun as one that does not go on in the encoder
+    /// of the pass before it (`PASS_APART_BIT`).
+    pub(crate) fn pass_apart(&mut self) {
+        debug_assert_eq!(self.words[self.last_op - 1] & 0xffff, Kind::Pass as u64);
+        self.words[self.last_op + 42] |= Self::PASS_APART_BIT;
+    }
 
     /// Whether the passes recorded from here on are of half B.
     pub(crate) fn set_half_b(&mut self, b: bool) {
@@ -561,6 +696,15 @@ impl Stream {
 
     pub(crate) fn end_pass(&mut self) {
         self.push(Kind::EndPass, &[]);
+        self.pass_ended = self.words.len();
+    }
+
+    /// mac (`VICTORY_METAL_GEOMETRY_WAIT`, its line alone): whether nothing
+    /// but a barrier was recorded since the last pass ended (barriers in a
+    /// row are one word); `None` where no pass has ended in this stream.
+    pub(crate) fn between_passes(&self) -> Option<bool> {
+        let since = self.words.len() - self.pass_ended;
+        (self.pass_ended != 0).then_some(since == 0 || since == 1 && self.last_barrier)
     }
 
     pub(crate) fn render_pipeline(&mut self, pipeline: Handle, depth_stencil: Handle) {
@@ -670,6 +814,21 @@ impl Stream {
         );
     }
 
+    /// mac (`VICTORY_METAL_SMALL_PASSES`): kernel `which` (0: pairs of samples along x, 1: along y) over
+    /// `size` texels of `target`, a 2D view of one level that shaders may write. Its resources are in
+    /// `heap` at the slots the title program's user data word `user` gives, its sampler is the first of
+    /// the static ones at GPU address `samplers`. Behind all work recorded before it and before all
+    /// recorded after it, as a pass is. Outside a render pass.
+    pub(crate) fn small_pass(&mut self, which: u64, heap: Handle, samplers: u64, user: u32, target: Handle, size: (u32, u32)) {
+        self.push(Kind::SmallPass, &[which, heap, samplers, u64::from(user), target, u64::from(size.0) | u64::from(size.1) << 32]);
+    }
+
+    /// Says of the open pass that a kernel of [`Self::small_pass`] could stand for it: for the times of
+    /// the two (`VICTORY_METAL_GPU_TIMES`), nothing is drawn or changed.
+    pub(crate) fn small_pass_left(&mut self) {
+        self.push(Kind::SmallPass, &[2]);
+    }
+
     /// mac (`VICTORY_WIRE_OVERLAY`; from WinMac 0e60f97): `other`'s commands after this stream's, with its
     /// argument bytes and the title addresses to resolve.
     pub(crate) fn append(&mut self, other: &Stream) {
@@ -683,6 +842,7 @@ impl Stream {
         self.fixups.extend(other.fixups.iter().map(|f| Fixup {
             fix: match f.fix {
                 Fix::Place { handle, offset } => Fix::Place { handle: handle + w, offset: offset + w },
+                Fix::Counts { handle, offset } => Fix::Counts { handle: handle + w, offset: offset + w },
                 Fix::Gpu { word } => Fix::Gpu { word: word + w },
                 Fix::Bytes { unit, byte } => Fix::Bytes { unit: unit + u, byte },
                 Fix::PairIndex { unit, byte, first, uav } => Fix::PairIndex { unit: unit + u, byte, first, uav },
@@ -691,10 +851,13 @@ impl Stream {
             va: f.va,
             len: f.len,
         }));
+        self.indirects.extend(other.indirects.iter().map(|n| super::indirect_gone::Note { op: n.op + w, ..*n }));
         self.commands += other.commands;
         self.last_op = other.last_op + w;
         self.last_kept = other.last_kept + u;
         self.last_barrier = other.last_barrier;
+        self.pass_ended = if other.pass_ended == 0 { 0 } else { other.pass_ended + w };
+        self.pass_op = if other.pass_op == 0 { 0 } else { other.pass_op + w };
         (self.dry_prev, self.dry_barriers) = (false, 0);
     }
 
@@ -973,6 +1136,24 @@ impl Stream {
         self.fixups.push(Fixup { va, len, fix });
     }
 
+    /// mac (`VICTORY_METAL_INDIRECT_ZEROS=1`): [`Stream::fix_place`] for
+    /// the counts of an indirect command ([`Fix::Counts`]).
+    pub(crate) fn fix_counts(&mut self, handle: usize, offset: usize, va: u64, len: u64) {
+        let fix = Fix::Counts { handle: self.last_op + handle, offset: self.last_op + offset };
+        self.fixups.push(Fixup { va, len, fix });
+    }
+
+    /// mac (`VICTORY_METAL_INDIRECT_GONE`, log only): what the last command,
+    /// an indirect one, runs and reads.
+    pub(crate) fn note_indirect(&mut self, note: super::indirect_gone::Note) {
+        self.indirects.push(super::indirect_gone::Note { op: self.last_op, ..note });
+    }
+
+    /// The indirect commands noted.
+    pub(super) fn indirects(&self) -> &[super::indirect_gone::Note] {
+        &self.indirects
+    }
+
     /// The last command's operand `operand` holds title address `va`'s GPU
     /// address.
     pub(crate) fn fix_gpu(&mut self, operand: usize, va: u64, len: u64) {
@@ -998,9 +1179,38 @@ impl Stream {
     /// pair id), its words and argument bytes with every one written in, the
     /// argument addresses sealed to those bytes; `None` when nothing moved.
     /// Valid while the returned bytes live.
-    pub(crate) fn resolved(&self, resolve: impl Fn(u64, u64, bool) -> (Handle, u64, u64, u64, Option<u32>)) -> Option<(Vec<u64>, Vec<u128>)> {
-        if self.fixups.is_empty() {
+    pub(crate) fn resolved(&self, resolve: impl Fn(u64, u64, bool) -> Found) -> Option<(Vec<u64>, Vec<u128>)> {
+        let mut now = Vec::new();
+        if !self.found_elsewhere(resolve, &mut now) {
             return None;
+        }
+        let mut words = self.words.clone();
+        let bytes = self.written_in(&now, &mut words);
+        Some((words, bytes))
+    }
+
+    /// mac (`VICTORY_METAL_ROOM=1`): [`resolved`](Self::resolved), with the
+    /// words put behind those of `onto`: the stream's own where nothing
+    /// moved, and its argument bytes where something did.
+    pub(crate) fn resolved_onto(&self, onto: &mut Vec<u64>, resolve: impl Fn(u64, u64, bool) -> Found) -> Option<Vec<u128>> {
+        thread_local! {
+            static NOW: std::cell::Cell<Vec<Found>> = const { std::cell::Cell::new(Vec::new()) };
+        }
+        let mut now = NOW.take();
+        now.clear();
+        let moved = self.found_elsewhere(resolve, &mut now);
+        let at = onto.len();
+        onto.extend_from_slice(&self.words);
+        let bytes = moved.then(|| self.written_in(&now, &mut onto[at..]));
+        NOW.set(now);
+        bytes
+    }
+
+    /// Finds every title address anew, into the empty `now`; whether any is
+    /// elsewhere than its words and argument bytes say.
+    fn found_elsewhere(&self, resolve: impl Fn(u64, u64, bool) -> Found, now: &mut Vec<Found>) -> bool {
+        if self.fixups.is_empty() {
+            return false;
         }
         let read_u64 = |bytes: &[u128], unit: usize, byte: usize| -> u64 {
             // SAFETY: inside the unit run the command kept (8 bytes at a
@@ -1012,52 +1222,57 @@ impl Stream {
             // root constant's offset).
             unsafe { bytes.as_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u32>().read_unaligned() }
         };
-        let mut last_root: Option<(u64, (Handle, u64, u64, u64, Option<u32>))> = None;
-        let now: Vec<(Handle, u64, u64, u64, Option<u32>)> = self
-            .fixups
-            .iter()
-            .map(|f| {
-                if matches!(f.fix, Fix::PairIndex { .. } | Fix::WrapOffset { .. }) {
-                    if let Some((va, res)) = last_root
-                        && va == f.va
-                    {
-                        return res;
-                    }
-                    let res = resolve(f.va, f.len, true);
-                    last_root = Some((f.va, res));
-                    res
-                } else {
-                    resolve(f.va, f.len, false)
+        let mut last_root: Option<(u64, Found)> = None;
+        now.extend(self.fixups.iter().map(|f| {
+            if matches!(f.fix, Fix::PairIndex { .. } | Fix::WrapOffset { .. }) {
+                if let Some((va, res)) = last_root
+                    && va == f.va
+                {
+                    return res;
                 }
-            })
-            .collect();
-        let moved = self.fixups.iter().zip(&now).any(|(f, &(handle, offset, wrap_offset, gpu, id))| match f.fix {
+                let res = resolve(f.va, f.len, true);
+                last_root = Some((f.va, res));
+                res
+            } else {
+                resolve(f.va, f.len, false)
+            }
+        }));
+        self.fixups.iter().zip(now.iter()).any(|(f, &(handle, offset, wrap_offset, gpu, id))| match f.fix {
             Fix::Place { handle: h, offset: o } => self.words[h] != handle || self.words[o] != offset,
+            Fix::Counts { handle: h, offset: o } => (self.words[h], self.words[o]) != super::indirect_gone::counts_place(handle, offset, f.len),
             Fix::Gpu { word } => self.words[word] != gpu,
             Fix::Bytes { unit, byte } => read_u64(&self.bytes, unit, byte) != gpu,
             Fix::PairIndex { unit, byte, first, uav } => {
                 read_u32(&self.bytes, unit, byte) != super::pages::pair_index_of(first, id) + u32::from(uav)
             }
             Fix::WrapOffset { unit, byte } => read_u32(&self.bytes, unit, byte) != wrap_offset as u32,
-        });
-        if !moved {
-            return None;
-        }
-        let (mut words, mut bytes) = (self.words.clone(), self.bytes.clone());
-        for (f, &(handle, offset, wrap_offset, gpu, id)) in self.fixups.iter().zip(&now) {
+        })
+    }
+
+    /// Writes the addresses `now` into `words` (a copy of the stream's) and
+    /// into a copy of its argument bytes, which it gives, and that copy's
+    /// addresses into the words.
+    fn written_in(&self, now: &[Found], words: &mut [u64]) -> Vec<u128> {
+        let mut bytes = self.bytes.clone();
+        for (f, &(handle, offset, wrap_offset, gpu, id)) in self.fixups.iter().zip(now) {
             match f.fix {
                 Fix::Place { handle: h, offset: o } => (words[h], words[o]) = (handle, offset),
+                Fix::Counts { handle: h, offset: o } => {
+                    (words[h], words[o]) = super::indirect_gone::counts_place(handle, offset, f.len);
+                    super::indirect_gone::counts_written(f.va, f.len, handle, words[h]);
+                }
                 Fix::Gpu { word } => words[word] = gpu,
-                // SAFETY: as in `read_u64`.
+                // SAFETY: inside the unit run the command kept (8 bytes at a
+                // root parameter's offset), as where it is read.
                 Fix::Bytes { unit, byte } => unsafe {
                     bytes.as_mut_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u64>().write_unaligned(gpu);
                 },
-                // SAFETY: as in `read_u32`.
+                // SAFETY: as above (4 bytes at a root constant's offset).
                 Fix::PairIndex { unit, byte, first, uav } => unsafe {
                     let value = super::pages::pair_index_of(first, id) + u32::from(uav);
                     bytes.as_mut_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u32>().write_unaligned(value);
                 },
-                // SAFETY: as in `read_u32`.
+                // SAFETY: as above.
                 Fix::WrapOffset { unit, byte } => unsafe {
                     bytes.as_mut_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u32>().write_unaligned(wrap_offset as u32);
                 },
@@ -1067,7 +1282,27 @@ impl Stream {
         for &(word, at) in &self.patches {
             words[word] = base + at as u64 * 16;
         }
-        Some((words, bytes))
+        bytes
+    }
+
+    /// mac (`VICTORY_METAL_ROOM=1`, [`super::room`]): an empty stream with
+    /// room for `sizes`, taken when its first command is recorded.
+    pub(crate) fn with_room(sizes: super::room::Sizes) -> Stream {
+        Stream { room: Some(sizes), ..Stream::default() }
+    }
+
+    /// The room it was given to begin with, taken now.
+    #[cold]
+    fn take_room(&mut self, [words, bytes, patches, fixups]: super::room::Sizes) {
+        self.words.reserve_exact(words);
+        self.bytes.reserve_exact(bytes);
+        self.patches.reserve_exact(patches);
+        self.fixups.reserve_exact(fixups);
+    }
+
+    /// What it holds, as [`with_room`](Self::with_room) takes it.
+    pub(crate) fn sizes(&self) -> super::room::Sizes {
+        [self.words.len(), self.bytes.len(), self.patches.len(), self.fixups.len()]
     }
 
     /// The words as they are: sealed once [`Stream::sealed`] ran and nothing
@@ -1220,6 +1455,36 @@ mod tests {
         assert_eq!(s.words()[0], Stream::BARRIER_WORD);
     }
 
+    /// `Stream::barrier_geometry`: without it a barrier's word is what it
+    /// was; two in a row have what either says, whatever their hints, and a
+    /// barrier after that has none of it.
+    #[test]
+    fn what_a_barrier_says_of_the_geometry_after_it_is_never_lost() {
+        use super::super::geometry_wait::Says;
+        let (named, within) = (Stream::BARRIER_GEOMETRY_NAMED_BIT, Stream::BARRIER_GEOMETRY_WITHIN_BIT);
+        let mut s = Stream::default();
+        s.barrier_geometry(Says::Nothing);
+        s.barrier();
+        assert_eq!(s.words()[0], Stream::BARRIER_WORD);
+        s.barrier_geometry(Says::Named);
+        s.barrier();
+        s.barrier_scoped(Stream::BARRIER_TEXTURES_BIT);
+        s.barrier_geometry(Says::Within);
+        s.barrier();
+        assert_eq!((s.words().len(), s.words()[0]), (1, Stream::BARRIER_WORD | named | within));
+        assert_eq!(s.between_passes(), None);
+        s.end_pass();
+        assert_eq!(s.between_passes(), Some(true));
+        s.barrier();
+        assert_eq!(*s.words().last().unwrap(), Stream::BARRIER_WORD);
+        s.barrier();
+        assert_eq!(s.between_passes(), Some(true));
+        s.fill(1, 0, 16, 0);
+        s.barrier();
+        assert_eq!(s.between_passes(), Some(false));
+        assert_eq!((named | within) & (Stream::BARRIER_CLASS_BITS | Stream::BARRIER_SCOPE_BITS | Stream::BARRIER_FRAGMENT_BIT | 0xffff_ffff), 0);
+    }
+
     #[test]
     fn barriers_one_after_another_keep_the_hints_of_both() {
         let (tex, buf) = (Stream::BARRIER_TEXTURES_BIT, Stream::BARRIER_BUFFERS_BIT);
@@ -1299,6 +1564,53 @@ mod tests {
         // SAFETY: the first unit's 8 bytes at byte 8.
         let gpu = unsafe { bytes.as_ptr().cast::<u8>().add(8).cast::<u64>().read_unaligned() };
         assert_eq!(gpu, 0xbbbb_0000, "the root view's GPU address");
+    }
+
+    /// `VICTORY_METAL_ROOM=1`: the words put behind a submission's are those
+    /// of [`Stream::resolved`], moved or not, and the ones before them stay;
+    /// a stream that began with room, enough or not, records the same.
+    #[test]
+    fn a_stream_resolved_onto_others_words_is_the_one_resolved_alone() {
+        let record = |mut s: Stream| {
+            s.fill(5, 0, 16, 1);
+            s.fix_place(0, 1, 0x1000, 16);
+            let mut args = [0u8; 32];
+            args[8..16].copy_from_slice(&0xaaaa_0000u64.to_le_bytes());
+            args[16..20].copy_from_slice(&0x40u32.to_le_bytes());
+            s.dispatch(9, [64, 1, 1], (3, 4), &args, [1, 1, 1]);
+            s.fix_bytes(&[ArgFix::Gpu { byte: 8, va: 0x3000, len: 4 }, ArgFix::WrapOffset { byte: 16, va: 0x4000 }]);
+            s.sealed();
+            s
+        };
+        let plain = record(Stream::default());
+        for (handle, moves) in [(5, false), (6, true)] {
+            let find = |va: u64, _: u64, root: bool| match va {
+                0x1000 => (handle, 0, 0, 0, None),
+                0x3000 => (0, 0, 0, if moves { 0xbbbb_0000 } else { 0xaaaa_0000 }, None),
+                _ => {
+                    assert!(root);
+                    (0, 0, if moves { 0x80 } else { 0x40 }, 0, None)
+                }
+            };
+            for s in [record(Stream::with_room([1, 0, 1, 1])), record(Stream::with_room([500, 60, 40, 30]))] {
+                let mut onto = vec![1, 2, 3];
+                let bytes = s.resolved_onto(&mut onto, find);
+                assert_eq!(onto[..3], [1, 2, 3]);
+                // (The dispatch's argument address is that of each one's own bytes.)
+                let at = s.patches[0].0;
+                let alone = plain.resolved(find);
+                assert_eq!((bytes.is_some(), alone.is_some()), (moves, moves));
+                let (mut want, want_bytes) = alone.unwrap_or_else(|| (plain.words.clone(), plain.bytes.clone()));
+                let kept = bytes.as_ref().unwrap_or(&s.bytes);
+                assert_eq!(kept, &want_bytes);
+                want[at] = kept.as_ptr() as u64;
+                assert_eq!(onto[3..], want[..]);
+            }
+        }
+        let roomy = record(Stream::with_room([500, 60, 40, 30]));
+        assert!(roomy.words.capacity() >= 500 && roomy.bytes.capacity() >= 60 && roomy.fixups.capacity() >= 30);
+        assert_eq!(roomy.sizes(), plain.sizes());
+        assert_eq!(Stream::with_room([500; 4]).words.capacity(), 0, "nothing is taken before a command");
     }
 
     #[test]

@@ -12,7 +12,7 @@
 //!
 //! A hook in front of the mixer's per-group output step (`+0x4e59960`, run on
 //! the title's mixer thread once a mixer frame for each live group; Series
-//! 1.0.2.1 only, its 17 first bytes checked first) copies that group's two
+//! 1.0.2.1 only, its 17 first bytes checked first, by their hash) copies that group's two
 //! channels into a ring while a PlayStation pad is open; a thread of ours
 //! plays the ring on channels 3 and 4 (the actuators) of the controller's
 //! 4-channel USB audio endpoint, "DualSense Wireless Controller", through
@@ -25,13 +25,11 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
-/// The mixer's per-group output step (title offset) and its first 17 bytes
-/// (`push rsi; push rdi; push rbx; sub rsp, 0xa0; mov rsi, [rcx+0x7b0]`, all
-/// position independent).
-const OUTPUT_STEP: usize = 0x4e5_9960;
-const OUTPUT_PROLOGUE: [u8; 17] = [
-    0x56, 0x57, 0x53, 0x48, 0x81, 0xec, 0xa0, 0x00, 0x00, 0x00, 0x48, 0x8b, 0xb1, 0xb0, 0x07, 0x00, 0x00,
-];
+use victory_loader::title_code::Code;
+
+/// The mixer's per-group output step and its first whole instructions, all
+/// position independent.
+const OUTPUT_STEP: Code = Code { at: 0x4e5_9960, len: 17, hash: "6b62d4c0152df4af" };
 /// The mix group manager (a pointer, title offset) and the `PadHaptics`
 /// group's index (u16).
 const MANAGER: usize = 0xa92_4088;
@@ -263,14 +261,14 @@ pub(super) unsafe fn install(base: usize, size: usize) -> Result<(), &'static st
         VirtualProtect,
     };
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    if OUTPUT_STEP + OUTPUT_PROLOGUE.len() > size {
+    if OUTPUT_STEP.at + OUTPUT_STEP.len > size {
         return Err("the image is too small (another build?)");
     }
-    let at = base + OUTPUT_STEP;
+    let at = base + OUTPUT_STEP.at;
     // SAFETY: inside the mapped image (checked above); nothing runs yet.
-    if unsafe { std::slice::from_raw_parts(at as *const u8, OUTPUT_PROLOGUE.len()) } != OUTPUT_PROLOGUE {
+    let Some(prologue) = (unsafe { OUTPUT_STEP.bytes_in(base) }) else {
         return Err("the mixer's output step is not the expected code (another build?)");
-    }
+    };
     let jump = |to: usize| -> [u8; 14] {
         let mut j = [0xff, 0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         j[6..].copy_from_slice(&(to as u64).to_le_bytes());
@@ -284,9 +282,9 @@ pub(super) unsafe fn install(base: usize, size: usize) -> Result<(), &'static st
     // SAFETY: our page: the displaced prologue, then a jump back after it;
     // made executable once written.
     unsafe {
-        std::ptr::copy_nonoverlapping(OUTPUT_PROLOGUE.as_ptr(), trampoline, OUTPUT_PROLOGUE.len());
-        let back = jump(at + OUTPUT_PROLOGUE.len());
-        std::ptr::copy_nonoverlapping(back.as_ptr(), trampoline.add(OUTPUT_PROLOGUE.len()), back.len());
+        std::ptr::copy_nonoverlapping(prologue.as_ptr(), trampoline, prologue.len());
+        let back = jump(at + prologue.len());
+        std::ptr::copy_nonoverlapping(back.as_ptr(), trampoline.add(prologue.len()), back.len());
         let mut old = 0;
         VirtualProtect(trampoline.cast(), 4096, PAGE_EXECUTE_READ, &mut old);
         FlushInstructionCache(GetCurrentProcess(), trampoline.cast(), 64);
@@ -294,7 +292,7 @@ pub(super) unsafe fn install(base: usize, size: usize) -> Result<(), &'static st
     GAIN.store(gain_from_text(std::env::var("VICTORY_DS_HAPTICS_GAIN_DB").ok().as_deref()).to_bits(), Ordering::Relaxed);
     TRAMPOLINE.store(trampoline as usize, Ordering::Release);
     IMAGE.store(base, Ordering::Release);
-    let mut patch = [0xCCu8; OUTPUT_PROLOGUE.len()];
+    let mut patch = [0xCCu8; OUTPUT_STEP.len];
     patch[..14].copy_from_slice(&jump(output_step as unsafe extern "system" fn(usize) -> usize as usize));
     let mut old = 0;
     // SAFETY: the title's function head (checked above), made writable for
@@ -554,6 +552,13 @@ mod tests {
         let mut out = [9.0f32; 4];
         interleave(&[[0.1, 0.2], [0.3, 0.4]], 1.0, 2, &mut out);
         assert_eq!(out, [0.0; 4], "fewer than 4 channels: nothing is played");
+    }
+
+    /// The step's first instructions have room for the jump, and are the title's and no other.
+    #[test]
+    fn the_output_step_is_known_and_no_other() {
+        assert!(OUTPUT_STEP.len >= 14);
+        crate::title_image::known("the mixer's output step", &OUTPUT_STEP);
     }
 
     #[test]

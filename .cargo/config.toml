@@ -5,9 +5,50 @@ xtask = "run --quiet --package xtask --"
 [target.x86_64-pc-windows-gnullvm]
 linker = "tools/macos/gnullvm-cc.sh"
 
+# macOS cross build of the program as native ARM64 code (ARM64EC) for an ARM64 Wine; off unless that target is asked for
+# (docs/macos.md, "An ARM64 Wine"). The wrappers are from the WinMac port (0bdc68f, GPL-3.0-or-later).
+# The linker: llvm-mingw's own runtime, nothing of Microsoft's (arm64ec-mingw-link.sh). The other way, with Microsoft's
+# libraries (fetch-arm64ec-sdk.sh), is kept to compare with:
+#     CARGO_TARGET_ARM64EC_PC_WINDOWS_MSVC_LINKER=$PWD/tools/macos/arm64ec-lld-link.sh
+[target.arm64ec-pc-windows-msvc]
+linker = "tools/macos/arm64ec-mingw-link.sh"
+# The blake3 crate's own switch for its NEON code (its build script does not turn it on for a target it does not know;
+# the function that code calls is built by crates/victory-neon) is NOT given: measured on 27 December 2026 (M1 Max, an
+# ARM64 Wine 11.23, no game) the NEON code is the slower one in this build, 0.53 GiB/s to the portable code's 0.70 (the
+# x86-64 build under Apple's translator: 0.94). ARM64EC code may not use v16 to v31, and four hashes side by side do not
+# fit in the sixteen that are left. The hash is the same to the bit either way. To try it again, the two words
+# "--cfg", "blake3_neon" are added to the list of rustflags below (a second rustflags key is an error to cargo).
+# No load or store of a PAIR of vector registers (ldp q, stp q) in the native build's code. Measured on 27 December
+# 2026 (M1 Max, an ARM64 Wine 11.23, no game): in this process such an instruction costs about 2.3 ns, ten times what
+# it costs in a program of macOS itself, whatever the addresses; one register, or a pair of general ones, costs what
+# it should. The compiler writes such pairs for every copy of a known length from 32 bytes up, that is for every
+# value of that size that is moved: 64 bytes 13.5 ns with them and 1.3 ns without, 160 bytes 33.3 and 2.8. The
+# program built that night had 27,341 of them. (Why they are slow here is not known; what a thread that also runs
+# translated x86-64 code is set to is the first thing to suspect.) The feature is LLVM's own tuning, "paired 128-bit
+# loads and stores are slow"; rustc does not know it by name and says so in a warning for every crate. It does not
+# reach the standard library, which comes built, nor what a function saves of v6 to v15 on entry.
+#
+# NOT the processor (target-cpu=apple-m1, which was here for one commit, 22b3cdf4, and was never built into the
+# program): it was to give atomic operations their single instructions in place of loops of an exclusive load and
+# store (12,794 such loads in that night's program). Measured the same morning, the loops are the faster here: a
+# counter 4.1 ns alone and 8.1 with six threads each on its own, to 6.9 and 15.4 by the single instructions, which
+# is what the x86-64 build gets from Apple's translator (6.9 and 17.9); a lock 9.8 to 9.4; a shared pointer 10.7 to
+# 13.9. So the atomic operations were not why the native program waited longer for the descriptor heap's sync.
+# (That is of one word again and again. Where each operation is of another word the single instruction is the
+# faster, measured the same day: the taking of told slots, which alone is built with them, by an attribute on the
+# function, crates/victory-gpu/src/descriptor/reports.rs, `take_told`.)
+rustflags = ["-C", "target-feature=+slow-paired-128"]
+
 # C for the gnullvm target (mimalloc in `victory-alloc`): the same clang as the
 # linker, with MS extensions so mimalloc's .CRT$XL* TLS callbacks are emitted
 # (without them a thread's heap is never given back). Upstream f54109c8.
 [env]
 CC_x86_64_pc_windows_gnullvm = { value = "tools/macos/gnullvm-cc.sh", relative = true }
 CFLAGS_x86_64_pc_windows_gnullvm = "-fms-extensions"
+CC_arm64ec_pc_windows_msvc = { value = "tools/macos/arm64ec-cc.sh", relative = true }
+CXX_arm64ec_pc_windows_msvc = { value = "tools/macos/arm64ec-cc.sh", relative = true }
+AR_arm64ec_pc_windows_msvc = "/opt/homebrew/opt/llvm/bin/llvm-ar"
+# libdeflate's ARM64 code with NEON in the native ARM64 build (tools/macos/arm64ec-cc.sh acts on it, for that library's
+# files alone). A variable, because cargo builds C again when one of these changes and not when the script does. And no
+# pairs of vector registers in the C either (mimalloc, libdeflate), as in the Rust above.
+CFLAGS_arm64ec_pc_windows_msvc = "-DVICTORY_LIBDEFLATE_NEON=1 -Xclang -target-feature -Xclang +slow-paired-128"

@@ -60,6 +60,18 @@ impl Default for HostPolicy {
     }
 }
 
+/// mac, the native ARM64 build: who answers the title's imports of `memcpy`, `memmove`, `memset` and `memcmp` with
+/// x86-64 code of the program's own ([`title_copies_by`]).
+#[cfg(target_arch = "arm64ec")]
+static TITLE_COPIES: std::sync::OnceLock<fn(&str) -> Option<usize>> = std::sync::OnceLock::new();
+
+/// Says, before the title's imports are bound, who gives the address for one of its imports by name (`None`: the
+/// usual way). The program has the bytes (`apps/victory/src/own_copy.rs`); this crate binds.
+#[cfg(target_arch = "arm64ec")]
+pub fn title_copies_by(by: fn(&str) -> Option<usize>) {
+    let _ = TITLE_COPIES.set(by);
+}
+
 impl HostPolicy {
     /// No pass-through at all: shows the full surface a title needs.
     pub fn none() -> Self {
@@ -80,7 +92,15 @@ impl HostPolicy {
         // (`victory_gpu::heap_reports`); the host's own without it.
         #[cfg(windows)]
         if let ImportSymbol::Name { name, .. } = symbol {
-            return Some(victory_gpu::heap_reports::import(name, address));
+            // mac, the native ARM64 build with `VICTORY_OWN_COPY=1`: the title's copy, fill and compare are x86-64
+            // code of ours, as the title is, and no call of them goes over to native code and back.
+            #[cfg(target_arch = "arm64ec")]
+            if let Some(ours) = TITLE_COPIES.get().and_then(|by| by(name)) {
+                return Some(victory_gpu::import_count::wrap(dll, name, ours));
+            }
+            let address = victory_gpu::heap_reports::import(name, address);
+            // mac: with `VICTORY_IMPORT_COUNT=1` the calls of the C library are counted, whoever answers them.
+            return Some(victory_gpu::import_count::wrap(dll, name, address));
         }
         Some(address)
     }

@@ -10,6 +10,10 @@
 #[cfg(windows)]
 pub mod apu;
 pub mod audio;
+// mac: by which functions the title learns this computer's name (log only), and
+// with `VICTORY_COMPUTER_NAME=1` (off by default) a constant one in its place.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod computer_name;
 pub mod d3d12x;
 pub mod display;
 pub mod dsp;
@@ -95,6 +99,8 @@ pub(crate) fn all() -> Vec<HleModule> {
     all.push(lifecycle::module());
     #[cfg(windows)]
     all.push(net::module());
+    #[cfg(windows)]
+    all.push(computer_name::module());
     all.push(rpcrt4::module());
     #[cfg(windows)]
     all.push(xmem::module());
