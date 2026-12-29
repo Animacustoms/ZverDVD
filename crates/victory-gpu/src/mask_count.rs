@@ -16,13 +16,22 @@
 //! counted as full and also on their own, in case the title's mask does carry
 //! over. Nothing else changes; off, each hook is one cached load.
 //!
+//! Metal host alone: each pipeline first drawn under a non-full mask is named
+//! once, with its depth and stencil state, and a second line says, when it
+//! changes, which stencil bits any pipeline made so far tests, writes and
+//! leaves alone, how many there are, and whether a program was given a view of
+//! a stencil plane; and how many add or subtract up to a limit, which goes by
+//! the whole value, bits left alone too. The first line counts the clears of a
+//! stencil plane, which take every bit. Two bits nobody uses would do to draw the ten masks by the
+//! stencil test, with the title's programs as they are.
+//!
 //! Draws are what the title records: direct, indexed and mesh draws, and an
 //! indirect execution of a draw or mesh signature as one.
 
 // Draws reach it from the Windows build's lists (the D3D12 host's and Metal's).
 #![cfg_attr(not(windows), allow(dead_code))]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use crate::object::This;
@@ -62,6 +71,85 @@ struct Track {
     /// title may release it while the list still records; the WinMac
     /// port's #77, GPL-3.0).
     shaders: ShaderHashes,
+    /// It has drawn under a non-full mask since its start.
+    drew: bool,
+}
+
+/// A pipeline's depth and stencil state, as Metal has it (`MTLCompareFunction`,
+/// `MTLStencilOperation`: 0 keep).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stencil {
+    /// The depth target has a stencil plane.
+    pub(crate) plane: bool,
+    /// The depth test is on and is written.
+    pub(crate) depth_write: bool,
+    pub(crate) depth_compare: u64,
+    pub(crate) on: bool,
+    /// Per face: stencil fail, depth fail and pass, and the compare.
+    pub(crate) faces: [[u64; 4]; 2],
+    pub(crate) read_mask: u8,
+    pub(crate) write_mask: u8,
+}
+
+impl Stencil {
+    /// The bits its test looks at: none where both faces always (7) or never
+    /// (0) pass.
+    fn tests(&self) -> u8 {
+        if self.on && self.faces.iter().any(|f| !matches!(f[3], 0 | 7)) { self.read_mask } else { 0 }
+    }
+
+    /// Whether it adds or subtracts one up to a limit (`IncrementClamp` 3,
+    /// `DecrementClamp` 4): that goes by all eight bits, whatever its masks.
+    fn clamps(&self) -> bool {
+        self.writes() != 0 && self.faces.iter().any(|f| f[..3].iter().any(|op| matches!(op, 3 | 4)))
+    }
+
+    /// The bits it may change: none where every operation keeps them.
+    fn writes(&self) -> u8 {
+        if self.on && self.faces.iter().any(|f| f[..3].iter().any(|&op| op != 0)) { self.write_mask } else { 0 }
+    }
+}
+
+/// The stencil bits in use by all pipelines made so far.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct Bits {
+    pipelines: u64,
+    with_plane: u64,
+    testing: u64,
+    writing: u64,
+    clamping: u64,
+    tested: u8,
+    written: u8,
+    /// A view of a stencil plane was made for a program.
+    viewed: bool,
+}
+
+impl Bits {
+    fn made(&mut self, s: &Stencil) {
+        self.pipelines += 1;
+        self.with_plane += u64::from(s.plane);
+        self.testing += u64::from(s.tests() != 0);
+        self.writing += u64::from(s.writes() != 0);
+        self.clamping += u64::from(s.clamps());
+        self.tested |= s.tests();
+        self.written |= s.writes();
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "{NAME}: stencil: {} graphics pipelines so far, {} over a stencil plane, {} test it, {} write it, {} of them up to a limit; bits tested {:#04x}, \
+             written {:#04x}, left alone {:#04x}; a program was given a view of a stencil plane: {}",
+            self.pipelines,
+            self.with_plane,
+            self.testing,
+            self.writing,
+            self.clamping,
+            self.tested,
+            self.written,
+            !(self.tested | self.written),
+            self.viewed,
+        )
+    }
 }
 
 /// The counts since the last line.
@@ -79,6 +167,9 @@ struct Window {
     /// Per (pixel, vertex or mesh) shader hash, 0 for none: draws under a
     /// non-full mask.
     pipelines: HashMap<(u64, u64), u64>,
+    /// Clears of a stencil plane (Metal host alone), and those recorded after a
+    /// draw under a non-full mask in the same list.
+    clears: [u64; 2],
 }
 
 impl Window {
@@ -132,12 +223,15 @@ impl Window {
             .join(", ");
         format!(
             "{NAME}: 0x470 {:.1} calls/frame, {called} values ({masks}); {:.1} of {:.1} draws/frame \
-             under non-full masks, {:.1} before their list's first 0x470; {} pipelines, top PS/VS by \
+             under non-full masks, {:.1} before their list's first 0x470; clears of a stencil plane \
+             {:.1}/frame, {:.1} after such a draw in their list; {} pipelines, top PS/VS by \
              draws/frame under non-full masks: {top}",
             per(calls),
             per(self.masked),
             per(self.draws),
             per(self.unset),
+            per(self.clears[0]),
+            per(self.clears[1]),
             self.pipelines.len(),
         )
     }
@@ -147,6 +241,12 @@ impl Window {
 struct Counter {
     lists: HashMap<usize, Track>,
     window: Window,
+    /// The states of the pipelines made with these shaders (Metal host alone).
+    states: HashMap<ShaderHashes, Vec<Stencil>>,
+    /// Those drawn under a non-full mask so far.
+    masked: HashSet<ShaderHashes>,
+    bits: Bits,
+    bits_said: Bits,
 }
 
 fn with(f: impl FnOnce(&mut Counter)) {
@@ -157,7 +257,7 @@ fn with(f: impl FnOnce(&mut Counter)) {
 
 impl Counter {
     fn reset(&mut self, list: usize, shaders: ShaderHashes) {
-        self.lists.insert(list, Track { mask: None, shaders });
+        self.lists.insert(list, Track { shaders, ..Default::default() });
     }
 
     fn pipeline(&mut self, list: usize, shaders: ShaderHashes) {
@@ -169,10 +269,37 @@ impl Counter {
         self.window.call(mask);
     }
 
-    /// A draw into `list`.
-    fn draw(&mut self, list: usize) {
+    /// A draw into `list`; the line that names its pipeline where it is that
+    /// one's first under a non-full mask.
+    fn draw(&mut self, list: usize) -> Option<String> {
         let track = self.lists.get(&list).copied().unwrap_or_default();
         self.window.draw(track.mask, track.shaders);
+        let mask = track.mask.filter(|&m| m != FULL)?;
+        if let Some(t) = self.lists.get_mut(&list) {
+            t.drew = true;
+        }
+        if !self.masked.insert(track.shaders) {
+            return None;
+        }
+        let states = self.states.get(&track.shaders).map_or(&[][..], Vec::as_slice);
+        let (ps, vs) = track.shaders;
+        Some(format!("{NAME}: pipeline {} under a mask, first {mask:#018x}: {ps:016x}/{vs:016x}, its states {states:?}", self.masked.len()))
+    }
+
+    /// A clear of a stencil plane in `list`.
+    fn stencil_cleared(&mut self, list: usize) {
+        let after = self.lists.get(&list).is_some_and(|t| t.drew);
+        self.window.clears[0] += 1;
+        self.window.clears[1] += u64::from(after);
+    }
+
+    /// A graphics pipeline made of `shaders`.
+    fn made(&mut self, shaders: ShaderHashes, state: Stencil) {
+        self.bits.made(&state);
+        let states = self.states.entry(shaders).or_default();
+        if !states.contains(&state) {
+            states.push(state);
+        }
     }
 }
 
@@ -195,7 +322,26 @@ pub(crate) fn mask(list: This, mask: u64) {
 
 /// A draw recorded into `list`.
 pub(crate) fn draw(list: This) {
-    with(|c| c.draw(list as usize));
+    let mut first = None;
+    with(|c| first = c.draw(list as usize));
+    if let Some(line) = first {
+        tracing::info!("{line}");
+    }
+}
+
+/// A graphics pipeline made on Metal of `shaders`, with this state.
+pub(crate) fn made(shaders: ShaderHashes, state: Stencil) {
+    with(|c| c.made(shaders, state));
+}
+
+/// A stencil plane is cleared in `list` (Metal).
+pub(crate) fn stencil_cleared(list: This) {
+    with(|c| c.stencil_cleared(list as usize));
+}
+
+/// A program is given a view of a texture's stencil plane.
+pub(crate) fn stencil_viewed() {
+    with(|c| c.bits.viewed = true);
 }
 
 /// A pipeline's (pixel, vertex or mesh) shader hashes, 0 for none.
@@ -228,8 +374,18 @@ pub(crate) fn log(frames: f64) {
         return;
     }
     let mut window = Window::default();
-    with(|c| std::mem::swap(&mut c.window, &mut window));
+    let mut bits = None;
+    with(|c| {
+        std::mem::swap(&mut c.window, &mut window);
+        if c.bits != c.bits_said {
+            c.bits_said = c.bits;
+            bits = Some(c.bits);
+        }
+    });
     tracing::info!("{}", window.line(frames));
+    if let Some(bits) = bits {
+        tracing::info!("{}", bits.line());
+    }
 }
 
 #[cfg(test)]
@@ -273,11 +429,12 @@ mod tests {
         }
         w.draw(Some(HALF), (0x12, 0));
         w.draw(Some(FULL), (0, 0));
+        w.clears = [2, 1];
         assert_eq!(
             w.line(2.0),
             "VICTORY_MASK_COUNT: 0x470 3.0 calls/frame, 2 values (0xffffffffffffffff 2.0 calls 0.5 draws; \
              0xffff00000000ffff 1.0 calls 3.5 draws); 3.5 of 4.0 draws/frame under non-full masks, 0.0 \
-             before their list's first 0x470; 2 pipelines, top PS/VS by draws/frame under non-full masks: \
+             before their list's first 0x470; clears of a stencil plane 1.0/frame, 0.5 after such a draw in their list; 2 pipelines, top PS/VS by draws/frame under non-full masks: \
              edc1cad8ffb79bc9/58d926085fca4999 3.0, 0000000000000012/- 0.5"
         );
     }
@@ -303,9 +460,48 @@ mod tests {
         assert_eq!(
             Window::default().line(0.0),
             "VICTORY_MASK_COUNT: 0x470 0.0 calls/frame, 0 values (); 0.0 of 0.0 draws/frame under \
-             non-full masks, 0.0 before their list's first 0x470; 0 pipelines, top PS/VS by draws/frame \
+             non-full masks, 0.0 before their list's first 0x470; clears of a stencil plane 0.0/frame, 0.0 after such a draw in their list; 0 pipelines, top PS/VS by draws/frame \
              under non-full masks: "
         );
+    }
+
+    #[test]
+    fn a_pipeline_is_named_at_its_first_draw_under_a_mask() {
+        let mut c = Counter::default();
+        let s = Stencil { plane: true, on: true, faces: [[0, 0, 2, 7]; 2], read_mask: 0xff, write_mask: 0x0f, ..Default::default() };
+        c.made((5, 6), s);
+        c.made((5, 6), s);
+        c.reset(0x1000, (5, 6));
+        assert!(c.draw(0x1000).is_none(), "no mask");
+        c.mask(0x1000, HALF);
+        let line = c.draw(0x1000).expect("named");
+        assert!(line.contains("pipeline 1 under a mask, first 0xffff00000000ffff: 0000000000000005/0000000000000006"), "{line}");
+        assert_eq!(line.matches("write_mask: 15").count(), 1, "one state, though made twice: {line}");
+        assert!(c.draw(0x1000).is_none(), "once");
+        c.stencil_cleared(0x1000);
+        c.stencil_cleared(0x2000);
+        assert_eq!(c.window.clears, [2, 1], "one behind the draws under the mask");
+        c.reset(0x1000, (5, 6));
+        c.stencil_cleared(0x1000);
+        assert_eq!(c.window.clears, [3, 1], "a list begun anew");
+    }
+
+    #[test]
+    fn stencil_bits_count_where_they_are_used() {
+        let mut b = Bits::default();
+        let s = Stencil { plane: true, on: true, faces: [[0, 0, 0, 7]; 2], read_mask: 0xff, write_mask: 0xff, ..Default::default() };
+        b.made(&s);
+        assert_eq!((b.tested, b.written, b.testing, b.writing), (0, 0, 0, 0), "always passes and keeps");
+        b.made(&Stencil { faces: [[0, 0, 2, 7]; 2], write_mask: 0x10, ..s });
+        b.made(&Stencil { faces: [[0, 0, 0, 7], [0, 0, 0, 2]], read_mask: 0x03, ..s });
+        b.made(&Stencil { on: false, faces: [[2, 2, 2, 2]; 2], ..s });
+        assert_eq!((b.tested, b.written, b.testing, b.writing, b.pipelines), (0x03, 0x10, 1, 1, 4));
+        assert!(b.line().contains("left alone 0xec"), "{}", b.line());
+        assert_eq!(b.clamping, 0);
+        b.made(&Stencil { faces: [[0, 0, 0, 7], [0, 4, 0, 7]], write_mask: 0x10, ..s });
+        b.made(&Stencil { faces: [[0, 0, 3, 7]; 2], write_mask: 0, ..s });
+        assert_eq!((b.clamping, b.written), (1, 0x10), "the second writes nothing");
+        assert!(b.line().contains("2 write it, 1 of them up to a limit"), "{}", b.line());
     }
 
     #[test]

@@ -52,6 +52,9 @@ pub(crate) struct Pending {
     merged: OnceLock<Option<super::metal::MetalPipeline>>,
     /// `VICTORY_METAL_MESH_PULL`: a mesh pipeline's pull variant.
     pull: OnceLock<Option<super::metal::PullPipeline>>,
+    /// mac (`VICTORY_MODEL_FADE`): its form for draws under a mask, and whether that was asked for ([`ready_fade`]).
+    fade: OnceLock<Option<super::metal::FadePipeline>>,
+    fade_asked: AtomicBool,
     /// A pass over the screen (see [`screen`]).
     screen: bool,
     /// A draw the title makes once (mac, see [`once`]): a screen pass too.
@@ -122,6 +125,8 @@ impl Pending {
             metal: OnceLock::new(),
             merged: OnceLock::new(),
             pull: OnceLock::new(),
+            fade: OnceLock::new(),
+            fade_asked: AtomicBool::new(false),
             skipped_shader,
             used: AtomicBool::new(false),
             waited_us: AtomicU64::new(0),
@@ -210,6 +215,34 @@ impl Pending {
         let (lock, done) = &DONE;
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
         done.notify_all();
+    }
+
+    /// mac (`VICTORY_MODEL_FADE`): whether it draws into no colour target.
+    fn depth_alone(&self) -> bool {
+        self.graphics.as_ref().is_some_and(|g| g.targets.NumRenderTargets == 0)
+    }
+
+    /// mac (`VICTORY_MODEL_FADE`): whether it writes depth as well as colour.
+    fn depth_and_colour(&self) -> bool {
+        self.graphics.as_ref().is_some_and(|g| g.targets.NumRenderTargets != 0 && g.depth.DepthEnable.as_bool() && g.depth.DepthWriteMask.0 != 0)
+    }
+
+    /// mac (`VICTORY_MODEL_FADE`): makes its form for draws under a mask; the pipeline itself is made.
+    fn make_fade(&self) {
+        let started = Instant::now();
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let base = self.metal.get().and_then(Option::as_ref).ok_or("the pipeline itself was refused")?;
+            let pulled = self.pull.get().is_some_and(Option::is_some);
+            super::metal::FadePipeline::new(&self.shaders, self.graphics.as_deref(), base, pulled)
+        }))
+        .unwrap_or_else(|_| Err("it panicked".to_owned()));
+        let (made, why) = match made {
+            Ok(made) => (Some(made), None),
+            Err(why) => (None, Some(why)),
+        };
+        // (There for the draws before they are told of it.)
+        let _ = self.fade.set(made);
+        crate::model_fade::made(&self.shaders, why.as_deref(), self.depth_alone(), started.elapsed().as_millis() as u64);
     }
 
     /// mac (`super::burst_wait`): the hash of its first program (a compute
@@ -446,6 +479,49 @@ pub(crate) fn ready_merged(p: &Arc<Pending>) -> Option<&super::metal::MetalPipel
 /// `p`'s pull variant (`VICTORY_METAL_MESH_PULL`), once made.
 pub(crate) fn ready_pull(p: &Arc<Pending>) -> Option<&super::metal::PullPipeline> {
     p.pull.get()?.as_ref()
+}
+
+/// mac (`VICTORY_MODEL_FADE`): `p`'s form for the draw about to be recorded under a mask; `None` where that draw is whole
+/// (`crate::model_fade`, which counts why). The first call has it made, by a thread of its own: no draw waits for it.
+pub(crate) fn ready_fade(p: &Arc<Pending>) -> Option<&super::metal::FadePipeline> {
+    use crate::model_fade::{Draw, depth_asked, drew, held};
+    let (what, form) = match p.fade.get() {
+        Some(Some(_)) if held(p.depth_alone()) => (Draw::Held, None),
+        Some(Some(form)) => (Draw::Masked, Some(form)),
+        Some(None) => (Draw::Refused, None),
+        None => {
+            if p.made.get().is_some() && !p.fade_asked.swap(true, Ordering::Relaxed) {
+                if p.depth_alone() {
+                    depth_asked();
+                }
+                queue_fade(p.clone());
+            }
+            (Draw::Unmade, None)
+        }
+    };
+    drew(what, p.depth_and_colour());
+    form
+}
+
+/// Hands `p` to the thread that makes the forms for draws under a mask, one after another and below the title's threads.
+fn queue_fade(p: Arc<Pending>) {
+    use std::sync::mpsc::{Sender, channel};
+    static TO: OnceLock<Option<Mutex<Sender<Arc<Pending>>>>> = OnceLock::new();
+    let to = TO.get_or_init(|| {
+        let (to, from) = channel::<Arc<Pending>>();
+        let spawned = std::thread::Builder::new().name("victory-model-fade".into()).spawn(move || {
+            set_priority(windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL);
+            for p in from {
+                p.make_fade();
+            }
+        });
+        spawned.inspect_err(|e| tracing::warn!(error = %e, "no thread for the forms of draws under a mask")).ok().map(|_| Mutex::new(to))
+    });
+    let sent = to.as_ref().is_some_and(|to| to.lock().unwrap_or_else(|e| e.into_inner()).send(p.clone()).is_ok());
+    if !sent {
+        let _ = p.fade.set(None);
+        crate::model_fade::made(&p.shaders, Some("no thread to make it"), p.depth_alone(), 0);
+    }
 }
 
 /// Starts making `p` now, without waiting for it.

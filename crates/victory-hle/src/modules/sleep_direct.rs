@@ -241,6 +241,8 @@ extern "system" fn sleep(ms: u32, caller: usize) {
         }
         return;
     }
+    // mac (`VICTORY_SILENCE_WATCH=1`, log only; one load without a silence): the frame thread's sleep is timed.
+    let silent = (ms != 0 && victory_gpu::silence::mine()).then(|| victory_gpu::silence::waits(victory_gpu::silence::Kind::Sleep, 0));
     match what {
         // SAFETY: the title's call, passed on.
         Action::Host => unsafe { Sleep(ms) },
@@ -257,6 +259,9 @@ extern "system" fn sleep(ms: u32, caller: usize) {
                 unsafe { WaitForSingleObject(event as _, ms) };
             }
         }
+    }
+    if let Some(began) = silent {
+        victory_gpu::silence::waited(victory_gpu::silence::Kind::Sleep, began, || [victory_loader::title_offset(caller).unwrap_or(0), 0, 0, 0]);
     }
     if ms != u32::MAX {
         let after = std::time::Instant::now();

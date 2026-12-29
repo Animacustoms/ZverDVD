@@ -340,7 +340,15 @@ fn title() -> &'static Title {
 struct Locked(&'static Title);
 
 impl Locked {
-    fn take() -> Locked {
+    /// `frees`: to give memory back, not to hand it out.
+    fn take(frees: bool) -> Locked {
+        // mac (`VICTORY_SILENCE_WATCH=1`, log only; one load without it): a wait of the frame thread for it is timed.
+        if crate::silence::on() {
+            let before = crate::silence::pager_asked();
+            let locked = Locked::of(title());
+            crate::silence::pager_taken(before, frees);
+            return locked;
+        }
         Locked::of(title())
     }
 
@@ -357,6 +365,9 @@ impl Locked {
 
 impl Drop for Locked {
     fn drop(&mut self) {
+        if crate::silence::on() {
+            crate::silence::pager_left();
+        }
         if self.0.unlock_fn != 0 {
             // SAFETY: as above.
             let unlock: extern "system" fn(usize) = unsafe { std::mem::transmute(self.0.unlock_fn) };
@@ -1202,7 +1213,7 @@ fn backoff_refusal(kind: RefusalKind) {
 /// the caller's for the call.
 pub unsafe fn alloc_map(map: *mut u8) -> bool {
     // SAFETY: by the contract.
-    match unsafe { alloc_map_locked(map, Locked::take()) } {
+    match unsafe { alloc_map_locked(map, Locked::take(false)) } {
         Ok(()) => {
             reset_refusal_spin();
             true
@@ -1311,7 +1322,7 @@ fn slots_for(size: u64) -> u32 {
 /// As [`alloc_map`].
 pub unsafe fn free_map(map: *mut u8) {
     // SAFETY: by the contract.
-    let (freed_budget, freed_slots) = unsafe { free_map_locked(map, Locked::take()) };
+    let (freed_budget, freed_slots) = unsafe { free_map_locked(map, Locked::take(true)) };
     notify_freed(freed_budget, freed_slots);
 }
 
@@ -1953,6 +1964,7 @@ fn idle() -> Duration {
 fn step_made(at: usize, len: usize, gpu: bool, started: std::time::Instant) {
     const STEPS_SAID: usize = 64;
     static SAID: AtomicUsize = AtomicUsize::new(0);
+    crate::silence::step_made(started.elapsed());
     if SAID.fetch_add(1, Relaxed) < STEPS_SAID {
         tracing::info!(
             at = format_args!("{at:#x}"),

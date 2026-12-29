@@ -50,6 +50,19 @@ struct MainView: View {
         .environment(\.locale, model.lang.locale)
         .sheet(isPresented: $foldersOpen) { FoldersView(model: model) }
         .sheet(isPresented: $benchmarkOpen) { BenchmarkView(run: model.benchmark) }
+        .alert(t(model.startTrouble == .noWindow ? "start.no_window" : "start.died"),
+               isPresented: Binding(get: { model.startTrouble != nil }, set: { if !$0 { model.startTrouble = nil } }),
+               presenting: model.startTrouble) { trouble in
+            if trouble == .noWindow {
+                Button(t("start.wait"), role: .cancel) {}
+                Button(t("start.again")) { model.startAgain() }
+            } else {
+                Button(t("bench.close"), role: .cancel) {}
+            }
+            Button(t("bench.open_log")) { model.openLogs() }
+        } message: { trouble in
+            Text(t(trouble == .noWindow ? "start.no_window.why" : "start.died.why"))
+        }
         .onChange(of: model.playsMusic, initial: true) { model.music.set(model.playsMusic) }
     }
 
@@ -62,17 +75,16 @@ struct MainView: View {
         // (The tapes share the height of the settings beside them.)
         VStack(spacing: 10) {
             ForEach(level.offer.modes, id: \.self) { m in
-                let n = PlayMode.allCases.firstIndex(of: m) ?? 0
                 let chosen = model.mode == m
                 Button { model.mode = m } label: {
                     HStack(spacing: 14) {
-                        Tape(stripe: Tape.stripes[n % Tape.stripes.count])
+                        Tape(stripe: Tape.stripes[m] ?? Look.amber)
                         // (Its name alone, by the owner's word: no sizes and nothing under it.)
                         Text(verbatim: m.title).font(Look.font(13, bold: true)).foregroundStyle(chosen ? Look.ink : Look.text)
                             .lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }
-                .buttonStyle(TapeButton(chosen: chosen))
+                .buttonStyle(TapeButton(chosen: chosen, gold: m == .ultra))
                 .frame(minHeight: level.offer.modes.count > 2 ? 64 : 87)
                 .accessibilityAddTraits(chosen ? .isSelected : [])
                 .disabled(model.running || !model.has(m))
@@ -84,21 +96,22 @@ struct MainView: View {
     // MARK: The settings
 
     private func settings(_ t: Loc) -> some View {
-        let locked = model.settings.playNow
+        let locked = model.settings.playNow, drawn = locked || model.drawsWhole
         return VStack(alignment: .leading, spacing: 0) {
-            if has(.render) { row(t("main.render"), dim: locked) {
-                value(model.shownRender, locked) {
+            if has(.render) { row(t("main.render"), dim: drawn) {
+                value(model.shownRender, drawn) {
                     Button(model.ecoRender.map { t("graphics.output.script", $0) } ?? t("graphics.render.title_default")) { model.choose(render: "") }
                     ForEach(model.renderOptions, id: \.self) { size in Button(size) { model.choose(render: size) } }
                 }
             }
-            .help(locked ? "" : t("graphics.render.experimental")) }
-            if has(.output) { row(t("main.output"), dim: locked) {
-                value(model.shownOutput, locked) {
+            .help(locked ? "" : t(model.drawsWhole ? "graphics.render.series_x" : "graphics.render.experimental")) }
+            // (In "Balanced" it is chosen on every Mac but those with little memory, where the mode has one size.)
+            if has(.output) || (locked && !model.outputs.isEmpty) { row(t("main.output"), dim: locked && model.outputs.isEmpty) {
+                value(model.shownOutput, locked && model.outputs.isEmpty) {
                     ForEach(model.outputs, id: \.self) { size in Button(size) { model.choose(output: size) } }
                 }
             } }
-            // (In every mode on every Mac; on by itself in the first alone.)
+            // (In every mode on every Mac, and off in each until turned on.)
             row(t("main.framegen"), dim: false) {
                 onOff(t, model.frameGen, name: t("main.framegen"), said: t(model.frameGen ? "value.fg.on" : "value.fg.off")) { model.frameGen = $0 }
                     .disabled(model.running)
@@ -114,7 +127,7 @@ struct MainView: View {
             }
             note(t).padding(.top, 4)
             if model.hasOwnSettings { own(t).padding(.top, 6) }
-            if let said = lockText(t) { Text(said).foregroundStyle(Look.soft).padding(.top, 6) }
+            Text(about(t)).foregroundStyle(Look.soft).padding(.top, 6)
             Spacer(minLength: 0)
         }
         .font(Look.font(11)).lineSpacing(3).multilineTextAlignment(.leading)
@@ -162,11 +175,11 @@ struct MainView: View {
         }
     }
 
-    /// Of HDR: that this screen has none, that it is off, or that it is recommended.
+    /// Of HDR: that this screen has none, that the build knows none, or what it is for.
     private func note(_ t: Loc) -> some View {
-        let (key, warns) = if !model.hdrScreen { ("hdr.note.screen", false) }
+        // (While this version is new here, what its first runs look like instead: it passes, and matters more.)
+        let (key, warns) = if model.isNew { ("main.new", false) } else if !model.hdrScreen { ("hdr.note.screen", false) }
             else if !model.repo.isEmpty && !model.hasHDR { ("hdr.note.build", true) }
-            else if model.settings.playNow && !model.hdr { ("hdr.note.off", true) }
             else { ("hdr.note.on", false) }
         return Text(t(key)).foregroundStyle(warns ? Look.claw : Look.warm).fixedSize(horizontal: false, vertical: true)
     }
@@ -180,10 +193,16 @@ struct MainView: View {
         }
     }
 
-    private func lockText(_ t: Loc) -> String? {
-        guard model.settings.playNow else { return model.isEco && level.memory < 24 << 30 ? t("mode.pro.note") : nil }
+    /// What the mode is, in a line; of "Balanced", that the rest is locked in it.
+    private func about(_ t: Loc) -> String {
+        switch model.mode {
+        case .max: return t("mode.max.note")
+        case .ultra: return t("mode.ultra.note")
+        case .speed: return t("mode.speed.note") + (level.memory < 24 << 30 ? " " + t("mode.pro.note") : "")
+        case .play: break
+        }
         // (Where the locked rows are not shown, nothing is said of a lock.)
-        return t("mode.play.note" + (model.playBase == .pro ? ".small" : "") + (level.offer.full ? "" : ".light"))
+        return t("mode.play.note" + (model.playSmall ? ".small" : "") + (level.offer.full ? "" : ".light"))
     }
 
     // MARK: The foot
@@ -272,7 +291,7 @@ struct TitleBar: View {
             }
             .onHover { over = $0 }
             Spacer()
-            Text(verbatim: Release.short).font(Look.font(11)).foregroundStyle(Look.color(0xd9c2f0))
+            Text(verbatim: Release.version).font(Look.font(11)).foregroundStyle(Look.color(0xd9c2f0))
         }
         .padding(.leading, 14).padding(.trailing, 16).padding(.top, 9)
     }

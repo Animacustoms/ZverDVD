@@ -24,7 +24,10 @@
 //          the Mac host runs a mesh draw whose size the title left at 0).
 //
 // The HLSL in hlsl/ is compiled to DXIL by run.sh (D3DMetal's dxcompiler).
-// Build and run: tools/metal/msc-probes/run.sh [typed] [fold] [mesh] [stages]
+//   integer  the same read as `Options::typed_integer` makes it (one integer load whatever the
+//          format, VICTORY_TYPED_INTEGER=1) against the one that asks for the format and
+//          branches: bit for bit, over the formats, through read-only and unordered views.
+// Build and run: tools/metal/msc-probes/run.sh [typed] [fold] [integer] [mesh] [stages]
 #import <Metal/Metal.h>
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
@@ -173,14 +176,20 @@ static NSData *read_file(const char *dir, const char *name) {
 }
 
 // DXIL to metallib with root signature `root`. Prints the reflection JSON if asked.
+// The converter's compatibility mask and lowest GPU family (`probe_integer` sets the game's).
+static uint64_t msc_mask;
+static BOOL msc_masked;
+static uint32_t msc_family = 1009;
+
 static NSData *convert(NSData *dxil, uint32_t stage, P root, BOOL show_reflection, ResourceLocation **locs, size_t *nlocs) {
     P input = msc.object_from_dxil(dxil.bytes, dxil.length, 0);
     P c = msc.compiler_create();
     if (root) msc.set_root_signature(c, root);
-    msc.set_gpu_family(c, 1009);
+    msc.set_gpu_family(c, msc_family);
     msc.set_deployment(c, 0, "26.0.0");
     msc.set_entry(c, "victory_main");
-    if (getenv("MSC_COMPAT")) msc.set_compat(c, strtoull(getenv("MSC_COMPAT"), NULL, 0));
+    if (msc_masked) msc.set_compat(c, msc_mask);
+    else if (getenv("MSC_COMPAT")) msc.set_compat(c, strtoull(getenv("MSC_COMPAT"), NULL, 0));
     P err = NULL;
     P out = msc.compile(c, NULL, input, &err);
     NSData *result = nil;
@@ -622,6 +631,143 @@ static void probe_fold(const char *dxil_dir) {
 // ---------------------------------------------------------------- mesh
 // `groups` mesh threadgroups of `threads` threads of `pso` into `rt` (16 x 16, cleared to 9),
 // read back into `px` (RGBA32Float).
+// ---------------------------------------------------------------- integer
+enum { RUN_FAILED, RUN_DONE, NO_VIEW };
+// A view of `count` elements of `f` at `start`, in heap slot 0, and the output in slot 1.
+static int integer_run(FoldProgram *p, id<MTLBuffer> title, const FoldFormat *f, uint32_t start, uint32_t count, uint32_t gap_more,
+                        id<MTLBuffer> heap, id<MTLBuffer> samplers, id<MTLBuffer> top, id<MTLBuffer> strides, id<MTLBuffer> out) {
+    NSUInteger align = [dev minimumTextureBufferAlignmentForPixelFormat:f->format], base = start - start % align;
+    uint32_t gap = (uint32_t)((start - base) / f->bpe);
+    MTLTextureDescriptor *td = [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:f->format width:count + gap
+                                                                            resourceOptions:MTLResourceStorageModeShared
+                                                                                      usage:MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite];
+    id<MTLTexture> view = [title newTextureWithDescriptor:td offset:base bytesPerRow:(count + gap) * f->bpe];
+    if (!view) return NO_VIEW;
+    memset(out.contents, 0xEE, out.length);
+    Entry *h = heap.contents;
+    memset(h, 0, heap.length);
+    h[0] = (Entry){title.gpuAddress + start, view.gpuResourceID._impl, (uint64_t)(count * f->bpe) | (uint64_t)(gap & 0xff) << 32 | 1ull << 63};
+    h[1] = raw_entry(out, 0, (uint32_t)out.length);
+    memset(strides.contents, 0, strides.length);
+    ((uint32_t *)strides.contents)[0] = stride_word(f, gap + gap_more);
+    memset(top.contents, 0, top.length);
+    *(uint32_t *)((uint8_t *)top.contents + p->user_data_offset) = 0;
+    *(uint64_t *)((uint8_t *)top.contents + p->strides_offset) = strides.gpuAddress;
+    return fold_run(p, title, view, heap, samplers, top, strides, out) ? RUN_DONE : RUN_FAILED;
+}
+
+// Numbers a conversion would show itself on: zeros of both signs, denormals, infinities, NaNs
+// quiet and signalling with bits in them, the ends of the narrow codes; then any bits.
+static uint32_t odd_bits(uint32_t i) {
+    static const uint32_t odd[] = {0, 0x80000000, 1, 0x807FFFFF, 0x7F800000, 0xFF800000, 0x7FC12345, 0x7F812345, 0xFFA55A5A, 0x3F800000,
+                                   0xFFFFFFFF, 0x7FFFFFFF, 0x80008000, 0x7FFF8001, 0x03FF0001, 0x7C017E55, 0xFC00FE00, 0x80FF7F01};
+    if (i < sizeof odd / sizeof *odd) return odd[i];
+    uint32_t x = i * 2654435761u + 0x9E3779B9;
+    x ^= x >> 15; x *= 0x85EBCA6B; x ^= x >> 13; x *= 0xC2B2AE35;
+    return x ^ x >> 16;
+}
+
+// By the mask the converter is given: whether it says the same bits.
+static BOOL integer_by(const char *dxil_dir, uint64_t mask, const char *of) {
+    // (Bit 1: the converter checks the bounds of the views itself.)
+    const BOOL checked = mask & 1;
+    msc_mask = mask;
+    printf("   -- converter mask 0x%llx (%s), family %u\n", mask, of, msc_family);
+    static const char *names[2][2] = {{"fold_read", "integer_read"}, {"fold_read_uav", "integer_read_uav"}};
+    FoldProgram p[2][2] = {0};
+    for (int u = 0; u < 2; u++) for (int k = 0; k < 2; k++) if (!fold_program(dxil_dir, names[u][k], &p[u][k])) { printf("   integer 0x%llx: NO ANSWER: a program is missing\n", mask); return NO; }
+#define FMT(n, bytes, whole) {#n, F_R32U, MTLPixelFormat##n, bytes, whole}
+    const FoldFormat formats[] = {
+        FMT(R8Unorm, 1, NO), FMT(R8Snorm, 1, NO), FMT(R8Uint, 1, YES), FMT(R8Sint, 1, YES),
+        FMT(R16Unorm, 2, NO), FMT(R16Snorm, 2, NO), FMT(R16Uint, 2, YES), FMT(R16Sint, 2, YES), FMT(R16Float, 2, NO),
+        FMT(RG8Unorm, 2, NO), FMT(RG8Snorm, 2, NO), FMT(RG8Uint, 2, YES), FMT(RG8Sint, 2, YES),
+        FMT(R32Uint, 4, YES), FMT(R32Sint, 4, YES), FMT(R32Float, 4, NO),
+        FMT(RG16Unorm, 4, NO), FMT(RG16Snorm, 4, NO), FMT(RG16Uint, 4, YES), FMT(RG16Sint, 4, YES), FMT(RG16Float, 4, NO),
+        FMT(RGBA8Unorm, 4, NO), FMT(RGBA8Snorm, 4, NO), FMT(RGBA8Uint, 4, YES), FMT(RGBA8Sint, 4, YES), FMT(BGRA8Unorm, 4, NO),
+        FMT(RGB10A2Unorm, 4, NO), FMT(RGB10A2Uint, 4, YES), FMT(RG11B10Float, 4, NO), FMT(RGB9E5Float, 4, NO),
+        FMT(RG32Uint, 8, YES), FMT(RG32Sint, 8, YES), FMT(RG32Float, 8, NO),
+        FMT(RGBA16Unorm, 8, NO), FMT(RGBA16Snorm, 8, NO), FMT(RGBA16Uint, 8, YES), FMT(RGBA16Sint, 8, YES), FMT(RGBA16Float, 8, NO),
+        FMT(RGBA32Uint, 16, YES), FMT(RGBA32Sint, 16, YES), FMT(RGBA32Float, 16, NO),
+    };
+#undef FMT
+    enum { FORMATS = sizeof formats / sizeof *formats, THREADS = 32, ROUNDS = 8, BYTES = THREADS * 32 };
+    const size_t REGION = 1 << 20;
+    uint8_t *mem = mmap(NULL, REGION, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
+    id<MTLBuffer> title = [dev newBufferWithBytesNoCopy:mem length:REGION
+                                                options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked
+                                            deallocator:nil];
+    id<MTLBuffer> out = [dev newBufferWithLength:BYTES options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    id<MTLBuffer> heap = [dev newBufferWithLength:64 * sizeof(Entry) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> samplers = [dev newBufferWithLength:256 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> strides = [dev newBufferWithLength:64 * 4 options:MTLResourceStorageModeShared];
+    id<MTLBuffer> top = [dev newBufferWithLength:64 options:MTLResourceStorageModeShared];
+    for (uint32_t i = 0; i < REGION / 4; i++) ((uint32_t *)mem)[i] = odd_bits(i % 4096);
+    int unlike = 0, failed = 0, blind = 0, runs = 0, none = 0, past = 0;
+    for (int u = 0; u < 2; u++) {
+        printf("   -- %s view\n", u ? "an unordered" : "a read-only");
+        for (int fi = 0; fi < FORMATS; fi++) {
+            const FoldFormat *f = &formats[fi];
+            int bad = 0, no = 0, saw = 0, beyond = 0, viewless = 0;
+            char first[160] = "";
+            for (int r = 0; r < ROUNDS; r++) {
+                // From an element of its own each round (so with every gap), the last two rounds past
+                // the view's end by 8 threads.
+                uint32_t start = 16384 + (uint32_t)r * (THREADS + 1) * f->bpe, count = r < ROUNDS - 2 ? THREADS : THREADS - 8;
+                uint32_t was[BYTES / 4];
+                int did = integer_run(&p[u][0], title, f, start, count, 0, heap, samplers, top, strides, out);
+                if (did == NO_VIEW) { viewless++; continue; }
+                runs++;
+                if (did != RUN_DONE) { no++; continue; }
+                memcpy(was, out.contents, BYTES);
+                if (integer_run(&p[u][1], title, f, start, count, 0, heap, samplers, top, strides, out) != RUN_DONE) { no++; continue; }
+                const uint32_t *is = out.contents;
+                for (int i = 0; i < THREADS; i++) {
+                    if (!memcmp(was + i * 8, is + i * 8, 20)) continue;
+                    // (Past the end and unchecked, what is read is nobody's: apart.)
+                    if ((uint32_t)i >= count && !checked) { beyond++; continue; }
+                    if (!bad++) snprintf(first, sizeof first, " first: thread %d, %08x %08x %08x %08x became %08x %08x %08x %08x", i,
+                                         was[i * 8], was[i * 8 + 1], was[i * 8 + 2], was[i * 8 + 3], is[i * 8], is[i * 8 + 1], is[i * 8 + 2], is[i * 8 + 3]);
+                }
+                // The control: the same read one element further has to be seen as another.
+                // (Its four numbers alone: the size it reads as data changes with the gap by itself.)
+                if (r < ROUNDS - 2 && integer_run(&p[u][1], title, f, start, count, 1, heap, samplers, top, strides, out) == RUN_DONE) {
+                    int other = 0;
+                    for (int i = 0; i < THREADS; i++) other += memcmp(was + i * 8, is + i * 8, 16) != 0;
+                    saw += other > THREADS / 2;
+                }
+            }
+            if (viewless == ROUNDS) { none++; printf("      %-13s Metal makes no such view: not compared (nor has the game one)\n", f->name); continue; }
+            no += viewless; // (Some rounds had one.)
+            past += beyond;
+            if (beyond) printf("      %-13s past the end, unchecked: threads unlike %d\n", f->name, beyond);
+            if (bad || no || saw != ROUNDS - 2) printf("      %-13s threads unlike %d, runs that failed %d, controls seen %d of %d%s\n", f->name, bad, no, saw, ROUNDS - 2, first);
+            unlike += bad; failed += no; blind += ROUNDS - 2 - saw;
+        }
+    }
+    const BOOL same = !failed && !blind && !unlike && runs;
+    printf("   integer 0x%llx: %d formats by 2 kinds of view, %d of them with no view, %d pairs of runs: %s (threads unlike %d, runs that failed %d, controls not seen %d; past "
+           "the end, unchecked, unlike %d)\n", mask, (int)FORMATS, none, runs, unlike ? "UNLIKE" : same ? "THE SAME BITS" : "NO ANSWER", unlike, failed, blind, past);
+    for (int u = 0; u < 2; u++) for (int k = 0; k < 2; k++) msc.root_signature_destroy(p[u][k].root);
+    return same;
+}
+
+static void probe_integer(const char *dxil_dir) {
+    printf("\n== integer: one integer load whatever the format against a load for each kind and a branch\n");
+    // As the game has it (VICTORY_METAL_MSC_FLAGS=0x487 with VICTORY_MSC_STAGE_FLAGS=1, and
+    // without the bounds checks where VICTORY_METAL_NOBOUNDS* leave them out). The programs are
+    // compute ones under every mask.
+    static const struct { uint64_t mask; const char *of; } masks[] = {
+        {0x485, "compute, vertices"}, {0x487, "pixels"}, {0x484, "compute, no bounds checks"}, {0x486, "pixels, no bounds checks"}};
+    const uint32_t family = msc_family;
+    msc_family = getenv("MSC_FAMILY") ? (uint32_t)atoi(getenv("MSC_FAMILY")) : 1007;
+    msc_masked = YES;
+    int same = 0;
+    for (int m = 0; m < 4; m++) @autoreleasepool { same += integer_by(dxil_dir, masks[m].mask, masks[m].of); }
+    msc_masked = NO;
+    msc_family = family;
+    printf("   integer results: %s under %d of 4 masks\n", same == 4 ? "THE SAME BITS" : "NOT SHOWN", same);
+}
+
 static BOOL mesh_draw(id<MTLRenderPipelineState> pso, id<MTLTexture> rt, uint32_t groups, uint32_t threads, float px[16 * 16 * 4]) {
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = rt;
@@ -929,6 +1075,7 @@ int main(int argc, char **argv) {
         for (int i = all ? 0 : 1; i < (all ? 1 : argc); i++) {
             if (all || !strcmp(argv[i], "typed")) probe_typed(dir);
             if (all || !strcmp(argv[i], "fold")) probe_fold(dir);
+            if (all || !strcmp(argv[i], "integer")) probe_integer(dir);
             if (all || !strcmp(argv[i], "mesh")) probe_mesh(dir);
             if (all || !strcmp(argv[i], "stages")) probe_stages(dir);
             if (all || !strcmp(argv[i], "samplers")) probe_sampler_order(dir);

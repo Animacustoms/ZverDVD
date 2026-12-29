@@ -410,7 +410,8 @@ const FOLD_WRITE: [u32; 14] = [
 ///
 /// tools/metal/msc-probes' `fold` probe converts them through Metal Shader Converter and runs
 /// them on texture buffer views folded as `victory_metal_host::identity::make_buffer_view`
-/// folds them.
+/// folds them. Its `integer` probe compares [`FOLD_READ`] with what `Options::typed_integer`
+/// (`VICTORY_TYPED_INTEGER=1`) makes of it.
 fn typed(out: &str) {
     std::fs::create_dir_all(out).unwrap();
     let options = Options {
@@ -430,15 +431,26 @@ fn typed(out: &str) {
         user_data: 0,
         slot: 0,
     };
-    let programs: [(&str, &[u32], Vec<UsedResource>); 2] = [
+    let whole = Options {
+        typed_integer: true,
+        ..options
+    };
+    let read = |kind| vec![range(kind, 0), range(ResourceType::Uav, 8)];
+    let programs: [(&str, &[u32], Vec<UsedResource>, Options); 5] = [
+        ("fold_read", &FOLD_READ, read(ResourceType::Srv), options),
         (
-            "fold_read",
-            &FOLD_READ,
-            vec![range(ResourceType::Srv, 0), range(ResourceType::Uav, 8)],
+            "fold_write",
+            &FOLD_WRITE,
+            vec![range(ResourceType::Uav, 0)],
+            options,
         ),
-        ("fold_write", &FOLD_WRITE, vec![range(ResourceType::Uav, 0)]),
+        // For the `integer` probe: the read by `Options::typed_integer`, and both of an
+        // unordered view.
+        ("integer_read", &FOLD_READ, read(ResourceType::Srv), whole),
+        ("fold_read_uav", &FOLD_READ, read(ResourceType::Uav), options),
+        ("integer_read_uav", &FOLD_READ, read(ResourceType::Uav), whole),
     ];
-    for (name, words, used) in programs {
+    for (name, words, used, options) in programs {
         let program = NativeProgram {
             used,
             io: StageIo::Cs(ComputeIo {

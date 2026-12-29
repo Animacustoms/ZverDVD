@@ -55,7 +55,8 @@ impl Lower<'_> {
     /// A 32-bit typed load through independently annotated float and integer
     /// handles. The view's format is dynamic, so the overloads must be in
     /// mutually exclusive branches: executing `bufferLoad.i32` on a float view
-    /// (or the reverse) is not a bitcast. Each result channel is an `i32` phi;
+    /// (or the reverse) is not a bitcast to D3D12 (to Metal it is:
+    /// `Mac::typed_integer`). Each result channel is an `i32` phi;
     /// the float path bitcasts only after the float load has taken place.
     fn typed_buffer_load(
         &mut self,
@@ -849,7 +850,22 @@ impl Lower<'_> {
             let h = self.handle(site, src, false, (10 | u, TYPED_F32_PROPS))?;
             let index = index.unwrap_or(self.s.m.i32(0));
             let index = self.gapped(h, index);
-            let xs = if let Some((integer, _)) = self.integer_view(h) {
+            // Mac (`Mac::typed_integer`): Metal has one instruction for both
+            // overloads. (Where the view's kind is not known the load is the
+            // float one alone, and stays.)
+            let xs = if self.x.mac.typed_integer && self.s.view_index.contains_key(&h) {
+                super::super::switched::note(super::super::switched::TYPED_INTEGER);
+                let integer_h = self.handle(site, src, false, (10 | u, TYPED_I32_PROPS))?;
+                let r = self.s.op(
+                    self.cur,
+                    "bufferLoad.i32",
+                    Attr::ReadOnly,
+                    self.s.t.res_ret_i32,
+                    68,
+                    &[integer_h, index, iu],
+                );
+                (0..count).map(|ch| self.s.m.extract(self.cur, r, ch)).collect()
+            } else if let Some((integer, _)) = self.integer_view(h) {
                 let integer_h = self.handle(site, src, false, (10 | u, TYPED_I32_PROPS))?;
                 self.typed_buffer_load(h, integer_h, index, integer, count)
             } else {

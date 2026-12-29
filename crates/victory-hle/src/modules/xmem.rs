@@ -4886,57 +4886,96 @@ pub mod low_guards {
             assert!(guard_len >= (1024 << 20));
         }
 
+        /// Ten holes of four granules, each under a guard: `then` retries in one and says whether the guards are as they
+        /// should be, which it must in all ten. The retry lets the hole go for a moment, and it may be taken meanwhile by
+        /// what is not of these tests (not shown yet): what is in a hole that went wrong is written out.
+        fn in_ten_holes(mut then: impl FnMut(usize) -> bool) {
+            use std::io::Write;
+            let _one = TEST.lock().unwrap_or_else(|e| e.into_inner());
+            let (mut tried, mut good) = (0, 0);
+            for _ in 0..100 {
+                // SAFETY: a fresh reservation, released at once.
+                let hole = unsafe { VirtualAlloc(std::ptr::null(), 4 * GRANULE, MEM_RESERVE, PAGE_NOACCESS) };
+                assert!(!hole.is_null());
+                // SAFETY: ours.
+                assert_ne!(unsafe { VirtualFree(hole, 0, MEM_RELEASE) }, 0);
+                let hole = hole as usize;
+                // (Taken before the retry: nothing of it was tried.)
+                if !guard(hole, 4 * GRANULE) {
+                    continue;
+                }
+                guards().push((hole, 4 * GRANULE));
+                let end = hole + 4 * GRANULE;
+                tried += 1;
+                if then(hole) {
+                    good += 1;
+                } else {
+                    let ours: Vec<_> = guards().iter().filter(|g| (hole..end).contains(&g.0)).copied().collect();
+                    let mut text = format!("low_guards: HOLE {hole:#x} to {end:#x}, guards in it {ours:#x?}\n");
+                    let mut at = hole;
+                    while at < end {
+                        // SAFETY: plain data filled in by the query.
+                        let mut m: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+                        // SAFETY: a valid out pointer of the right size.
+                        if unsafe { VirtualQuery(at as *const _, &mut m, size_of_val(&m)) } == 0 {
+                            break;
+                        }
+                        let (base, allocation) = (m.BaseAddress as usize, m.AllocationBase as usize);
+                        text += &format!(
+                            "  {at:#x}: from {base:#x}, {:#x} bytes, allocation {allocation:#x}, state {:#x}, type {:#x}\n",
+                            m.RegionSize, m.State, m.Type
+                        );
+                        at = base + m.RegionSize;
+                    }
+                    let _ = std::io::stderr().write_all(text.as_bytes());
+                }
+                guards().retain(|&(base, _)| {
+                    let here = (hole..end).contains(&base);
+                    if here {
+                        // SAFETY: a guard the retry put back, ours.
+                        assert_ne!(unsafe { VirtualFree(base as *mut _, 0, MEM_RELEASE) }, 0);
+                    }
+                    !here
+                });
+                if tried == 10 {
+                    break;
+                }
+            }
+            assert_eq!(tried, 10, "a hole just freed could not be guarded in most of 100 tries");
+            assert_eq!(good, 10, "the guards were as they should be in {good} holes of 10");
+        }
+
         #[test]
         fn a_refused_retry_leaves_the_guards_in_place() {
-            let _one = TEST.lock().unwrap();
-            // SAFETY: a fresh reservation, released at once.
-            let hole =
-                unsafe { VirtualAlloc(std::ptr::null(), 4 * GRANULE, MEM_RESERVE, PAGE_NOACCESS) };
-            assert!(!hole.is_null());
-            let first = hole as usize;
-            // SAFETY: ours.
-            assert_ne!(unsafe { VirtualFree(hole, 0, MEM_RELEASE) }, 0);
-            assert!(guard(first, 4 * GRANULE));
-            guards().push((first, 4 * GRANULE));
-            let mut attempts = 0;
-            let result = retry(4 * GRANULE, || {
-                attempts += 1;
-                std::ptr::null_mut()
+            in_ten_holes(|hole| {
+                let mut attempts = 0;
+                let result = retry(4 * GRANULE, || {
+                    attempts += 1;
+                    std::ptr::null_mut()
+                });
+                assert!(result.is_null());
+                assert_eq!(attempts, 1);
+                guards().contains(&(hole, 4 * GRANULE))
             });
-            assert!(result.is_null());
-            assert_eq!(attempts, 1);
-            assert!(guards().contains(&(first, 4 * GRANULE)));
-            guards().retain(|&(base, _)| base != first);
-            // SAFETY: the guard the retry put back, ours.
-            assert_ne!(unsafe { VirtualFree(hole, 0, MEM_RELEASE) }, 0);
         }
 
         /// A released guard is guarded again around what took part of it.
         #[test]
         fn a_released_guard_is_guarded_again_around_what_took_it() {
-            let _one = TEST.lock().unwrap();
-            // A known hole of four granules: reserved, then freed.
-            // SAFETY: a fresh reservation, released at once.
-            let hole =
-                unsafe { VirtualAlloc(std::ptr::null(), 4 * GRANULE, MEM_RESERVE, PAGE_NOACCESS) }
-                    as usize;
-            assert_ne!(hole, 0);
-            // SAFETY: ours.
-            unsafe { VirtualFree(hole as *mut _, 0, MEM_RELEASE) };
-            assert!(guard(hole, 4 * GRANULE));
-            guards().push((hole, 4 * GRANULE));
-            let taken = retry(GRANULE, || {
-                // SAFETY: a reservation of the first granule at a known address.
-                unsafe { VirtualAlloc(hole as *const _, GRANULE, MEM_RESERVE, PAGE_NOACCESS) }
-            }) as usize;
-            assert_eq!(taken, hole);
-            assert!(guards().contains(&(hole + GRANULE, 3 * GRANULE)));
-            guards().retain(|&(b, _)| b != hole + GRANULE);
-            // SAFETY: ours.
-            unsafe {
-                VirtualFree(taken as *mut _, 0, MEM_RELEASE);
-                VirtualFree((hole + GRANULE) as *mut _, 0, MEM_RELEASE);
-            }
+            in_ten_holes(|hole| {
+                let taken = retry(GRANULE, || {
+                    // SAFETY: a reservation of the first granule at a known address.
+                    unsafe { VirtualAlloc(hole as *const _, GRANULE, MEM_RESERVE, PAGE_NOACCESS) }
+                }) as usize;
+                if taken == 0 {
+                    return false;
+                }
+                assert_eq!(taken, hole);
+                let rest = guards().contains(&(hole + GRANULE, 3 * GRANULE));
+                // SAFETY: ours.
+                assert_ne!(unsafe { VirtualFree(taken as *mut _, 0, MEM_RELEASE) }, 0);
+                rest
+            });
         }
     }
 }

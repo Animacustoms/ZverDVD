@@ -1,0 +1,77 @@
+ntdll: a fault inside one of macOS's own libraries during a system call is said on stderr.
+
+Wine answers a fault during a system call by returning to the program with an error. If the fault was inside malloc, malloc's lock
+stays taken, and the thread's next call kills the process: "Trying to recursively lock an os_unfair_lock" (two reports of issue 20
+of the port, NtQueryAttributesFile < malloc). That a fault came first is what the reports suggest, not what they show, so this
+only tells: what faulted, from where, at which address, in which system call; the first eight of a process. Nothing else changes.
+
+Source:  ours. Licence: LGPL-2.1-or-later, like Wine.
+NOT BUILT YET, NOT RUN YET.
+
+Author:   ZverDVD
+Licence:  LGPL-2.1-or-later, as Wine
+---
+diff --git a/dlls/ntdll/unix/signal_arm64.c b/dlls/ntdll/unix/signal_arm64.c
+index d66ac47d696ecce30c9a782a3c086923afbfc892..c71e6d02ab703d9f118bfa0df783062761804faa 100644
+--- a/dlls/ntdll/unix/signal_arm64.c
++++ b/dlls/ntdll/unix/signal_arm64.c
+@@ -1200,6 +1200,37 @@ NTSTATUS WINAPI NtCallbackReturn( void *ret_ptr, ULONG ret_len, NTSTATUS status
+ }
+ 
+ 
++#ifdef __APPLE__
++extern const void *_dyld_get_shared_cache_range( size_t *length );
++static ULONG_PTR system_libraries;       /* where macOS's own libraries are */
++static size_t system_libraries_size;
++
++/***********************************************************************
++ *           report_system_fault
++ *
++ * zverdvd: a fault inside a system library (malloc, for one) during a system call. Returning to user mode from there
++ * leaves the library's lock taken, and the thread's next call kills the process ("Trying to recursively lock an
++ * os_unfair_lock"), which says nothing of the fault. So the fault is said here, the first few of a process.
++ */
++static void report_system_fault( const ucontext_t *context, const EXCEPTION_RECORD *rec, UINT syscall_id )
++{
++    static LONG count;
++    ULONG_PTR pc = PC_sig(context), lr = LR_sig(context);
++    char buffer[256];
++    int len;
++
++    if (pc - system_libraries >= system_libraries_size) return;
++    if (InterlockedIncrement( &count ) > 8) return;
++    len = snprintf( buffer, sizeof(buffer), "wine: fault %x inside macOS's library at shared cache+%lx (called from %s%lx), "
++                    "address %lx, system call %x, pid %d: if it held a lock, it stays taken\n",
++                    (UINT)rec->ExceptionCode, (long)(pc - system_libraries),
++                    lr - system_libraries < system_libraries_size ? "shared cache+" : "",
++                    (long)(lr - system_libraries < system_libraries_size ? lr - system_libraries : lr),
++                    (long)rec->ExceptionInformation[1], syscall_id, getpid() );
++    if (len > 0) write( 2, buffer, min( len, (int)sizeof(buffer) - 1 ));
++}
++#endif
++
+ /***********************************************************************
+  *           handle_syscall_fault
+  *
+@@ -1254,6 +1285,9 @@ static BOOL handle_syscall_fault( struct thread_data *data, ucontext_t *context,
+     if ((frame = get_syscall_frame( data )))
+     {
+         TRACE( "returning to user mode ip=%p ret=%08x\n", (void *)frame->pc, rec->ExceptionCode );
++#ifdef __APPLE__
++        report_system_fault( context, rec, frame->syscall_id );
++#endif
+         REGn_sig(0, context)  = rec->ExceptionCode;
+         REGn_sig(1, context)  = (ULONG_PTR)data->teb;
+         SP_sig(context)       = (ULONG_PTR)frame;
+@@ -1730,6 +1764,11 @@ void signal_init_process( TEB *teb )
+     alloc_syscall_frame( sizeof(struct syscall_frame) );
+     signal_alloc_thread( teb );
+ 
++#ifdef __APPLE__
++    system_libraries = (ULONG_PTR)_dyld_get_shared_cache_range( &system_libraries_size );
++    if (!system_libraries) system_libraries_size = 0;
++#endif
++
+     sig_act.sa_mask = server_block_set;
+     sig_act.sa_flags = SA_SIGINFO | SA_RESTART | SA_ONSTACK;
+ 

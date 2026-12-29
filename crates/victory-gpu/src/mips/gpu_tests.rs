@@ -19,7 +19,7 @@ use crate::pipeline::layout::layout;
 
 /// These tests one at a time, and none beside those of `super::tests`, which
 /// take the ops of every handle: they count the handles' textures.
-pub(super) static ONE: Mutex<()> = Mutex::new(());
+pub(crate) static ONE: Mutex<()> = Mutex::new(());
 
 fn bridge(name: &str) -> Option<(&'static Metal, std::sync::MutexGuard<'static, ()>)> {
     let m = crate::metal::metal().filter(|_| std::env::var_os("VICTORY_MSC_LIB").is_some());
@@ -576,6 +576,48 @@ fn a_view_written_again_after_the_exchange_waits_for_the_work_before() {
     release(handle);
     submit(m, |_| {});
     drop(picture);
+    none_left(name);
+}
+
+/// mac (`VICTORY_MIPS_BURST_AHEAD=1`): more reads than a usual frame's land with no submission between them. Their
+/// textures are made before the drain, nothing is shown before it, and after it every one shows its image.
+#[test]
+fn a_bursts_textures_are_made_ahead_and_shown_by_their_drain() {
+    let name = "a_bursts_textures_are_made_ahead_and_shown_by_their_drain";
+    let Some((m, _one)) = bridge(name) else { return };
+    if !crate::metal::mip_ahead::on() {
+        println!("SKIPPED {name}: VICTORY_MIPS_BURST_AHEAD=1 is not set");
+        return;
+    }
+    let mut random = Random(0x1234_5678_9ABC_DEF0);
+    let images: Vec<Image> = (0..200).map(|k| Image::new([71, 83, 98][k % 3], (128, 128), 1, 8, 0, random.next())).collect();
+    let _ = crate::metal::mip_ahead::take_made();
+    let held = hold();
+    let handles: Vec<u64> = images
+        .iter()
+        .map(|image| {
+            let handle = hand_out(&image.range(Kind::Whole, 0, None));
+            let reads = image.reads(handle, 0, 8);
+            issued(handle);
+            image.land(&reads, &mut random);
+            handle
+        })
+        .collect();
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut ahead = 0;
+    while ahead < 150 && Instant::now() < until {
+        ahead += crate::metal::mip_ahead::take_made();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(ahead >= 150, "{ahead} of 200 textures made ahead");
+    for &handle in &handles {
+        assert!(mipcard::shown_and_ident(handle, false).0.is_none(), "shown before its uploads are recorded");
+    }
+    submit_held(m, held, |_| {});
+    for (k, (&handle, image)) in handles.iter().zip(&images).enumerate() {
+        check(m, handle, image, 0, &format!("{name}: {k}"));
+        release(handle);
+    }
     none_left(name);
 }
 

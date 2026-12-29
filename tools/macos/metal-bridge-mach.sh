@@ -396,6 +396,22 @@ static NTSTATUS thread_level(void *p)
         const kern_return_t second = thread_policy_set(thread, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&ahead, THREAD_PRECEDENCE_POLICY_COUNT);
         a->error = (u64)(uint32_t)(r ? r : second);
     }
+    // how 8 (VICTORY_AUDIO_RT=1; from WinMac 1e076848's set_thread_qos and promote_current_thread_qos, GPL-3.0-or-later):
+    // the real-time policy for the title's sound mixer, which makes a block of 256 samples every 5.33 ms: up to 4.8 ms
+    // of processor in each such period, done within 5.2 ms, preemptible. In `how` 1 once it is set: a bridge without
+    // this leaves 8 there. A SetThreadPriority of the thread afterwards has Wine's server take it off.
+    if (a->how == 8) {
+        mach_timebase_info_data_t tb;
+        mach_timebase_info(&tb);
+        const double units = (double)tb.denom / tb.numer;
+        thread_time_constraint_policy_data_t block = {
+            .period = (uint32_t)(5333333 * units), .computation = (uint32_t)(4800000 * units),
+            .constraint = (uint32_t)(5200000 * units), .preemptible = 1,
+        };
+        const kern_return_t r = thread_policy_set(thread, THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&block, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+        a->error = (u64)(uint32_t)r;
+        a->how = !r;
+    }
     thread_extended_info_data_t ex; mach_msg_type_number_t c = THREAD_EXTENDED_INFO_COUNT;
     if (!thread_info(thread, THREAD_EXTENDED_INFO, (thread_info_t)&ex, &c)) {
         a->base = (u64)ex.pth_priority + 1;

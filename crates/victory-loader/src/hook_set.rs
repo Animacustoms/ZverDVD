@@ -62,6 +62,12 @@ impl Hashed {
         Self { len, hash }
     }
 
+    /// Those of code of a test's own.
+    #[cfg(test)]
+    pub(crate) fn of(bytes: &[u8]) -> Self {
+        Self::new(bytes.len(), hash(bytes).leak())
+    }
+
     /// How many bytes.
     #[allow(clippy::len_without_is_empty)]
     pub const fn len(&self) -> usize {

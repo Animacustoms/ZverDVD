@@ -34,27 +34,27 @@ final class LauncherModel {
     /// The profile a run gets: the one chosen, or zverdvd where the checkout has no zverdvd_eco (the window shows
     /// this one, so what is shown is what runs).
     var profile: String {
-        if settings.playNow { return playBase.profile }
+        if settings.playNow { return playSmall ? ScriptProfile.ecoName : ScriptProfile.name }
         return settings.profile == ScriptProfile.ecoName && hasEco ? ScriptProfile.ecoName : ScriptProfile.name
     }
     /// The mode shown and run. Choosing one changes nothing of what is set in another.
     var mode: PlayMode {
-        get { settings.playNow ? .play : !isEco ? .max : settings.speed && speedList != nil ? .speed : .pro }
+        get { settings.playNow ? .play : !isEco ? (settings.ultra || qualityList == nil ? .ultra : .max) : .speed }
         set { if level.offer.modes.contains(newValue) { set(newValue, byHand: false) } }
     }
-    /// (The sizes belong to the mode: another of the three begins with its own. "Recommended" leaves them, for the way back.)
+    /// (The sizes belong to the mode: another of the three begins with its own. "Balanced" leaves them, for the way back.)
     private func set(_ mode: PlayMode, byHand: Bool) {
         settings.playNow = mode == .play
         if mode != .play {
-            if (settings.profile, settings.speed) != (mode.profile, mode == .speed) {
+            if (settings.profile, settings.speed, settings.ultra) != (mode.profile, mode == .speed, mode == .ultra) {
                 (settings.output, settings.uiSize, settings.renderSize) = ("", "", "")
             }
-            (settings.profile, settings.speed) = (mode.profile, mode == .speed)
+            (settings.profile, settings.speed, settings.ultra) = (mode.profile, mode == .speed, mode == .ultra)
         }
         settings.modeByHand = byHand && mode != .play
     }
     /// Whether the checkout has what the mode is made of.
-    func has(_ mode: PlayMode) -> Bool { mode.profile == ScriptProfile.name || (hasEco && (mode != .speed || speedList != nil)) }
+    func has(_ mode: PlayMode) -> Bool { mode.profile == ScriptProfile.name ? mode != .max || qualityList != nil : hasEco && (mode != .speed || speedList != nil) }
     /// Choosing in Advanced: any mode on any Mac, and it is kept.
     func chooseByHand(_ mode: PlayMode) { set(mode, byHand: true) }
     /// Whether the run differs from what the main window shows: a mode it does not offer here, or, in the three with settings, something
@@ -64,20 +64,21 @@ final class LauncherModel {
         let (s, plain, parts) = (settings, ZverCore.Settings(), level.offer.parts)
         // (A size left empty is passed as this one.)
         let size = { [scriptOutput] (chosen: String) in chosen.isEmpty ? scriptOutput : chosen }
-        return !level.offer.modes.contains(mode) || !s.flags.isEmpty || s.console != plain.console || s.mipDrop != plain.mipDrop
+        return !level.offer.modes.contains(mode) || !s.flags.isEmpty || s.consoleTold != plain.consoleTold || s.mipDrop != plain.mipDrop
             || s.timeStep != plain.timeStep || size(s.uiSize) != size(s.output) || (!parts.contains(.output) && size(s.output) != size(""))
             || (!parts.contains(.render) && !s.renderSize.isEmpty)
     }
     /// The way back in one press. What was set stays saved, for Advanced.
     func leaveOwnSettings() { set(.play, byHand: false) }
-    /// The list of "Recommended" (`PlayNow.listPath`); nil: none was found.
+    /// The list of "Balanced" (`PlayNow.listPath`); nil: none was found.
     var playList: [String: String]?
-    /// That of "Speed" (`PlayNow.speedPath`), and what the mode shown sets by it.
+    /// Those of "Quality" (`PlayNow.qualityPath`) and "Speed" (`PlayNow.speedPath`), and what the mode shown sets by its own.
+    var qualityList: [String: String]?
     var speedList: [String: String]?
-    var speedSet: [String: String] { mode == .speed ? speedList ?? [:] : [:] }
-    /// Whose profile that mode has on this Mac (`PlayNow.onSmallMacs`), and what it passes over it; nil: it cannot start.
-    var playBase: PlayMode { PlayNow.base(memory: level.memory, hasEco: hasEco) }
-    var playSet: [String: String]? { PlayNow.set(base: playBase, list: playList) }
+    var modeSet: [String: String] { (mode == .speed ? speedList : mode == .max ? qualityList : nil) ?? [:] }
+    /// Whether that mode is the smaller one on this Mac (`PlayNow.isSmall`), and what it passes over its profile; nil: it cannot start.
+    var playSmall: Bool { PlayNow.isSmall(memory: level.memory, hasEco: hasEco) }
+    var playSet: [String: String]? { PlayNow.set(small: playSmall, list: playList, output: settings.playOutput) }
     /// What this Mac can carry, and so what the main window offers it (`MacLevel.offers`).
     var level: MacLevel { asMac ?? MacLevel(chip: mac.chip, gpuCores: mac.gpuCores, memory: mac.memoryBytes) }
     /// For the pictures and the tests: as on another Mac; nil: as on this one.
@@ -85,11 +86,11 @@ final class LauncherModel {
     /// The height a window may have (`Room`); for the pictures, that of another screen.
     @MainActor var room: CGFloat { asRoom ?? Room.height }
     var asRoom: CGFloat?
-    /// A mode left from older settings on a Mac that is not offered it ("Quality", or "Balanced" of a checkout without
-    /// it, which would run as "Quality") becomes "Recommended"; no other setting is touched, and nothing chosen in Advanced is.
+    /// A mode left from older settings on a Mac that is not offered it ("Ultra" and "Quality"), or "Speed" of a checkout
+    /// without its profile or its list, becomes "Balanced"; no other setting is touched, and nothing chosen in Advanced is.
     private func keepToOffer() {
-        guard !settings.playNow, !settings.modeByHand, !level.offer.modes.contains(.max) else { return }
-        if settings.profile != ScriptProfile.ecoName || (ScriptProfile.isCheckout(repo) && !hasEco) { settings.playNow = true }
+        guard !settings.playNow, !settings.modeByHand else { return }
+        if settings.profile == ScriptProfile.ecoName ? ScriptProfile.isCheckout(repo) && !has(.speed) : !level.offer.modes.contains(.max) { settings.playNow = true }
     }
     var hasEco: Bool { scripts[ScriptProfile.ecoName] != nil }
     var isEco: Bool { profile == ScriptProfile.ecoName }
@@ -113,6 +114,20 @@ final class LauncherModel {
     var lastExit: String?
     /// The last run ended with an error (its words are `lastExit`).
     var failed = false
+    /// What the script says of a start that comes to no window, for the main window to tell.
+    enum StartTrouble: Equatable {
+        /// Wine ended before the game's window, and once more when it was started again (exit 6).
+        case diedTwice
+        /// There is no window yet, long after the start. Nothing is closed: the player is asked.
+        case noWindow
+    }
+    var startTrouble: StartTrouble?
+    @ObservationIgnored private var playAgain = false
+    /// A run as long as this has built most of what the game needs at first, by a clock that stands while the Mac sleeps.
+    static let settling = 600.0
+    /// This version has not had such a run here: its shaders are still being built, and the picture may show it.
+    var isNew: Bool { snapshotMode ? showsNew : settings.settled != Release.version }
+    @ObservationIgnored var showsNew = false
     /// Whether the main window can be seen: the picture and the music stand still while it cannot, and while the game runs.
     var windowSeen = true
     var idles: Bool { windowSeen && !running }
@@ -254,6 +269,7 @@ final class LauncherModel {
         keepSaves(last: lastData)
         let list = PlayNow.listPath(for: level.tier)
         playList = PlayNow.load(root: repo, path: list, bundled: Bundle.main.resourceURL?.appendingPathComponent((list as NSString).lastPathComponent))
+        qualityList = PlayNow.load(root: repo, path: PlayNow.qualityPath, size: "VICTORY_LOD_SCALE", bundled: Bundle.main.resourceURL?.appendingPathComponent("quality.txt"))
         speedList = PlayNow.load(root: repo, path: PlayNow.speedPath, size: "VICTORY_FFX_SCALE", bundled: Bundle.main.resourceURL?.appendingPathComponent("speed.txt"))
         if !repo.isEmpty {
             for name in ScriptProfile.names { scripts[name] = ScriptProfile.load(name, root: repo) }
@@ -284,14 +300,14 @@ final class LauncherModel {
         // (What is held has a part in which victory.exe runs.)
         var held = settings.controls.value.map { [Controls.variable: $0] } ?? [:]
         // (And the size drawn has one in whether zverdvd_eco keeps its points of light.)
-        held["VICTORY_FFX_SCALE"] = settings.playNow || settings.renderSize.isEmpty ? speedSet["VICTORY_FFX_SCALE"] : settings.renderSize
+        held["VICTORY_FFX_SCALE"] = settings.playNow || settings.renderSize.isEmpty ? modeSet["VICTORY_FFX_SCALE"] : settings.renderSize
         if settings.playNow {
             return script?.environment(memory: ProcessInfo.processInfo.physicalMemory, output: playSet?["VICTORY_OUTPUT"],
                                        wine: kind, passed: held.merging(playSet ?? [:]) { _, set in set }) ?? [:]
         }
         // (An output set by hand among the flags wins in the run, so it does here.)
         let output = settings.flags["VICTORY_OUTPUT"] ?? settings.output
-        return script?.environment(memory: ProcessInfo.processInfo.physicalMemory, console: settings.console,
+        return script?.environment(memory: ProcessInfo.processInfo.physicalMemory, console: settings.consoleTold,
                                    output: output.isEmpty ? nil : output, wine: kind,
                                    passed: held.merging(settings.flags) { _, set in set }) ?? [:]
     }
@@ -299,8 +315,8 @@ final class LauncherModel {
     /// The same with what the mode has over its profile and what the main window's own switches choose (HDR, the controls; the
     /// output): what a run in the mode gets of them.
     var modeValues: [String: String] {
-        let named = Set((settings.playNow ? playSet ?? [:] : speedSet).keys).union(["VICTORY_HDR", Controls.variable, "VICTORY_OUTPUT", "VICTORY_UI_SIZE"])
-        return scriptValues.merging(speedSet) { _, own in own }.merging(ownEnvironment.filter { named.contains($0.0) }) { _, own in own }
+        let named = Set((settings.playNow ? playSet ?? [:] : modeSet).keys).union(["VICTORY_HDR", Controls.variable, "VICTORY_OUTPUT", "VICTORY_UI_SIZE"])
+        return scriptValues.merging(modeSet) { _, own in own }.merging(ownEnvironment.filter { named.contains($0.0) }) { _, own in own }
     }
 
     func profileSetsIt(_ f: Catalog.Flag) -> Bool {
@@ -416,14 +432,16 @@ final class LauncherModel {
 
     /// The outputs to choose from: with a mode that names the size it draws, those the game takes that size for (it draws at
     /// its own 2/3 with any other, which may be more than the mode above draws).
+    /// In "Balanced" the two it has.
     var outputs: [String] {
-        guard isEco, let drawn = speedSet["VICTORY_FFX_SCALE"] ?? script?.over["VICTORY_FFX_SCALE"], Self.size(drawn) != nil else { return Self.modes }
+        if settings.playNow { return playSmall ? [] : PlayNow.outputs }
+        guard isEco, let drawn = modeSet["VICTORY_FFX_SCALE"] ?? script?.over["VICTORY_FFX_SCALE"], Self.size(drawn) != nil else { return Self.modes }
         return Self.modes.filter { PlayNow.takes(drawn, of: $0) }
     }
 
     /// The render size a mode of zverdvd_eco gives for the output chosen, to be seen.
     var ecoRender: String? {
-        guard isEco, let scale = speedSet["VICTORY_FFX_SCALE"] ?? scriptValues["VICTORY_FFX_SCALE"] else { return nil }
+        guard isEco, let scale = modeSet["VICTORY_FFX_SCALE"] ?? scriptValues["VICTORY_FFX_SCALE"] else { return nil }
         return PlayNow.render(output: settings.flags["VICTORY_OUTPUT"] ?? effectiveOutput, scale: scale)
     }
 
@@ -450,9 +468,9 @@ final class LauncherModel {
             return PlayNow.environment(settings, list: playSet ?? [:], prefix: prefix, hdrScreen: hasHDR && hdrScreen)
         }
         return EnvBuilder.build(settings, prefix: prefix, numeric: catalog?.numericNames ?? [],
-                                renderSizeOK: renderOptions.contains(settings.renderSize), hdrScreen: hasHDR && hdrScreen,
+                                renderSizeOK: renderOptions.contains(settings.renderSize) && !drawsWhole, hdrScreen: hasHDR && hdrScreen,
                                 frameGeneration: PlayNow.frameGeneration(playList),
-                                mode: scriptValues.filter { ["VICTORY_OUTPUT", "VICTORY_UI_SIZE"].contains($0.key) }.merging(speedSet) { _, own in own })
+                                mode: scriptValues.filter { ["VICTORY_OUTPUT", "VICTORY_UI_SIZE"].contains($0.key) }.merging(modeSet) { _, own in own })
     }
 
     /// Whether the checkout's game knows HDR at all (an older one would take no notice of the switch).
@@ -497,7 +515,7 @@ final class LauncherModel {
         }
     }
 
-    /// The switch for generated frames as shown: in the first mode the list's, unless they are turned off there; else the
+    /// The switch for generated frames as shown: in "Balanced" the list's, where they are turned on there; else the
     /// one chosen, or a value set by hand among the flags, which wins.
     var frameGen: Bool {
         get {
@@ -512,19 +530,28 @@ final class LauncherModel {
         }
     }
 
+    /// The game draws at the output's own size: as a Series X it takes no size to draw at (but for 3840x2160, and with
+    /// VICTORY_FFX_SCALE_X=1 set by hand).
+    var drawsWhole: Bool {
+        !settings.playNow && settings.consoleTold == "series-x" && shownOutput != "3840x2160" && settings.flags["VICTORY_FFX_SCALE_X"] != "1"
+    }
+
     /// The sizes the main screen shows, those of the run.
     var shownOutput: String {
         settings.playNow ? playSet?["VICTORY_OUTPUT"] ?? "?" : settings.flags["VICTORY_OUTPUT"] ?? effectiveOutput
     }
     var shownRender: String {
         if settings.playNow { return PlayNow.render(output: shownOutput, scale: playSet?["VICTORY_FFX_SCALE"] ?? scriptValues["VICTORY_FFX_SCALE"]) ?? "?" }
+        if drawsWhole { return shownOutput }
         // (In the order the run takes them; a size or a share the game refuses is shown as its own 2/3, which it then draws at.)
         let chosen = renderOptions.contains(settings.renderSize) ? settings.renderSize : nil
-        let scale = settings.flags["VICTORY_FFX_SCALE"] ?? chosen ?? speedSet["VICTORY_FFX_SCALE"] ?? scriptValues["VICTORY_FFX_SCALE"]
+        let scale = settings.flags["VICTORY_FFX_SCALE"] ?? chosen ?? modeSet["VICTORY_FFX_SCALE"] ?? scriptValues["VICTORY_FFX_SCALE"]
         return PlayNow.render(output: shownOutput, scale: scale) ?? "?"
     }
     /// The output and the interface's layout, always together from the main screen.
     func choose(output: String) {
+        // ("Balanced" has a choice of its own; the other modes' stays as it is.)
+        if settings.playNow { return settings.playOutput = output }
         settings.flags.removeValue(forKey: "VICTORY_OUTPUT")
         settings.flags.removeValue(forKey: "VICTORY_UI_SIZE")
         (settings.output, settings.uiSize) = (output, output)
@@ -640,7 +667,7 @@ final class LauncherModel {
             }
         }
         if !settings.cacheDir.isEmpty { out.append(Warning(message: t("warning.cache_dir"))) }
-        if settings.console == "series-x" { out.append(Warning(message: t("warning.series_x"), info: true)) }
+        if settings.consoleTold == "series-x" { out.append(Warning(message: t("warning.series_x"), info: true)) }
         return out
     }
 
@@ -694,6 +721,8 @@ final class LauncherModel {
         p.standardOutput = pipe
         p.standardError = pipe
         output = ["$ " + shown]
+        startTrouble = nil
+        let (began, watched) = (ProcessInfo.processInfo.systemUptime, done != nil)
         (lastExit, failed) = (nil, false)
         pipe.fileHandleForReading.readabilityHandler = { [weak self] h in
             let data = h.availableData
@@ -711,8 +740,12 @@ final class LauncherModel {
                 self.lastExit = self.t("run.exit", Int(proc.terminationStatus))
                 self.failed = proc.terminationStatus != 0 && !self.stopping
                 self.stopping = false
+                // (The performance test has words of its own for its game.)
+                self.startTrouble = proc.terminationStatus == 6 && !watched ? .diedTwice : nil
+                if ProcessInfo.processInfo.systemUptime - began >= Self.settling { self.settings.settled = Release.version }
                 self.append("\n[exit \(proc.terminationStatus)]\n")
                 done?(Int(proc.terminationStatus))
+                if self.playAgain { self.playAgain = false; self.play() }
             }
         }
         do {
@@ -734,6 +767,11 @@ final class LauncherModel {
         for line in lines {
             // (Nothing is shown of it before the script says it begins: where all is prepared already, it does not.)
             if ShaderProgress.begins(line) { preparing = 0 } else if ShaderProgress.ends(line) { preparing = nil }
+            if line.hasPrefix("forjavi-play: no window for ") {
+                if !benchmark.isRunning { startTrouble = .noWindow }
+            } else if line.hasPrefix("forjavi-play: the game's window is there"), startTrouble == .noWindow {
+                startTrouble = nil
+            }
             if preparing != nil, let share = ShaderProgress.share(line) { preparing = share }
         }
         if output.count > 400 { output.removeFirst(output.count - 400) }
@@ -756,6 +794,14 @@ final class LauncherModel {
         }
         process.terminate()
         append("\n[wineserver -k: \(prefix)]\n")
+    }
+
+    /// Closes the start that has come to nothing and makes another.
+    func startAgain() {
+        startTrouble = nil
+        guard running else { return play() }
+        playAgain = true
+        stop()
     }
 
     func openLogs() {

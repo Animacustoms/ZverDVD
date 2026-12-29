@@ -33,9 +33,11 @@ pub(super) const GUARDED_WORK: u32 = 1 << 19;
 pub(super) const DECIDED_SELECTS: u32 = 1 << 20;
 pub(super) const JOINT_GUARDS: u32 = 1 << 21;
 pub(super) const NATIVE_CONSTANTS: u32 = 1 << 22;
+/// (The last bit there is: `read_mark` counts in the eight above.)
+pub(super) const TYPED_INTEGER: u32 = 1 << 23;
 
 /// The switches by their bits, lowest first.
-pub const NAMES: [&str; 23] = [
+pub const NAMES: [&str; 24] = [
     "VICTORY_NUMBER_CHAINS",
     "VICTORY_OWN_LAMPS",
     "VICTORY_GUARD_CHAINS",
@@ -59,6 +61,7 @@ pub const NAMES: [&str; 23] = [
     "VICTORY_DECIDED_SELECTS",
     "VICTORY_JOINT_GUARDS",
     "VICTORY_METAL_CONSTANTS",
+    "VICTORY_TYPED_INTEGER",
 ];
 
 /// Translations remembered: more than one program's forms.
@@ -163,7 +166,7 @@ mod tests {
         }
         assert_eq!(of(&dxil(1)), 0);
         assert_eq!(of(&[]), 0);
-        assert_eq!(NAMES.len() as u32, NATIVE_CONSTANTS.trailing_zeros() + 1);
+        assert_eq!(NAMES.len() as u32, TYPED_INTEGER.trailing_zeros() + 1);
     }
 
     /// What gave a program up is kept with the attempt's translation as well,

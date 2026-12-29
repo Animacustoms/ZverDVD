@@ -75,6 +75,12 @@ pub(crate) fn of(pixel: &str, vertex: &str) -> u8 {
     PROGRAMS.iter().position(|p| p.pixel == pixel && p.vertex == vertex).map_or(0, |at| at as u8 + 1)
 }
 
+/// Whether a pixel program's draws may be a kernel instead of a pass
+/// (`VICTORY_COMPUTE_MOVES`, which reads its hash).
+pub(crate) fn has_kernel(pixel: &str) -> bool {
+    PROGRAMS.iter().any(|p| p.kernel.is_some() && pixel.starts_with(p.pixel))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Off,
@@ -657,6 +663,7 @@ mod tests {
             threads: [1; 3],
             depth: 0,
             wire: None,
+            drops: None,
             raster: crate::pipeline::metal::Raster { small: at as u8 + 1, blend, ..Default::default() },
             layout,
             stages: vec![(shader, Visibility::Pixel)],

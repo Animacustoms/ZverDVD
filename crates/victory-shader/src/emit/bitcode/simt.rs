@@ -11,7 +11,8 @@
 //!   depend on it. Two waves that touch one dword of group memory between two
 //!   barriers, one of them writing another value, are an error.
 //! - Wave operations, group memory, raw buffers, counters, integer arithmetic
-//!   and bit counts are exact. Every other call (a sample, a sine) gives a mix
+//!   and bit counts are exact, and so is an `FMad` that comes to the same bits
+//!   fused or not. Every other call (a sample, a sine) gives a mix
 //!   of its arguments: the same for the same arguments, whoever asks.
 //!
 //! What a run gives is every store and atomic with its operands, sorted.
@@ -46,6 +47,8 @@ thread_local! {
     static ARMED: Cell<bool> = const { Cell::new(false) };
     /// What a raw buffer not written holds at these bytes, whichever it is ([`set_words`]).
     static WORDS: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
+    /// The first row of every constant buffer ([`set_row`]).
+    static ROW: Cell<Option<[u32; 4]>> = const { Cell::new(None) };
     static KEPT: RefCell<Vec<((usize, u64), Ran)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -55,12 +58,19 @@ pub(crate) fn arm(on: bool) {
     ARMED.set(on);
     KEPT.with(|k| k.borrow_mut().clear());
     WORDS.with(|w| w.borrow_mut().clear());
+    ROW.set(None);
 }
 
 /// Until the next [`arm`]: the dwords (byte, value) every raw buffer holds,
 /// for programs that ask of what a buffer says (else a mix of its place).
 pub(crate) fn set_words(words: &[(u64, u64)]) {
     WORDS.with(|w| w.borrow_mut().extend(words.iter().copied()));
+}
+
+/// Until the next [`arm`]: the first row of every constant buffer (a mesh
+/// program's user data; else a mix of its place).
+pub(crate) fn set_row(row: [u32; 4]) {
+    ROW.set(Some(row));
 }
 
 pub(crate) fn armed() -> bool {
@@ -734,7 +744,8 @@ impl<'m> Group<'m> {
                 let mut out = Vec::new();
                 for &l in here {
                     let (h, row) = (arg(self, l, 1)?, arg(self, l, 2)?);
-                    let word = |k: u64| mix(&[14, h, row, k]) & 0x3FFF_FFFF;
+                    let said = ROW.get().filter(|_| row == 0);
+                    let word = |k: u64| said.map_or_else(|| mix(&[14, h, row, k]) & 0x3FFF_FFFF, |r| u64::from(r[k as usize]));
                     out.push(Val::Four([word(0), word(1), word(2), word(3)]));
                 }
                 out
@@ -763,7 +774,8 @@ impl<'m> Group<'m> {
                         .collect::<Result<_, _>>()?;
                     let mut all = vec![15, fnv(name.as_bytes())];
                     all.extend(&words);
-                    out.push(Val::One(mix(&all)));
+                    let exact = (name == "tertiary.f32" && words[0] == 46).then(|| fmad(words[1], words[2], words[3])).flatten();
+                    out.push(Val::One(exact.unwrap_or_else(|| mix(&all))));
                     if what == Effect::Writes {
                         if base == "rawBufferStore" {
                             for k in 0..4 {
@@ -779,6 +791,17 @@ impl<'m> Group<'m> {
             }
         })
     }
+}
+
+/// An `FMad` of floats by their bits, where a host that fuses it and one that
+/// does not come to the same (a whole number's conversion, `v_cvt_f32_u32`).
+fn fmad(a: u64, b: u64, c: u64) -> Option<u64> {
+    let [a, b, c] = [a, b, c].map(|x| f32::from_bits(x as u32));
+    let (fused, apart) = (a.mul_add(b, c), a * b + c);
+    if fused.is_nan() && apart.is_nan() {
+        return Some(0x7FC0_0000);
+    }
+    (fused.to_bits() == apart.to_bits()).then_some(u64::from(fused.to_bits()))
 }
 
 fn rmw(op: Rmw, old: u64, x: u64) -> u64 {

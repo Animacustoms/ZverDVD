@@ -32,10 +32,11 @@ MARK = ".victory-rush-copy"  # (rush.rs, COPY_MARK: the scenario runs on a folde
 # The switches of the ZverDVD app's performance test (Benchmark.switches), and no generated frames.
 RUSH = {
     "VICTORY_RUSH": "1", "VICTORY_RUSH_EXIT": "1", "VICTORY_RUSH_SETTLE": "15", "VICTORY_RUSH_CLOCK": "game",
-    "VICTORY_RUSH_PRESS_HOLD": "1", "VICTORY_EXIT_BY_HOST": "1", "VICTORY_KEYS": "menu:Enter", "VICTORY_FRAMEGEN": "",
+    "VICTORY_RUSH_PRESS_HOLD": "1", "VICTORY_EXIT_BY_HOST": "1", "VICTORY_KEYS": "menu:Enter:3:200", "VICTORY_FRAMEGEN": "",
+    "FORJAVI_RETRY": "0",  # (a second start would go into the same log)
 }
 FIRST_RUN_FROM = 200  # programs translated or built anew from which a run is a first one (BenchmarkLog.firstRunFrom)
-TO_BEGIN, STALL, IN_ALL = 300, 120, 1200  # seconds: BenchmarkWatch's
+TO_BEGIN, STALL, IN_ALL = 900, 120, 2400  # seconds: BenchmarkWatch's
 FIRST_IN_ALL = 3600  # and a run that fills the cache
 
 

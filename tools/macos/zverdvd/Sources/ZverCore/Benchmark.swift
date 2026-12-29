@@ -8,8 +8,9 @@ public enum Benchmark {
         ("VICTORY_RUSH", "1"), ("VICTORY_RUSH_EXIT", "1"), ("VICTORY_RUSH_SETTLE", "15"), ("VICTORY_RUSH_CLOCK", "game"),
         ("VICTORY_RUSH_PRESS_HOLD", "1"), ("VICTORY_EXIT_BY_HOST", "1"),
         // The first screens are passed by what they show: the profile's presses at 20, 30 and 40 s come before
-        // those screens do on a slow start, and the run then stands there.
-        ("VICTORY_KEYS", "menu:Enter"),
+        // those screens do on a slow start, and the run then stands there. (200 draws a frame are the world's, 500 and more; with
+        // the 50 of the rule's own the first screens of a new data folder, 54, were taken for it: issue 20.)
+        ("VICTORY_KEYS", "menu:Enter:3:200"),
     ]
 
     /// The variables of a benchmark run: those of an ordinary one (`base`), on the copy (`data`, as Wine sees it).
@@ -29,8 +30,8 @@ public enum Benchmark {
 public enum BenchmarkFailure: Equatable, Sendable {
     /// The game runs without the scenario (the game's own words).
     case notApplied(String)
-    /// The scenario did not begin in the time given to it: the save, mostly.
-    case notStarted
+    /// The scenario did not begin in the time given to it (what it waited for, in the game's own words; empty: it said nothing).
+    case notStarted(String)
     /// It began and stood still.
     case stalled
     case tooLong
@@ -43,9 +44,9 @@ public enum BenchmarkFailure: Equatable, Sendable {
 
 /// Watches a run and says when to close the game: a benchmark never waits for ever.
 public struct BenchmarkWatch: Sendable {
-    public static let toBegin = 300.0
+    public static let toBegin = 900.0
     public static let withoutProgress = 120.0
-    public static let inAll = 1200.0
+    public static let inAll = 2400.0
     /// The game closes itself some seconds after the scenario; this long is waited for that.
     public static let toClose = 60.0
 
@@ -73,7 +74,7 @@ public struct BenchmarkWatch: Sendable {
             return now - since >= Self.toClose ? .closeDone : .go
         }
         if now - started >= Self.inAll { return .close(.tooLong) }
-        guard log.armed else { return now - started >= Self.toBegin ? .close(.notStarted) : .go }
+        guard log.armed else { return now - started >= Self.toBegin ? .close(.notStarted(log.waiting ?? "")) : .go }
         if moved == nil || log.tickCount != ticks { moved = now; ticks = log.tickCount }
         return now - (moved ?? now) >= Self.withoutProgress ? .close(.stalled) : .go
     }
@@ -83,8 +84,8 @@ public struct BenchmarkWatch: Sendable {
         if let closed { return .failure(closed) }
         if let result = log.result { return .success(result) }
         if let why = log.failure {
-            // (Before it began: not the scenario's fault but the save's or the start's.)
-            return .failure(log.armed ? .scenario(why) : .notStarted)
+            // (Before it began: not the scenario's fault but the first run's, the save's or the start's.)
+            return .failure(log.armed ? .scenario(why) : .notStarted(why))
         }
         if let why = log.refusal { return .failure(.notApplied(why)) }
         return .failure(.gameEnded(exit))

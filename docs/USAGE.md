@@ -6,7 +6,7 @@ Tested on a MacBook Pro with an **M1 Max and 32 GB**, macOS 27.3 (the steps were
 
 | What | Where to get it |
 |---|---|
-| An Apple Silicon Mac with **32 GB**, macOS 15 or newer | For 16 to 24 GB there is the profile `zverdvd_eco` (**Pro** in the launcher). It has not been tried on such a Mac; the main profile runs out of GPU memory on 16 GB once you're in the world |
+| An Apple Silicon Mac with **32 GB**, macOS 15 or newer | For 16 to 24 GB there is the profile `zverdvd_eco` (in the launcher **Balanced** on such a Mac, and **Speed** on any). It has not been tried on such a Mac; the main profile runs out of GPU memory on 16 GB once you're in the world |
 | Free disk space | `setup.sh` asks for 17 GB before it starts on macOS 27 and newer, for 15 GB before; about 12 GB were taken after a first install with the Wine under Rosetta 2, the Homebrew tools included (with the ARM64 Wine not measured yet). The shader cache and your copy of the game come on top |
 | Xcode Command Line Tools | `xcode-select --install` |
 | Homebrew | https://brew.sh |

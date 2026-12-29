@@ -353,11 +353,17 @@ pub fn run(
     if execute {
         let size = image.info().size_of_image as usize;
         // SAFETY: the image stays mapped and nothing of it has run yet.
-        unsafe { victory_loader::resolution::apply_asked(image.base(), size) };
+        unsafe { victory_loader::resolution::apply_asked(image.base(), size, matches!(console, Console::SeriesS)) };
         // The title's LOD and culling settings (`VICTORY_LOD_SCALE`, `VICTORY_SMALL_CULL`,
         // `VICTORY_VEHICLE_LOD_BIAS`; each off without it), ported from GTA6-Native.
         // SAFETY: as above.
         unsafe { victory_loader::detail::apply_asked(image.base(), size) };
+        // macOS port: the title's own picture settings by name (`VICTORY_TITLE_SET`, `VICTORY_TITLE_DUMP`; off without
+        // them), after WinMac.
+        // SAFETY: as above.
+        if let Some(line) = unsafe { victory_loader::title_fields::at_start(known.is_some(), image.base(), size) } {
+            println!("title settings {line}");
+        }
         // macOS port: a DualSense read over HID (`VICTORY_DUALSENSE=1`) gets
         // the title's trigger effects and light bar (`VICTORY_DS_TRIGGERS=1`)
         // and its rumble, split as on the PS5, with the R2 notch
@@ -665,6 +671,19 @@ pub fn run(
     } {
         println!("shadow maps    {line}");
     }
+    // macOS port: the far trees' pictures as sharp as the output
+    // (victory_loader::far_trees, after Florida and PengVIn); only with `VICTORY_FAR_TREES`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe {
+        victory_loader::far_trees::at_start(
+            std::env::var(victory_loader::far_trees::SWITCH).ok().as_deref(),
+            image.base(),
+            image.info().size_of_image as usize,
+        )
+    } {
+        println!("far trees      {line}");
+    }
     // macOS port: five faults of the title's own mended
     // (victory_loader::title_guards, after Florida and WinMac); each only
     // with its own switch.
@@ -850,6 +869,15 @@ pub fn run(
     for line in unsafe { victory_hle::mouse::at_start(&hash, image.base(), image.info().size_of_image as usize, &cfg.data_dir) } {
         println!("mouse          {line}");
     }
+    // macOS port: the jobs of the title's pool noted, for whose work its main
+    // thread waits for (victory_loader::pool_wait); log only, and only with
+    // `VICTORY_POOL_WAIT=1`.
+    #[cfg(windows)]
+    if victory_hle::modules::pool_wait::on() {
+        // SAFETY: the image is mapped as its info says; no title thread runs yet.
+        let line = unsafe { victory_loader::pool_wait::at_start(&hash, image.base(), image.info().size_of_image) };
+        println!("pool wait      {line}");
+    }
     let resolver = HleResolver::new(if strict {
         HostPolicy::none()
     } else {
@@ -967,6 +995,16 @@ pub fn run(
         image.info().size_of_image,
     ) {
         println!("pause watch    {line}");
+    }
+    // macOS port: with `VICTORY_FRAME_HZ`, whether the title's time keeps to
+    // the clock (victory_loader::frame_clock).
+    if let Some(line) = victory_loader::frame_clock::at_start(
+        std::env::var(victory_loader::frame_clock::SWITCH).ok().as_deref(),
+        &hash,
+        image.base(),
+        image.info().size_of_image,
+    ) {
+        println!("frame clock    {line}");
     }
     #[cfg(feature = "diagnostics")]
     diagnostics(&image, &cfg);

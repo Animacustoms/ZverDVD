@@ -447,7 +447,10 @@ pub(crate) fn drain(stream: &mut Stream) -> (Vec<Staging>, u64) {
     crate::mips::submission();
     let ops = crate::mips::take();
     let n = ops.len() as u64;
-    (record(stream, ops), n)
+    let staging = record(stream, ops);
+    // mac (`VICTORY_MIPS_BURST_AHEAD=1`).
+    super::mip_ahead::drained();
+    (staging, n)
 }
 
 /// Once a submission with the switch on: the lines, every so many frames.

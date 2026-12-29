@@ -109,10 +109,13 @@ descriptor slots show now (VICTORY_METAL_FOLLOW_MIPS,
 crates/victory-gpu/src/metal/follow_mips.rs; written anew after their rule).
 
 From florida-driving-sim 0.10.2 (GPL-3.0-or-later): a path node's region that is
-gone, in crates/victory-loader/src/empty_reads.rs.
+gone, in crates/victory-loader/src/empty_reads.rs; and the mip level of far
+trees (0.10.11, there after PengVIn, GPL-3.0), in
+crates/victory-loader/src/far_trees.rs.
 From WinMac (GPL-3.0-or-later): a texture row's bounds from its two ends (#497),
 in crates/victory-formats/src/texture.rs; a frame's letting go on a thread of its
-own (#498), in crates/victory-gpu/src/metal/reap_apart.rs.
+own (#498), in crates/victory-gpu/src/metal/reap_apart.rs; the survey of tile
+sizes (e94c844a, by Rasmus), in tools/macos/metal-bridge.sh.
 From skuza-oss/vodka (LARP_SUBMIT_AHEAD, there from LarpCity #5706;
 GPL-3.0-or-later): submissions on a thread of their own, in
 crates/victory-gpu/src/metal/submit_ahead.rs.
@@ -126,7 +129,18 @@ dartersfloss), in crates/victory-gpu/src/descriptor/metal.rs; on 27 December, fr
 installing and the packing of a ready-made engine and their tests, in
 tools/macos/install-engine.sh, package-engine.sh, check-engine.py and
 tools/macos/tests/install-engine.sh, and what
-the launcher makes of them, in tools/macos/zverdvd.)
+the launcher makes of them, in tools/macos/zverdvd; on 28 December, depth textures brought
+up to date by enhanced barrier calls (78110c5b, its #652, by bgrishin), in
+crates/victory-gpu/src/list/metal/twin_groups.rs, the HDR layer's white
+(ba20e7a9, its #596, by 2vv22mchg6-star) and the table for it (340de7fd, by James Barnard), in
+tools/macos/metal-bridge.sh, and the step that calms what blinks after MetalFX and its test
+(3dbf6934, d00c45a0, ef77e6b4 and 7f5250f5, by 2vv22mchg6-star), in tools/macos/metal-bridge.sh
+and tools/macos/tests/upscaler-calm.sh, the least anisotropy of the title's samplers (7d2b6d9f, its #719,
+by Petre), in crates/victory-gpu/src/mac_switches.rs, the weight of neighbouring rays in the reflections on
+glass (7eaa5905, by 2vv22mchg6-star), in crates/victory-gpu/src/glass_smooth.rs, and the
+raindrops' layer over the upscaled picture (f59aed94, by 2vv22mchg6-star), in crates/victory-gpu/src/rain_drops.rs,
+metal/rain_layer.rs, list/metal.rs and pipeline/metal.rs there, and tools/macos/metal-bridge.sh, and one for
+the alpha of textures that have none (9aca9480, by Alyx-ML), in crates/victory-gpu/src/descriptor/metal.rs.)
 
 Contains parts of vodka-macos, https://github.com/mathiash98/vodka-macos
 (GPL-3.0-or-later; beyond those docs/CREDITS.md names, taken and changed on 26
@@ -199,6 +213,10 @@ place was added here.
 decided.rs beside it is a rule of HybridMac's opt/gather_opt.rs (9921af4,
 bobaknabe, GPL-3.0-or-later), written anew.
 
+The idea of VICTORY_TYPED_INTEGER (a typed buffer is read as integers whatever its
+format) is HybridMac's step "raute" (59b50e3, bobaknabe, GPL-3.0-or-later); written
+anew in crates/victory-shader/src/emit/lower/buffer.rs, no code of it is taken.
+
 The idea of VICTORY_JOINT_GUARDS (a pixel's history is not read where nothing of
 it counts) is from vodka-macos's own form of the program 34fb51b8a0312e82. Here it
 is a rule over any translated program (joint_arms.rs in
@@ -232,6 +250,14 @@ copied unchanged from the blake3 crate 1.8.7 (the BLAKE3 team; CC0-1.0, or
 Apache-2.0, or Apache-2.0 with LLVM exception: LICENSE_CC0 beside it), on
 27 December 2026: built for the native ARM64 build of the program alone, where
 that crate's build script builds no NEON code.
+
+VICTORY_APU_THREADS (Opus packets decoded by threads of their own, off by
+default; crates/victory-hle/src/modules/apu/workers.rs and apu.rs) is after
+skuza-oss/vodka (crates/larp-hle/src/modules/apu.rs and apu/workers.rs: the
+results given out in the order the commands were queued, a stream always to
+one queue, a count of work under way that disconnecting waits for) and after
+the WinMac port (f3376aa, froziik); both GPL-3.0-or-later. The design is
+theirs, the code written anew here on 28 December 2026.
 
 Two clean-up passes over translated programs, bits 32 and 2048 of
 VICTORY_SHADER_CLEAN_PASSES (tables.rs and first.rs in
@@ -333,11 +359,15 @@ anew here: in crates/victory-gpu/src,
 barrier_reach.rs (31266d0), descriptor/metal/scratch.rs,
 descriptor/sync_small.rs, list/metal/plan.rs (#627, mattvicemusic),
 metal/governor.rs, metal/reaping.rs (#696), metal/texture/dead_targets.rs
-(3b1ecba, d662b0c), pipeline/burst_wait.rs and pipeline/shadow_pairs.rs.
+(3b1ecba, d662b0c), pipeline/burst_wait.rs, pipeline/shadow_pairs.rs and
+sun_every_pixel.rs (308c9bd1, by sahib453).
 Its ideas or findings alone: barrier_filter.rs, metal/room.rs (#500, #569, #627),
 metal/viewed_mips.rs (#501) and texback.rs (#533, bgrishin) there, and
 crates/victory-loader/src/shadow_far.rs (#677). The choice of switches in
 tools/macos/profile-zverdvd_eco.txt follows its settings for 16 GB (54821e1).
+
+From WinMac (GPL-3.0-or-later), taken and changed: crates/victory-gpu/src/wind_steps.rs
+(98853f52, by sahib453), fewer steps for the title's wind.
 
 More from WinMac: whole-number clears of render targets, in
 crates/victory-gpu/src/list/metal/int_clears.rs, and a command buffer's words
@@ -751,7 +781,9 @@ Third-party material under other licences:
   as what it was written after.
 - tools/macos/patches/ and patches-optional/: changes to Wine,
   LGPL-2.1-or-later, as Wine; wineserver-view-tree.patch is by UwUCammie
-  (fxceless/victory-fork#184).
+  (fxceless/victory-fork#184), mmdevapi-spatial-stream-release.patch by Denis
+  (WinMac 78f43e3d); tools/macos/tests/mmdevapi-spatial-stream-release.sh is
+  WinMac's too, GPL-3.0-or-later.
 - tools/macos/patches-arm64/: changes to Wine 11.23, LGPL-2.1-or-later, as Wine;
   each file names its author and where it is from: Zebediah Figura and Marc-Aurel
   Zent (CodeWeavers), WinMac (sahib453, dartersfloss, Denis, Andres Piza Bueckmann,
@@ -768,6 +800,18 @@ Third-party material under other licences:
 - Nor is llvm-mingw 20261202 (https://github.com/mstorsjo/llvm-mingw; LLVM is
   under Apache-2.0 with LLVM exceptions), which setup.sh downloads to build the
   ARM64 victory.exe.
+
+Contains the decoder of opus-pure 0.2.4 by Stephen Berry
+(https://github.com/stephenberry/opus-pure; BSD-3-Clause; derived from rusty-opus,
+opus-rs and libopus, whose notices are in the same file), copied and changed on
+28 December 2026, in crates/victory-hle/src/opus, its licence word for word in
+crates/victory-hle/src/opus/LICENSE. Ours there: mod.rs and celt/sse.rs, and the
+calls to it in celt/kiss_fft.rs and celt/mdct.rs. (The package itself is in a
+program too, see below.)
+
+Contains a part of WinMac (GPL-3.0-or-later; taken from 03c87e1b and changed on 28
+December 2026: 16-bit samples made eight at once, in
+crates/victory-formats/src/xma/sse.rs.)
 
 What the compilers put into victory.exe and victory_metal.dll (not in here; in a
 program that is built, and so in a ready-made engine):

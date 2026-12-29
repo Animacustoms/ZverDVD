@@ -27,7 +27,7 @@
 //! timer instead of the wall clock ([`clock`]); unset, the source's clock.
 //!
 //! mac: while the whole scenario waits to begin, the input side says every
-//! 5 s what it waits for, and gives it up 90 s after the interpreter's first
+//! 5 s what it waits for, and gives it up 300 s after the interpreter's first
 //! pass ([`wait`], [`waiting`], [`give_up`]); the source waits in silence.
 pub mod clock;
 mod downtown;

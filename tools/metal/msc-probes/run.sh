@@ -1,10 +1,10 @@
 #!/bin/bash
 # Probes 2, 2b, 6 and 7 through the Metal Shader Converter.
-# Usage: tools/metal/msc-probes/run.sh [typed] [fold] [mesh] [stages] [samplers]   (default: all)
+# Usage: tools/metal/msc-probes/run.sh [typed] [fold] [integer] [mesh] [stages] [samplers]   (default: all)
 # The converter: MSC_LIB, else the one D3DMetal ships (next to WINE's), else
 # /usr/local/lib/libmetalirconverter.dylib. typed, stages, samplers and mesh compile their HLSL
 # with D3DMetal's DXC: they need WINE (CrossOver's wine) or DXC_LIB, and VICTORY_HELPER_DXC
-# (dxc-d3dmetal; tools/macos/dxc-d3dmetal.sh builds it). fold needs neither: its DXIL is
+# (dxc-d3dmetal; tools/macos/dxc-d3dmetal.sh builds it). fold and integer need neither: their DXIL is
 # victory-shader's own (tools/metal/msc-smoke, `typed`), so it needs cargo.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -19,9 +19,9 @@ if [ -z "${MSC_LIB:-}" ]; then
 fi
 export MSC_LIB
 PROBES=("$@")
-[ ${#PROBES[@]} -gt 0 ] || PROBES=(typed fold stages samplers mesh)
+[ ${#PROBES[@]} -gt 0 ] || PROBES=(typed fold integer stages samplers mesh)
 HLSL=0
-for p in "${PROBES[@]}"; do [ "$p" = fold ] || HLSL=1; done
+for p in "${PROBES[@]}"; do case $p in fold|integer) ;; *) HLSL=1;; esac; done
 if [ $HLSL = 1 ]; then
     export DXC_LIB="${DXC_LIB:-$RES/libdxcompiler.dylib}"
     DXC="${VICTORY_HELPER_DXC:?set VICTORY_HELPER_DXC to the dxc-d3dmetal helper}"
@@ -31,7 +31,7 @@ if [ $HLSL = 1 ]; then
         "$DXC" -T $p -E main -Fo "$OUT/$n.dxil" "$f"
     done
 fi
-case " ${PROBES[*]} " in *" fold "*)
+case " ${PROBES[*]} " in *" fold "*|*" integer "*)
     export PATH="$HOME/.cargo/bin:$PATH"
     CARGO_TARGET_DIR="$ROOT/target/msc-smoke" cargo run -q --release --manifest-path "$ROOT/tools/metal/msc-smoke/Cargo.toml" -- typed "$OUT" >/dev/null
 esac

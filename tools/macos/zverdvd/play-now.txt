@@ -1,8 +1,9 @@
-# What the mode "Recommended" (before 0.6 "i just want to play now") sets over the zverdvd profile: the one place its values are written down.
-# ZverDVD reads this file from the checkout (a copy is in the app), shows the values and lets generated frames and HDR be turned off.
+# What the mode "Balanced" ("Recommended" in 0.6.0, "i just want to play now" before) sets over the zverdvd profile: the one place
+# its values are written down.
+# ZverDVD reads this file from the checkout (a copy is in the app), shows the values and lets generated frames and HDR be turned on.
 # The form is that of tools/macos/profile-zverdvd.txt: NAME=value, a value may be empty.
 #
-# These are the values the owner drove with and approved on 25 December 2026 (an M1 Max with 32 GB, 13 minutes), compared
+# The first set was what the owner drove with and approved on 25 December 2026 (an M1 Max with 32 GB, 13 minutes), compared
 # switch for switch with a dry run of that build:
 #     tools/macos/zverdvd/compare-play-now.sh <the dry run's output>
 # After a change here compare again. A list that is not approved yet gets a line that begins with "# PROVISIONAL": the
@@ -14,21 +15,30 @@
 # No counters, logs or pictures taken of the run (PlayNow.instruments). HDR is not a line of this file: it is a switch
 # of the window's. Folders come from there too.
 
-# The picture: drawn at 1152x648, shown at 1664x936 (the owner's decision of 27 December 2026; not driven with yet).
-# Until then it was drawn at 1280x720: to have that back, VICTORY_FFX_SCALE=1280x720.
-VICTORY_FFX_SCALE=1152x648
-VICTORY_OUTPUT=1664x936
-VICTORY_UI_SIZE=1664x936
+# The picture: drawn at 1120x630 (the owner's decision of 28 December 2026: near the size WinMac's Balanced draws at). In
+# 0.6.0 it was drawn at 1152x648, before that at 1280x720. The width is kept a multiple of 16: WinMac saw coloured spots on
+# water at the right edge with others (4066dbc6, 5c3623b5).
+VICTORY_FFX_SCALE=1120x630
+# Shown at 1920x1080 (the owner's decision of 28 December 2026), or at the 1664x936 of 0.6.0, which the window offers beside the
+# mode (PlayNow.outputs). These three lines go together: with 1664x936 they are 1664x936, 1664x936 and -0.57, and nothing else
+# changes. (Far trees are as sharp as the size drawn wants for the size shown, log2 of the two widths; a test compares the three.)
+VICTORY_OUTPUT=1920x1080
+VICTORY_UI_SIZE=1920x1080
+VICTORY_FAR_TREES=0
 VICTORY_PRESENT_SCALE=screen
 VICTORY_PRESENT_FIT=1
 
-# Generated frames: on unless turned off in the window, and then none of the VICTORY_FRAMEGEN lines is passed. (The switch
-# of the same name in the other modes takes them from here too.) No line but these is for generated frames alone.
+# Generated frames: off unless turned on in the window, and only then are the VICTORY_FRAMEGEN lines passed (the owner's
+# decision of 28 December 2026: each player decides). The switch of the same name in the other modes takes them from here too.
+# No line but these is for generated frames alone. In a terminal: leave them out for the mode as it is at first.
 VICTORY_FRAMEGEN=mvfg
 VICTORY_FRAMEGEN_PACE=1
 VICTORY_FRAMEGEN_READY=1
 VICTORY_FRAMEGEN_EDGE=1
 VICTORY_FRAMEGEN_RIM=1
+# For the worst frames: a late one is shown sooner, and one that comes early does not crowd out the generated picture.
+VICTORY_FRAMEGEN_HITCH=1
+VICTORY_FRAMEGEN_EVEN=1
 
 # How far and how much.
 VICTORY_LOD_SCALE=0.7

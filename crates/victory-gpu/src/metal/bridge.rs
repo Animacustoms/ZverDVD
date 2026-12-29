@@ -19,7 +19,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 60;
+pub(crate) const ABI: u64 = 63;
 
 /// `GraphicsArgs::kind` flag (mac, `VICTORY_WIRE_OVERLAY`, `super::wire_overlay`): the library's wire
 /// coverage fragment program in place of the title's; not kept in the pipeline archive.
@@ -101,8 +101,11 @@ pub(crate) enum Call {
     /// Tests alone; the title's run never calls it (ABI 60): [`OrderTestArgs`].
     #[cfg(test)]
     OrderTest = 47,
+    /// mac (`VICTORY_RAIN_LAYER`; ABI 62, `VICTORY_WIRE_OVERLAY`'s too: ABI 63): makes the kernels that put the
+    /// raindrops' layer, or the wires, over an output.
+    RainReady = 48,
     /// mac: of the arm64 library alone, after all the others ([`ArmSide`]).
-    ArmSide = 48,
+    ArmSide = 49,
 }
 
 /// `poll_mouse` (tools/macos/metal-bridge-mouse.sh): what the mouse did
@@ -291,7 +294,10 @@ pub(crate) struct FgFrameTestArgs {
 /// the thread to 47, not timeshared, and gives in `how` what it had, with bit
 /// 33 set; 7 gives that back, which `base` brings, if the thread still has
 /// what 6 gave it: 1 in `how`, 2 where it was set otherwise meanwhile and is
-/// left so. After both `error` is the refusal, `base` and `current` are 0.
+/// left so. After both `error` is the refusal, `base` and `current` are 0. 8
+/// (`VICTORY_AUDIO_RT=1`) puts the thread on macOS's real-time policy, by the
+/// period of the title's sound mixer: 1 in `how` once it is (a bridge older
+/// than this leaves the 8).
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct ThreadLevel {
@@ -347,7 +353,8 @@ pub(crate) struct HdrDisplay {
 /// picture; `ui`, the interface over the HDR10 plane; `one`, one pass
 /// against two; `white`, the code of SDR white. `op` 1: which of `n` screens
 /// `frames` (x, y, width, height each) the window opens on by `secondary`
-/// (`at`, -1: none). `op` 2: the nits said for a screen's `most` room.
+/// (`at`, -1: none). `op` 2: the nits said for a screen's `most` room. `op` 0
+/// with `most`: as with `VICTORY_HDR_LAYER_WHITE` of that many nits.
 #[cfg(test)]
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
@@ -1339,6 +1346,16 @@ impl Bridge {
         let mut there = 0u64;
         // SAFETY: the entry's word, which it writes.
         unsafe { self.call(Call::SmallPassReady, &mut there) };
+        there != 0
+    }
+
+    /// mac (`VICTORY_RAIN_LAYER`, `VICTORY_WIRE_OVERLAY`): makes the kernels of
+    /// `Stream::rain_resolve` (0) or `Stream::wire_resolve` (1) if they are not
+    /// made; whether both are there.
+    pub(crate) fn layer_ready(&self, which: u64) -> bool {
+        let mut there = which;
+        // SAFETY: the entry's word, which it reads and writes.
+        unsafe { self.call(Call::RainReady, &mut there) };
         there != 0
     }
 

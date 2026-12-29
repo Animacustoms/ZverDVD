@@ -67,6 +67,10 @@ pub mod path_table;
 /// the title's far shadow maps (from WinMac), and a line with their borders.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod shadow_far;
+/// mac (`VICTORY_FAR_TREES`, off by default): the far trees' pictures as sharp
+/// as the output (from florida-driving-sim, there from PengVIn).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod far_trees;
 /// mac (`VICTORY_CULL_AREA_FIX=1`, off by default): the far corners of the
 /// title's full-detail area in 64-bit floats (from WinMac).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -122,9 +126,15 @@ pub mod view_slots;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod table_binds;
 pub mod pool_watch;
+/// mac (`VICTORY_POOL_WAIT=1`, off by default; log only): the jobs of the
+/// title's pool noted thread by thread.
+pub mod pool_wait;
 /// mac (`VICTORY_PAUSE_WATCH=1`, off by default; log only): the title's
 /// pauses of the world, one line each.
 pub mod pause_watch;
+/// mac (with `VICTORY_FRAME_HZ`, off by default; log only): whether the
+/// title's time keeps to the clock when its frames are shorter than 33 ms.
+pub mod frame_clock;
 /// mac (`VICTORY_CROWD_DENSITY`, `VICTORY_TRAFFIC_DENSITY`, off by default):
 /// the title's crowd and traffic thinned out (from WinMac).
 pub mod population;
@@ -157,6 +167,9 @@ mod patch;
 pub mod prepare;
 pub(crate) mod publish;
 pub mod detail;
+/// The title's own picture settings by name (`VICTORY_TITLE_SET`), and a log of them (`VICTORY_TITLE_DUMP`), after WinMac.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod title_fields;
 pub mod resolution;
 pub mod resolve;
 pub mod title_code;

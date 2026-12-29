@@ -48,12 +48,35 @@ pub(crate) fn timing_tests() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-#[cfg(any(feature = "diagnostics", test))]
-fn test_interval(requested: Duration, hz: Option<&str>) -> Duration {
-    hz.and_then(|hz| hz.parse::<u32>().ok())
-        .and_then(|hz| Duration::from_secs(1).checked_div(hz))
-        .filter(|interval| !interval.is_zero())
-        .unwrap_or(requested)
+/// `VICTORY_FRAME_HZ`'s frames a second, 10 to 240: none unset, empty or 0;
+/// why not for any other value.
+fn asked_rate(value: Option<&str>) -> Result<Option<u32>, String> {
+    let Some(value) = value.map(str::trim).filter(|v| !matches!(*v, "" | "0")) else { return Ok(None) };
+    match value.parse::<u32>() {
+        Ok(hz @ 10..=240) => Ok(Some(hz)),
+        _ => Err(format!("VICTORY_FRAME_HZ={value} is not a whole number from 10 to 240: not taken, the title's frames stay as it asks")),
+    }
+}
+
+/// The interval to keep where the title asks for `requested`: that, or the
+/// one of `hz` frames a second.
+fn interval_of(requested: Duration, hz: Option<u32>) -> Duration {
+    hz.and_then(|hz| Duration::from_secs(1).checked_div(hz)).unwrap_or(requested)
+}
+
+/// mac: `VICTORY_FRAME_HZ=<n>` (off by default): the title's frames may come
+/// `n` a second and not at the 30 it asks for. Read once.
+fn rate() -> Option<u32> {
+    static RATE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *RATE.get_or_init(|| {
+        let asked = asked_rate(std::env::var("VICTORY_FRAME_HZ").ok().as_deref());
+        match &asked {
+            Ok(Some(hz)) => tracing::info!("VICTORY_FRAME_HZ={hz}: up to {hz} frames a second of the title's own, whatever it asks for"),
+            Ok(None) => {}
+            Err(why) => tracing::warn!("{why}"),
+        }
+        asked.unwrap_or(None)
+    })
 }
 
 /// Device method: a frame every `length` microseconds. The period is how
@@ -70,10 +93,7 @@ pub(crate) extern "system" fn set_interval(
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
-    #[cfg(feature = "diagnostics")]
-    let interval = test_interval(requested, std::env::var("VICTORY_FRAME_HZ").ok().as_deref());
-    #[cfg(not(feature = "diagnostics"))]
-    let interval = requested;
+    let interval = interval_of(requested, rate());
     if interval != requested {
         tracing::info!(?interval, ?requested, "frame interval override");
     } else {
@@ -333,15 +353,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_test_frame_rate_changes_the_interval_only_when_valid() {
-        let requested = Duration::from_micros(33_333);
-        assert_eq!(
-            test_interval(requested, Some("60")),
-            Duration::from_nanos(16_666_666)
-        );
-        for value in [None, Some("0"), Some("invalid"), Some("1000000001")] {
-            assert_eq!(test_interval(requested, value), requested);
+    fn a_frame_rate_asked_for_is_taken_only_when_valid() {
+        assert_eq!(asked_rate(Some("60")), Ok(Some(60)));
+        assert_eq!(asked_rate(Some(" 40 ")), Ok(Some(40)));
+        for value in [None, Some(""), Some(" "), Some("0")] {
+            assert_eq!(asked_rate(value), Ok(None), "{value:?}");
         }
+        for value in ["invalid", "-60", "59.94", "9", "241", "1000000001", "99999999999"] {
+            assert!(asked_rate(Some(value)).is_err_and(|why| why.contains(value)), "{value}");
+        }
+    }
+
+    /// Without the switch, or with a value that is not taken, the interval is
+    /// the title's own.
+    #[test]
+    fn the_interval_is_the_titles_unless_a_rate_is_asked_for() {
+        let requested = Duration::from_micros(33_333);
+        assert_eq!(interval_of(requested, Some(60)), Duration::from_nanos(16_666_666));
+        for value in [None, Some("0"), Some("invalid")] {
+            assert_eq!(interval_of(requested, asked_rate(value).unwrap_or(None)), requested, "{value:?}");
+        }
+        assert_eq!(interval_of(SIXTIETH, None), SIXTIETH);
     }
 
     #[test]

@@ -179,6 +179,15 @@ pub(crate) fn quiet_before(sync: u32) -> bool {
     before(sync) == Before::Quiet
 }
 
+/// Whether a sync before is told and has no pixels, depth or targets in it:
+/// compute, copies and the like, or a pass's geometry (index input, vertex
+/// shading, indirect arguments, all but pixel shading). For
+/// `crate::metal::pick_waits`, whose dispatches wait for those.
+pub(crate) fn no_pixels_before(sync: u32) -> bool {
+    const GEOMETRY: u32 = 0x4 | 0x8 | 0x800 | 0x2000;
+    sync != 0 && (sync & !GEOMETRY == 0 || quiet_before(sync & !GEOMETRY))
+}
+
 /// `D3D12_BARRIER_ACCESS` after a barrier that may write: common (0) or
 /// any of render target, unordered access, depth stencil write, stream
 /// output, copy destination, resolve destination.

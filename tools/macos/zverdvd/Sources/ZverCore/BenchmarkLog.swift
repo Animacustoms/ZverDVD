@@ -29,6 +29,8 @@ public struct BenchmarkLog: Sendable {
     public private(set) var refusal: String?
     /// Why the scenario failed, in the game's words.
     public private(set) var failure: String?
+    /// What the scenario waits for before it begins, as the game said it last.
+    public private(set) var waiting: String?
     /// Shader programs translated anew, and pipelines the archive did not hold: a run after an update has thousands.
     var translated = 0
     var misses = 0
@@ -95,18 +97,24 @@ public struct BenchmarkLog: Sendable {
             begin = m
         } else if line.contains("rush: measuring end"), let m = Self.mark(line) {
             end = m
+        } else if let r = line.range(of: "rush: waiting: ") {
+            waiting = Self.words(line[r.upperBound...])
         } else if line.contains("rush: complete") {
             complete = true
         } else if failure == nil, let r = line.range(of: "rush: failed") {
-            var why = line[r.upperBound...].drop { $0 == ":" || $0 == " " }
-            if let f = why.range(of: #" frame=\d+$"#, options: .regularExpression) { why = why[..<f.lowerBound] }
-            failure = String(why)
+            failure = Self.words(line[r.upperBound...].drop { $0 == ":" || $0 == " " })
         } else if let n = Self.number(after: "real_input_polls=", in: line) {
             realInput = Int(n)
         }
     }
 
     // MARK: Lines
+
+    /// The line's words without the frame's number at their end.
+    private static func words(_ s: Substring) -> String {
+        guard let f = s.range(of: #" frame=\d+$"#, options: .regularExpression) else { return String(s) }
+        return String(s[..<f.lowerBound])
+    }
 
     /// The line without its colours.
     static func plain(_ s: String) -> String {

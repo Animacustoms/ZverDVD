@@ -85,9 +85,9 @@ fn parse(value: Option<&str>) -> [Option<String>; 2] {
 
 /// Whether the switch names a program (the translations then list their
 /// heap resources: `crate::shader_cache`).
-/// (And `VICTORY_CHAIN_PLACES` and `VICTORY_FRAME_SEAM`, which read their
-/// dispatches by the same translations: `super::chain_places`,
-/// `super::frame_seam`.)
+/// (And `VICTORY_CHAIN_PLACES`, `VICTORY_FRAME_SEAM` and
+/// `VICTORY_COMPUTE_MOVES`, which read their dispatches by the same
+/// translations: `super::chain_places`, `super::frame_seam`, `super::moves`.)
 pub(crate) fn on() -> bool {
     sets_on() || super::chain_places::on() || super::frame_seam::on()
 }
@@ -103,7 +103,7 @@ fn chain_of(hash: &str) -> Option<usize> {
 }
 
 /// What a range is to its dispatch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Access {
     Read,
     /// Opened for unordered access, with no store or atomic found on it.

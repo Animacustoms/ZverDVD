@@ -83,6 +83,8 @@ use crate::object::This;
 
 /// The most pieces a head or a tail keeps.
 const PIECES: usize = 4096;
+/// The most of a list, for `VICTORY_COMPUTE_MOVES`: a list's draws, all of them.
+const PIECES_MOVES: usize = 1 << 16;
 /// The most meetings a line says.
 const SAID: usize = 128;
 
@@ -108,8 +110,23 @@ fn every() -> u64 {
     })
 }
 
+/// Whether the lists' pieces are kept: for this instrument, or for
+/// `VICTORY_COMPUTE_MOVES` ([`super::moves`]), which counts on them.
 pub(crate) fn on() -> bool {
+    kept() != 0
+}
+
+/// Whether this instrument itself is on.
+pub(crate) fn says() -> bool {
     every() != 0
+}
+
+/// Every how many frames the pieces are kept (0: never).
+fn kept() -> u64 {
+    match every() {
+        0 => super::moves::every(),
+        n => n,
+    }
 }
 
 /// What is read of the lists recorded in frame `frame`: everything, and the
@@ -119,27 +136,40 @@ fn reads(frame: u64, every: u64) -> (bool, bool) {
 }
 
 #[derive(Clone)]
-struct Piece {
+pub(super) struct Piece {
     dispatch: Dispatch,
     /// Its program reaches title memory by address: reads, may write.
-    memory: [bool; 2],
+    pub(super) memory: [bool; 2],
+}
+
+/// Where a draw's pieces end (`VICTORY_COMPUTE_MOVES`), and whether our own
+/// compute runs before its pass for it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Drawn {
+    pub(super) end: usize,
+    pub(super) ours: bool,
 }
 
 /// What one list holds.
 #[derive(Clone, Default)]
 pub(crate) struct Log {
-    pieces: Vec<Piece>,
+    pub(super) pieces: Vec<Piece>,
+    /// For `VICTORY_COMPUTE_MOVES`: its draws' ends, the frame it was begun
+    /// in, and whether some of it was recorded in a frame not read whole.
+    pub(super) drawn: Vec<Drawn>,
+    pub(super) frame: u64,
+    pub(super) part: bool,
     /// Where its first draw stands among them, and its last upscaling, if
     /// that was recorded in a frame read whole.
     first_draw: Option<usize>,
     upscaled: Option<usize>,
     /// Something is not in them; and of that, something before the first draw.
-    lacks: bool,
+    pub(super) lacks: bool,
     head_lacks: bool,
     /// Where the textures of its pieces are, by title resource, as they were
     /// found when a piece was recorded: at the submission a resource a slot
     /// was made of may be gone, and its address means nothing.
-    places: HashMap<u64, Place>,
+    pub(super) places: HashMap<u64, Place>,
 }
 
 /// Slot `index` of `heap` names `now`, a piece's: where its texture is, into
@@ -166,7 +196,11 @@ pub(crate) struct Seam {
 impl Seam {
     /// Whether a piece recorded now is kept.
     fn takes(&mut self, draw: bool) -> bool {
-        self.takes_in(draw, reads(crate::frame::current(), every()))
+        let frame = crate::frame::current();
+        if self.log.pieces.is_empty() {
+            self.log.frame = frame;
+        }
+        self.takes_in(draw, reads(frame, kept()))
     }
 
     fn takes_in(&mut self, draw: bool, (whole, head): (bool, bool)) -> bool {
@@ -174,7 +208,9 @@ impl Seam {
         if draw {
             self.log.first_draw.get_or_insert(at);
         }
-        let takes = (whole || head && self.log.first_draw.is_none()) && at < PIECES;
+        self.log.part |= !whole;
+        let most = if super::moves::on() { PIECES_MOVES } else { PIECES };
+        let takes = (whole || head && self.log.first_draw.is_none()) && at < most;
         self.log.lacks |= !takes;
         self.log.head_lacks |= !takes && self.log.first_draw.is_none();
         takes
@@ -212,6 +248,38 @@ impl Seam {
         }
     }
 
+    /// A draw is recorded, its stages, targets and buffers read
+    /// (`VICTORY_COMPUTE_MOVES`).
+    pub(super) fn drawn(&mut self) {
+        if super::moves::on() && !self.log.part {
+            self.log.drawn.push(Drawn { end: self.log.pieces.len(), ours: false });
+        }
+    }
+
+    /// The draw just recorded is an indirect one, and reads these records and
+    /// count (title memory, bytes) besides; our own compute, which clamps or
+    /// expands it, runs before its pass (`VICTORY_COMPUTE_MOVES`).
+    pub(super) fn drawn_indirect(&mut self, reads: &[(u64, u64)]) {
+        if !super::moves::on() {
+            return;
+        }
+        if self.takes(true) {
+            let reads: Vec<(u64, u64, Access)> = reads.iter().map(|&(va, len)| (va, len, Access::Read)).collect();
+            self.push(Dispatch::touching("draw records", &[], &reads), [false; 2]);
+        }
+        self.drawn_more(true);
+    }
+
+    /// Of the draw just recorded: `ours`, our own compute runs before its pass
+    /// for it; and what was read since is its too.
+    pub(super) fn drawn_more(&mut self, ours: bool) {
+        let end = self.log.pieces.len();
+        if let Some(last) = self.log.drawn.last_mut() {
+            last.end = end;
+            last.ours |= ours;
+        }
+    }
+
     /// Work that is no program's (`what`): a pass's targets, a copy, a clear.
     pub(super) fn wrote(&mut self, what: &'static str, textures: &[(u64, Access)], memory: &[(u64, u64, Access)]) {
         let buffers = what == "draw buffers";
@@ -245,7 +313,7 @@ impl Seam {
         if !on() {
             return;
         }
-        let whole = reads(crate::frame::current(), every()).0;
+        let whole = reads(crate::frame::current(), kept()).0;
         if !self.takes(false) || !whole {
             return;
         }
@@ -271,7 +339,7 @@ impl Seam {
 const UPSCALE: &str = "upscale";
 
 /// Where a texture is: its Metal texture, its title memory, whether it is in the pool.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct Place {
     texture: u64,
     memory: Option<(u64, u64)>,
@@ -292,8 +360,8 @@ impl Place {
 }
 
 /// What a piece touches, as the submission finds it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum What {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum What {
     Buffer(u64, u64),
     /// By its title resource (0: none, the presented picture).
     Texture(u64, Place),
@@ -308,29 +376,32 @@ struct Done {
     slots: Slots,
 }
 
-/// `p`, with where its textures are (one not in `places`: known by its resource alone).
-fn done(p: &Piece, places: &HashMap<u64, Place>) -> Done {
+/// `p`'s name, what it touches, with where its textures are (one not in
+/// `places`: known by its resource alone), and whether something of it was
+/// not worked out.
+pub(super) fn touched(p: &Piece, places: &HashMap<u64, Place>) -> (String, Vec<(Access, What)>, bool) {
     let (name, ranges, stops) = p.dispatch.parts();
-    Done {
-        slots: p.dispatch.slots,
-        name: name.replace(' ', "-"),
-        touches: ranges
-            .into_iter()
-            .map(|(domain, access, start, end)| {
-                let what = match domain {
-                    Domain::Buffer => What::Buffer(start, end),
-                    Domain::Texture => What::Texture(start, places.get(&start).copied().unwrap_or_default()),
-                };
-                (access, what)
-            })
-            .collect(),
-        open: p.memory != [false; 2] || !stops.is_empty(),
-    }
+    let touches = ranges
+        .into_iter()
+        .map(|(domain, access, start, end)| {
+            let what = match domain {
+                Domain::Buffer => What::Buffer(start, end),
+                Domain::Texture => What::Texture(start, places.get(&start).copied().unwrap_or_default()),
+            };
+            (access, what)
+        })
+        .collect();
+    (name.to_owned(), touches, !stops.is_empty())
+}
+
+fn done(p: &Piece, places: &HashMap<u64, Place>) -> Done {
+    let (name, touches, stops) = touched(p, places);
+    Done { slots: p.dispatch.slots, name: name.replace(' ', "-"), touches, open: p.memory != [false; 2] || stops }
 }
 
 /// How two things touched meet, and where: not at all, or the way's name,
 /// the start and the length.
-fn meet(a: What, b: What) -> Option<(&'static str, u64, u64)> {
+pub(super) fn meet(a: What, b: What) -> Option<(&'static str, u64, u64)> {
     let shared = |a: (u64, u64), b: (u64, u64)| {
         let (start, end) = (a.0.max(b.0), a.1.min(b.1));
         (start < end).then(|| (start, end - start))
@@ -668,11 +739,11 @@ fn line(pair: &Pair, end: &str) -> (String, Found) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use Access::{MayWrite, Read, Written};
 
-    fn piece(name: &str, touches: &[(Domain, Access, u64, u64)], memory: [bool; 2]) -> Piece {
+    pub(in crate::list) fn piece(name: &str, touches: &[(Domain, Access, u64, u64)], memory: [bool; 2]) -> Piece {
         let mut dispatch = Dispatch::of(name);
         for &(d, a, start, len) in touches {
             dispatch.touch(d, a, start, len);
@@ -682,7 +753,7 @@ mod tests {
 
     /// Resource 1 and 2 are two textures of the pool in some of the same
     /// memory, 3 has the same title memory and Metal memory of its own.
-    fn place(r: u64) -> Place {
+    pub(in crate::list) fn place(r: u64) -> Place {
         Place { texture: 100 + r, memory: Some((0x1000 * r.min(2), 0x3000)), pooled: r < 3, look: (64, 32, 70) }
     }
 

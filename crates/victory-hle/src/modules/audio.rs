@@ -31,6 +31,7 @@ use crate::{HleModule, hle_export};
 
 #[cfg(all(windows, feature = "diagnostics"))]
 pub mod capture;
+pub(crate) mod count;
 #[cfg(windows)]
 pub(crate) mod silent;
 #[cfg(windows)]
@@ -388,7 +389,27 @@ struct Voice {
     /// Samples per channel still to drop (start or loop subframe skips).
     skip: usize,
     ended: bool,
+    /// mac (`VICTORY_AUDIO_COUNT`): the last input ended within a frame.
+    cut: bool,
+    /// mac (`VICTORY_XMA_LEAN`): on for this voice, and its frame's bytes and samples, kept from frame to frame.
+    lean: bool,
+    frame_bytes: Vec<u8>,
+    frame_pcm: Vec<i16>,
     trace: Trace,
+}
+
+/// mac: `VICTORY_XMA_LEAN=1` (off by default): what is around the XMA decoder costs less: a frame's bytes are gathered a
+/// packet's run at once (`victory_formats::xma::read_frame_at_once`), so the APU heap is locked for less, and a voice
+/// keeps its buffers. The samples are the same. Read once.
+fn xma_lean() -> bool {
+    static LEAN: OnceLock<bool> = OnceLock::new();
+    *LEAN.get_or_init(|| {
+        let on = std::env::var("VICTORY_XMA_LEAN").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("VICTORY_XMA_LEAN=1: an XMA frame is gathered at once, into its voice's own buffers");
+        }
+        on
+    })
 }
 
 /// mac (log only): the title's takes of XMA output that moved its read
@@ -585,6 +606,10 @@ impl Xma {
             pcm: VecDeque::new(),
             skip: context.field(1, 24, 3) as usize * xma::SUBFRAME_SAMPLES,
             ended: false,
+            cut: false,
+            lean: xma_lean(),
+            frame_bytes: Vec::new(),
+            frame_pcm: Vec::new(),
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,
@@ -717,11 +742,20 @@ fn pump(context: Context, voice: &mut Voice) {
         // the first write, which would otherwise land past the ring's end.
         let write = context.field(0, 27, 5) % size;
         let address = context.get(7) as usize + write as usize * BLOCK_BYTES;
+        // mac (`VICTORY_AUDIO_COUNT`, log only): the block's copy, counted once the heap is unlocked.
+        let mut heard = count::on().then_some([0u8; BLOCK_BYTES]);
         let written = with_heap_bytes(address as u32, BLOCK_BYTES, |out| {
             write_pcm_block(&mut voice.pcm, &mut voice.trace.peak, out);
+            if let Some(heard) = &mut heard {
+                heard.copy_from_slice(out);
+            }
         });
         if written.is_none() {
             return;
+        }
+        if let Some(heard) = heard {
+            let pcm = heard.as_chunks::<2>().0.iter().map(|&b| f32::from(i16::from_le_bytes(b)) / 32768.0);
+            count::levels(count::Place::Xma, pcm, context.channels());
         }
         voice.trace.produced += SAMPLES_PER_BLOCK / context.channels();
         let write = (write + 1) % size;
@@ -789,8 +823,11 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         _ => (context.get(6), context.field(1, 0, 12)),
     };
     let read = context.field(2, 0, 26) as usize;
+    // mac (`VICTORY_AUDIO_COUNT`, log only): what the read met.
+    let counting = count::on();
+    let later = voice.trace.frames > 0;
     // The frame is copied out with the heap locked and decoded after.
-    let Some((at, frame)) = with_heap_bytes(
+    let Some((at, frame, met)) = with_heap_bytes(
         address & !0x7ff,
         packets as usize * xma::PACKET_BYTES,
         |data| {
@@ -799,12 +836,21 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
             } else {
                 read
             };
-            (at, xma::read_frame(data, at))
+            let frame = if voice.lean {
+                xma::read_frame_at_once(data, at, std::mem::take(&mut voice.frame_bytes))
+            } else {
+                xma::read_frame(data, at)
+            };
+            let met = counting.then(|| count::Read::of(data, at, frame.is_some(), later && read < 32));
+            (at, frame, met)
         },
     ) else {
         context.set_field(0, 20 + current, 1, 0);
         return true;
     };
+    if let Some(met) = met {
+        count::xma_read(met, &mut voice.cut);
+    }
     let Some(frame) = frame else {
         // This input is used up.
         context.set_field(0, 20 + current, 1, 0);
@@ -814,7 +860,10 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         const RATES: [u32; 4] = [24_000, 32_000, 44_100, 48_000];
         xma::Decoder::new(channels, RATES[context.field(1, 27, 2) as usize])
     });
-    let mut pcm = Vec::with_capacity(xma::FRAME_SAMPLES * channels);
+    // (Empty, and with no room of its own, unless `lean`.)
+    let mut pcm = std::mem::take(&mut voice.frame_pcm);
+    pcm.clear();
+    pcm.reserve(xma::FRAME_SAMPLES * channels);
     voice.trace.frames += 1;
     XMA_COUNTS[XMA_FRAMES].fetch_add(1, Ordering::Relaxed);
     if context.field(0, 12, 8) > 0 {
@@ -852,12 +901,19 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
     let skip = (voice.skip * channels).min(pcm.len());
     voice.skip -= skip / channels;
     voice.pcm.extend(&pcm[skip..]);
+    if voice.lean {
+        voice.frame_bytes = frame.data;
+        voice.frame_pcm = pcm;
+    }
     if looping {
         // The loop's own skip is of its first frame, decoded next: not of
         // this one, its last.
         voice.skip = context.field(1, 17, 3) as usize * xma::SUBFRAME_SAMPLES;
     }
     if next == 0 {
+        if counting {
+            count::input_ended();
+        }
         context.set_field(0, 20 + current, 1, 0);
     }
     context.set_field(2, 0, 26, next as u32);
@@ -906,6 +962,8 @@ fn wake_decoder() {
     DECODER
         .get_or_init(|| {
             xma_fast();
+            // mac (`VICTORY_SOUND_SSE`): before the first decoder is made.
+            super::sound_sse::on();
             std::thread::Builder::new()
                 .name("victory XMA decoder".into())
                 .spawn(|| {
@@ -1780,8 +1838,13 @@ mod tests {
     /// A loop over the first two frames, which ends after the second
     /// frame's second subframe and starts two subframes into the first.
     /// Each end of the loop is cut in its own frame.
+    /// With `VICTORY_XMA_LEAN`'s way too.
     #[test]
     fn a_loop_skips_subframes_of_its_first_frame() {
+        [false, true].into_iter().for_each(loop_skips_subframes);
+    }
+
+    fn loop_skips_subframes(lean: bool) {
         let _serial = lock(&CONTEXT_TESTS);
         let (mut input, mut input_apu) = (std::ptr::null_mut(), 0);
         assert_eq!(ApuAlloc(&mut input, &mut input_apu, 0x1000, 0x800, 1), S_OK);
@@ -1809,6 +1872,10 @@ mod tests {
             pcm: VecDeque::new(),
             skip: 0,
             ended: false,
+            cut: false,
+            lean,
+            frame_bytes: Vec::new(),
+            frame_pcm: Vec::new(),
             trace: Trace {
                 since: Instant::now(),
                 produced: 0,

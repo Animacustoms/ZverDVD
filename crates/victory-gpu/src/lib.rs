@@ -82,9 +82,14 @@ mod draw;
 pub mod dxgi;
 // mac: `VICTORY_MASK_COUNT=1`, log only.
 mod mask_count;
+// mac: `VICTORY_MODEL_FADE=1`; plain std but for its lines, so its tests run everywhere.
+mod model_fade;
 // mac: `VICTORY_RENDER_SIZE_LOG=1`, log only; plain std, so its tests run
 // everywhere.
 mod render_size;
+// mac: the sun's shadow at every pixel (`VICTORY_SUN_EVERY_PIXEL=1`, off by default).
+#[cfg(any(windows, test))]
+mod sun_every_pixel;
 // mac: `VICTORY_EXPOSURE_REALTIME`; plain std, so its tests run everywhere.
 pub mod exposure_rate;
 #[cfg(windows)]
@@ -125,6 +130,17 @@ mod road_gradients;
 // default).
 #[cfg(any(windows, test))]
 mod shadow_tile;
+// mac: neighbouring rays count more in the reflections on glass (`VICTORY_GLASS_SMOOTH=<n>`, off by default; after WinMac
+// 7eaa5905).
+#[cfg(any(windows, test))]
+mod glass_smooth;
+// mac: the raindrops' two programs, changed for a layer of their own (`VICTORY_RAIN_LAYER=1`, off by default; after
+// WinMac f59aed94).
+#[cfg(any(windows, test))]
+mod rain_drops;
+// mac: fewer steps for the title's wind (`VICTORY_WIND_STEPS=<n>`, off by default).
+#[cfg(any(windows, test))]
+mod wind_steps;
 mod hold;
 #[cfg(windows)]
 mod host;
@@ -160,6 +176,9 @@ mod debug_delay;
 mod ab_frames;
 // mac: what the title's enhanced barrier calls say, counted (`VICTORY_METAL_BARRIER_RUNS=1`); log only.
 mod barrier_classes;
+// mac: how often they throw a texture's contents away (`VICTORY_DISCARD_FLAGS=count`); log only.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod discard_flags;
 // mac: those of them that order nothing are left out (`VICTORY_METAL_BARRIER_FILTER=1|2|count`).
 mod barrier_filter;
 // mac: a dispatch that need not wait for the barrier before it goes ahead of it (`VICTORY_METAL_BARRIER_REACH=1|count`).
@@ -171,6 +190,8 @@ mod mirror_cover;
 mod gate;
 // mac: what a frame of 100 ms or more was made of; a line.
 mod slow_frame;
+// mac: what the title's frame thread did between Present and the next submission (`VICTORY_SILENCE_WATCH=1`, off by default, log only).
+pub mod silence;
 /// mac: the mip handles' locks, counted (`VICTORY_METAL_DELIVERY_LOG=1`).
 mod lock_count;
 /// mac: counts a thread keeps in cells of its own (`VICTORY_RECORDING_CHEAP=counts`).
@@ -696,6 +717,13 @@ pub fn metal_thread_port() -> Option<MetalThreadPort> {
     if metal::on() { MetalThreadPort::of_this_thread() } else { None }
 }
 
+/// mac (`victory_hle`'s `VICTORY_POOL_WAIT=1`): each port's run state and
+/// processor time in ns (`false` without the Metal bridge).
+#[cfg(windows)]
+pub fn metal_thread_times(ports: &[u64], out: &mut [[u64; 2]]) -> bool {
+    metal::on() && metal::thread_times(ports, out)
+}
+
 /// Waits until the Metal GPU has finished `serial` (no-op when Metal is off).
 #[cfg(windows)]
 pub fn metal_wait_serial(serial: u64) {
@@ -779,6 +807,41 @@ pub(crate) fn under_wine() -> bool {
 pub(crate) fn translation_options() -> victory_shader::emit::Options {
     static OPTIONS: std::sync::OnceLock<victory_shader::emit::Options> = std::sync::OnceLock::new();
     *OPTIONS.get_or_init(shader_cache::runtime_options)
+}
+
+/// Whether the program in `container` gets the exact order of shared LDS
+/// (`VICTORY_HALVES_LDS_ORDER`): every program with `1`, those listed with a list.
+pub fn halves_lds_order_for(container: &[u8]) -> bool {
+    mac_switches::lds_order_for(&blake3::hash(container).to_hex()[..16])
+}
+
+/// [`shader_cache::host_shader`] for the warm-up (`victory translate --cache`),
+/// with what the title's pipelines add for the programs a list names
+/// ([`warm_options`]), so that they find what it made.
+#[cfg(windows)]
+pub fn warm_shader(container: &[u8]) -> (Result<victory_shader::emit::HostShader, String>, bool) {
+    match warm_options(container) {
+        Some(options) => shader_cache::host_shader_with(container, options),
+        None => shader_cache::host_shader(container),
+    }
+}
+
+/// What a program listed in `VICTORY_HALVES_LDS_ORDER` is translated with
+/// (compute programs, all that share LDS); `None` for any other. Here and not
+/// in `shader_cache`, whose text is part of every translation's key.
+///
+/// The stage is not looked at: a program of another one in the list would only
+/// be warmed under a key the title does not ask for. Nor are the programs whose
+/// container is replaced (`road_normals::container` and the like): before one of
+/// those is listed, the replacement has to be made here too.
+#[cfg(windows)]
+pub(crate) fn warm_options(container: &[u8]) -> Option<victory_shader::emit::Options> {
+    if mac_switches::lds_order() || !halves_lds_order_for(container) {
+        return None;
+    }
+    let mut options = translation_options();
+    options.lds_order = true;
+    Some(shader_cache::first_options(true, &blake3::hash(container).to_hex()[..16], options))
 }
 
 /// A whole file, read without asking for its size or other metadata.

@@ -72,8 +72,8 @@ pub(crate) enum Kind {
     /// One upscaling by the library's own upscaler
     /// (`VICTORY_METAL_UPSCALER=metalfx`, [`Stream::upscale`]).
     Upscale = 29,
-    /// mac (`VICTORY_WIRE_OVERLAY`, `super::wire_overlay`): darkens an upscaled output by a wire coverage
-    /// target ([`Stream::wire_resolve`]).
+    /// mac (`VICTORY_WIRE_OVERLAY`, `super::wire_overlay`; ABI 63): darkens an upscaled output by the wires'
+    /// coverage ([`Stream::wire_resolve`]).
     WireResolve = 30,
     /// mac (`VICTORY_METAL_SMALL_PASSES`): a full-target pass of the title's as a compute kernel
     /// ([`Stream::small_pass`]).
@@ -81,6 +81,9 @@ pub(crate) enum Kind {
     /// mac (`VICTORY_METAL_OCCLUSION_QUERIES`; ABI 58): what the draws after it in the pass show is counted
     /// ([`Stream::visibility`]).
     Visibility = 32,
+    /// mac (`VICTORY_RAIN_LAYER`; ABI 61): puts the layer of the raindrops over an upscaled output
+    /// ([`Stream::rain_resolve`]).
+    RainResolve = 33,
 }
 
 /// What an indirect execution runs per record ([`Stream::indirect`]).
@@ -141,6 +144,47 @@ pub(crate) struct GeometryIndices {
     pub(crate) address: u64,
 }
 
+/// [`Stream::wire_resolve`]: `dst` (an upscaler's output, float or RGB9E5 packed in R32Uint, of `size`) darkened toward
+/// `color` (linear), and to at most the part `dark` of itself (0: not by that), by `coverage` times `gain` where the wire
+/// is not behind the scene depth. Both wires' targets are of `size`, with [`super::wire_overlay::SAMPLES`] samples.
+pub(crate) struct WireResolve {
+    pub(crate) coverage: Handle,
+    /// The nearest wire's depth; one minus it where the scene's is not reversed.
+    pub(crate) wire_depth: Handle,
+    pub(crate) dst: Handle,
+    pub(crate) size: [u32; 2],
+    pub(crate) gain: f32,
+    /// How far behind the scene depth a wire may be: a factor where it is reversed, else a distance in it.
+    pub(crate) bias: f32,
+    pub(crate) color: [f32; 3],
+    pub(crate) reversed: bool,
+    /// The upscaler's jitter in output pixels: the scene depth has it, and the coverage what is left of it once the
+    /// draws were moved ([`Stream::pass_of_wires`]).
+    pub(crate) look: [f32; 2],
+    /// The upscaler's input over its output.
+    pub(crate) scale: [f32; 2],
+    pub(crate) depth_resource_id: u64,
+    pub(crate) dark: f32,
+}
+
+/// [`Stream::rain_resolve`]: `dst` (an upscaler's output, float or RGB9E5 packed in R32Uint, of `size`) times the alpha
+/// of `layer` (what lets the picture through) plus its colour. An output pixel is at `(p + 0.5) * scale + jitter` in it.
+pub(crate) struct RainResolve {
+    pub(crate) layer: Handle,
+    pub(crate) dst: Handle,
+    pub(crate) size: [u32; 2],
+    /// The upscaler's jitter (pixels of the layer).
+    pub(crate) jitter: [f32; 2],
+    /// The upscaler's input over its output.
+    pub(crate) scale: [f32; 2],
+    /// The near plane and where the layer grows faint, in metres (0: nowhere), by the scene depth.
+    pub(crate) near: f32,
+    pub(crate) edge: f32,
+    pub(crate) depth_resource_id: u64,
+    /// How much of what the layer makes brighter, and of what it makes darker, counts (1: all).
+    pub(crate) look: [f32; 2],
+}
+
 /// Two floats as one word, the first in the low half.
 fn pair(a: f32, b: f32) -> u64 {
     u64::from(a.to_bits()) | u64::from(b.to_bits()) << 32
@@ -188,6 +232,16 @@ pub(crate) struct Fixup {
     pub(crate) fix: Fix,
 }
 
+/// What [`Stream::wire_marks`] tells of.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum WireMark {
+    /// A pass of wires ([`Stream::pass_of_wires`]) of `view`, its first operand word at `op`: how far its draws were moved
+    /// as it was recorded, and their viewports (the first one's first word, and how many).
+    Pass { op: usize, view: super::wire_overlay::View, moved: [f32; 2], viewports: Vec<(usize, usize)> },
+    /// The `number`th upscale recorded, of this jitter (input pixels).
+    Upscale { number: u64, jitter: [f32; 2] },
+}
+
 /// A recorded stream.
 #[derive(Default)]
 pub(crate) struct Stream {
@@ -205,6 +259,12 @@ pub(crate) struct Stream {
     /// other data: the GPU wrote into it and the title crashed, and
     /// released ones faulted the GPU).
     fixups: Vec<Fixup>,
+    /// mac (`VICTORY_MODEL_FADE`; empty without it): where argument bytes hold the mask of a draw into colour targets
+    /// (unit, byte): it is the full one where masks are held back at the submission ([`Stream::masked`]).
+    masks: Vec<(usize, usize)>,
+    /// mac (`VICTORY_WIRE_OVERLAY`; empty without it): its passes of wires and its upscales, in their order: the wires'
+    /// place is settled at the submission ([`Stream::move_wires`]).
+    wires: Vec<WireMark>,
     /// Log only (`VICTORY_METAL_INDIRECT_GONE`; empty without it): its
     /// indirect commands ([`Stream::note_indirect`]).
     indirects: Vec<super::indirect_gone::Note>,
@@ -480,6 +540,10 @@ impl Stream {
     /// written at the submission.
     pub(crate) const RUN_RULES_SHIFT: u32 = 46;
     pub(crate) const RUN_RULES: usize = 10;
+    /// The rules of `super::pick_waits` that let it go, three bits, written
+    /// with those.
+    pub(crate) const RUN_PICKS_SHIFT: u32 = 56;
+    pub(crate) const RUN_PICKS: usize = 3;
 
     pub(crate) const BARRIER_CLASS_SHIFT: u32 = 40;
     pub(crate) const BARRIER_CLASS_BITS: u64 = 7 << Self::BARRIER_CLASS_SHIFT;
@@ -682,6 +746,72 @@ impl Stream {
         self.words[self.last_op + 42] |= Self::PASS_APART_BIT;
     }
 
+    /// In the same operand: the pass draws raindrops into their layer (the
+    /// bridge's `K_PASS_RAIN`): its colour is cleared where it is the first
+    /// since the layer was put over a picture, else loaded.
+    pub(crate) const PASS_RAIN_BIT: u64 = 1 << 20;
+
+    /// Marks the pass just begun as one of `VICTORY_RAIN_LAYER`'s
+    /// (`PASS_RAIN_BIT`).
+    pub(crate) fn pass_of_rain(&mut self) {
+        debug_assert_eq!(self.words[self.last_op - 1] & 0xffff, Kind::Pass as u64);
+        self.words[self.last_op + 42] |= Self::PASS_RAIN_BIT;
+    }
+
+    /// In the same operand: the pass draws overhead wires into their targets
+    /// (the bridge's `K_PASS_WIRES`), which are cleared where it is the first
+    /// since they were put over a picture, else loaded.
+    pub(crate) const PASS_WIRES_BIT: u64 = 1 << 21;
+
+    /// Marks the pass just begun, which has no depth, as one of
+    /// `VICTORY_WIRE_OVERLAY`'s (`PASS_WIRES_BIT`), its draws moved by `moved`
+    /// output pixels against the upscaler's jitter (in the depth's clear word) for a picture of `view`.
+    pub(crate) fn pass_of_wires(&mut self, view: super::wire_overlay::View, moved: [f32; 2]) {
+        debug_assert_eq!(self.words[self.last_op - 1] & 0xffff, Kind::Pass as u64);
+        debug_assert_eq!(self.words[self.last_op + 40], 0, "a depth target");
+        self.words[self.last_op + 42] |= Self::PASS_WIRES_BIT;
+        self.words[self.last_op + 43] = pair(moved[0], moved[1]);
+        self.wires.push(WireMark::Pass { op: self.last_op, view, moved, viewports: Vec::new() });
+    }
+
+    /// mac (`VICTORY_WIRE_OVERLAY`; from WinMac 219b658d, GPL-3.0-or-later): [`Stream::viewports`] of a draw in the pass of
+    /// wires begun last, which are moved by what that pass was told.
+    pub(crate) fn wire_viewports(&mut self, viewports: &[[f32; 6]]) {
+        self.viewports(viewports);
+        let place = (self.last_op + 1, viewports.len());
+        match self.wires.last_mut() {
+            Some(WireMark::Pass { viewports, .. }) => viewports.push(place),
+            _ => debug_assert!(false, "outside a pass of wires"),
+        }
+    }
+
+    /// Says that the `number`th upscale, of `jitter`, stands here.
+    pub(crate) fn upscale_of_wires(&mut self, number: u64, jitter: [f32; 2]) {
+        self.wires.push(WireMark::Upscale { number, jitter });
+    }
+
+    /// Its passes of wires and its upscales, in their order.
+    pub(crate) fn wire_marks(&self) -> &[WireMark] {
+        &self.wires
+    }
+
+    /// Moves in `words` (a copy of this stream's, with the addresses of now or without) the draws of the passes of wires
+    /// `to` names (which mark, and by how much now) by that instead of what they were recorded with, and has the passes
+    /// say so.
+    pub(crate) fn move_wires(&self, words: &mut [u64], to: &[(usize, [f32; 2])]) {
+        for &(mark, now) in to {
+            let Some(WireMark::Pass { op, moved, viewports, .. }) = self.wires.get(mark) else { continue };
+            words[op + 43] = pair(now[0], now[1]);
+            for &(at, n) in viewports {
+                for v in 0..n {
+                    let word = &mut words[at + 3 * v];
+                    let (x, y) = (f32::from_bits(*word as u32), f32::from_bits((*word >> 32) as u32));
+                    *word = pair(x + moved[0] - now[0], y + moved[1] - now[1]);
+                }
+            }
+        }
+    }
+
     /// Whether the passes recorded from here on are of half B.
     pub(crate) fn set_half_b(&mut self, b: bool) {
         self.half_b = b;
@@ -804,13 +934,34 @@ impl Stream {
         );
     }
 
-    /// mac (`VICTORY_WIRE_OVERLAY`; from WinMac 0e60f97, GPL-3.0): darkens `dst` (an upscaler's output, a
-    /// float format) toward `color` (linear) by the `R16Float` coverage in `coverage` times `gain`, over
-    /// `size`. Outside a render pass.
-    pub(crate) fn wire_resolve(&mut self, coverage: Handle, dst: Handle, size: [u32; 2], gain: f32, color: [f32; 3]) {
+    /// mac (`VICTORY_WIRE_OVERLAY`; from WinMac 0e60f97 and d58509e1, GPL-3.0-or-later): darkens an upscaler's output by
+    /// the wires ([`WireResolve`]), if any pass of theirs was encoded since the last. Outside a render pass.
+    pub(crate) fn wire_resolve(&mut self, r: &WireResolve) {
         self.push(
             Kind::WireResolve,
-            &[coverage, dst, u64::from(size[0]) | u64::from(size[1]) << 32, pair(gain, 0.0), pair(color[0], color[1]), pair(color[2], 0.0)],
+            &[
+                r.coverage,
+                r.wire_depth,
+                r.dst,
+                u64::from(r.size[0]) | u64::from(r.size[1]) << 32,
+                pair(r.gain, r.bias),
+                pair(r.color[0], r.color[1]),
+                u64::from(r.color[2].to_bits()) | u64::from(r.reversed) << 32,
+                pair(r.look[0], r.look[1]),
+                pair(r.scale[0], r.scale[1]),
+                r.depth_resource_id,
+                pair(r.dark, 0.0),
+            ],
+        );
+    }
+
+    /// mac (`VICTORY_RAIN_LAYER`; from WinMac f59aed94, GPL-3.0-or-later): puts the layer of the raindrops over an
+    /// upscaler's output ([`RainResolve`]), if any pass of theirs was encoded since the last. Outside a render pass.
+    pub(crate) fn rain_resolve(&mut self, r: &RainResolve) {
+        let size = u64::from(r.size[0]) | u64::from(r.size[1]) << 32;
+        self.push(
+            Kind::RainResolve,
+            &[r.layer, r.dst, size, pair(r.jitter[0], r.jitter[1]), pair(r.scale[0], r.scale[1]), pair(r.near, r.edge), r.depth_resource_id, pair(r.look[0], r.look[1])],
         );
     }
 
@@ -851,6 +1002,13 @@ impl Stream {
             va: f.va,
             len: f.len,
         }));
+        self.masks.extend(other.masks.iter().map(|&(unit, byte)| (unit + u, byte)));
+        self.wires.extend(other.wires.iter().cloned().map(|mark| match mark {
+            WireMark::Pass { op, view, moved, viewports } => {
+                WireMark::Pass { op: op + w, view, moved, viewports: viewports.into_iter().map(|(at, n)| (at + w, n)).collect() }
+            }
+            upscale => upscale,
+        }));
         self.indirects.extend(other.indirects.iter().map(|n| super::indirect_gone::Note { op: n.op + w, ..*n }));
         self.commands += other.commands;
         self.last_op = other.last_op + w;
@@ -859,12 +1017,6 @@ impl Stream {
         self.pass_ended = if other.pass_ended == 0 { 0 } else { other.pass_ended + w };
         self.pass_op = if other.pass_op == 0 { 0 } else { other.pass_op + w };
         (self.dry_prev, self.dry_barriers) = (false, 0);
-    }
-
-    /// mac (`VICTORY_WIRE_OVERLAY`): the argument bytes, to keep while the sealed words that point into
-    /// them are in use.
-    pub(crate) fn into_bytes(self) -> Vec<u128> {
-        self.bytes
     }
 
     /// One stage's root arguments (at buffer 2) and heaps (at 0 and 1).
@@ -1173,6 +1325,18 @@ impl Stream {
         }
     }
 
+    /// mac (`VICTORY_MODEL_FADE`): the last command's argument bytes hold at `byte` the mask of a draw into colour
+    /// targets. A depth pass in front of it may turn out whole after this was recorded (`crate::model_fade`): what is
+    /// submitted together is recorded by then, so it is asked again at the submission.
+    pub(crate) fn masked(&mut self, byte: usize) {
+        self.masks.push((self.last_kept, byte));
+    }
+
+    /// Whether its masks are to be the full one now.
+    pub(crate) fn masks_whole(&self) -> bool {
+        !self.masks.is_empty() && crate::model_fade::held(false)
+    }
+
     /// The stream as it runs now: when a title address it names resolves
     /// elsewhere than recorded (`resolve`: `(va, len, root_view)` -> buffer,
     /// buffer offset, offset within its wrap/span, GPU address, and page-table
@@ -1181,11 +1345,12 @@ impl Stream {
     /// Valid while the returned bytes live.
     pub(crate) fn resolved(&self, resolve: impl Fn(u64, u64, bool) -> Found) -> Option<(Vec<u64>, Vec<u128>)> {
         let mut now = Vec::new();
-        if !self.found_elsewhere(resolve, &mut now) {
+        let whole = self.masks_whole();
+        if !self.found_elsewhere(resolve, &mut now) && !whole {
             return None;
         }
         let mut words = self.words.clone();
-        let bytes = self.written_in(&now, &mut words);
+        let bytes = self.written_in(&now, whole, &mut words);
         Some((words, bytes))
     }
 
@@ -1198,10 +1363,11 @@ impl Stream {
         }
         let mut now = NOW.take();
         now.clear();
-        let moved = self.found_elsewhere(resolve, &mut now);
+        let whole = self.masks_whole();
+        let moved = self.found_elsewhere(resolve, &mut now) || whole;
         let at = onto.len();
         onto.extend_from_slice(&self.words);
-        let bytes = moved.then(|| self.written_in(&now, &mut onto[at..]));
+        let bytes = moved.then(|| self.written_in(&now, whole, &mut onto[at..]));
         NOW.set(now);
         bytes
     }
@@ -1251,9 +1417,16 @@ impl Stream {
 
     /// Writes the addresses `now` into `words` (a copy of the stream's) and
     /// into a copy of its argument bytes, which it gives, and that copy's
-    /// addresses into the words.
-    fn written_in(&self, now: &[Found], words: &mut [u64]) -> Vec<u128> {
+    /// addresses into the words; `whole`: the full mask for every mask.
+    fn written_in(&self, now: &[Found], whole: bool, words: &mut [u64]) -> Vec<u128> {
         let mut bytes = self.bytes.clone();
+        if whole {
+            for &(unit, byte) in &self.masks {
+                // SAFETY: inside the unit run the command kept (4 bytes at a root constant's offset).
+                unsafe { bytes.as_mut_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u32>().write_unaligned(0xF) };
+            }
+            crate::model_fade::made_whole(self.masks.len());
+        }
         for (f, &(handle, offset, wrap_offset, gpu, id)) in self.fixups.iter().zip(now) {
             match f.fix {
                 Fix::Place { handle: h, offset: o } => (words[h], words[o]) = (handle, offset),
@@ -1311,13 +1484,6 @@ impl Stream {
         &self.words
     }
 
-    /// mac (`VICTORY_WIRE_OVERLAY`): the title addresses this stream names,
-    /// each with its length and whether it is a root view's, as
-    /// [`resolved`](Self::resolved) resolves them.
-    pub(crate) fn title_addresses(&self) -> impl Iterator<Item = (u64, u64, bool)> + '_ {
-        self.fixups.iter().map(|f| (f.va, f.len, matches!(f.fix, Fix::PairIndex { .. } | Fix::WrapOffset { .. })))
-    }
-
     /// The words, with the argument addresses written in: valid while
     /// `self` lives unchanged (its buffers do not move when it does).
     pub(crate) fn sealed(&mut self) -> &[u64] {
@@ -1332,6 +1498,75 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// mac (`VICTORY_WIRE_OVERLAY`): a pass of wires moved at the submission has the words of one recorded so, in the copy
+    /// alone, and no other pass and no other viewport changes.
+    #[test]
+    fn wires_are_moved_at_the_submission_and_nothing_else() {
+        let view = crate::metal::wire_overlay::View { input: [1120, 630], output: [1920, 1080], reversed: true, near: 0.1 };
+        let port = |x: f32, y: f32| [x, y, 1920.0, 1080.0, 0.0, 1.0];
+        // (Values a float holds exactly, so that moved twice is moved once.)
+        let build = |first: [f32; 2], second: [f32; 2]| {
+            let mut s = Stream::default();
+            s.viewports(&[port(5.0, 6.0)]);
+            for moved in [first, second] {
+                let mut draw = Stream::default();
+                draw.draw(3, 0, 3, 1, 0);
+                s.pass(&[(Attachment { texture: 7, ..Default::default() }, [0.0; 4])], None, None, (1920, 1080), 4, 1);
+                s.pass_of_wires(view, moved);
+                for at in [-0.25f32, 0.25] {
+                    s.wire_viewports(&[port(at - moved[0], at - moved[1]), port(1.0 - moved[0], 2.0 - moved[1])]);
+                    s.append(&draw);
+                }
+                s.end_pass();
+            }
+            s.upscale_of_wires(3, [0.5, 0.25]);
+            s.viewports(&[port(8.0, 9.0)]);
+            // Behind what a list recorded before.
+            let mut whole = Stream::default();
+            whole.fill(1, 0, 4, 1);
+            whole.append(&s);
+            whole
+        };
+        let (was, now) = ([0.5, -0.25], [-0.125, 0.75]);
+        let s = build(was, was);
+        assert_eq!(s.wire_marks().len(), 3);
+        let mut words = s.words().to_vec();
+        s.move_wires(&mut words, &[]);
+        assert_eq!(words, s.words());
+        s.move_wires(&mut words, &[(1, now)]);
+        assert_eq!(words, build(was, now).words());
+        s.move_wires(&mut words, &[(0, now)]);
+        assert_eq!(words, build(now, now).words());
+        assert_eq!(s.words(), build(was, was).words());
+    }
+
+    /// mac (`VICTORY_MODEL_FADE`): the full mask is written where a mask was, in a copy, whatever stood before the draw,
+    /// and nothing else of the arguments changes.
+    #[test]
+    fn masks_made_whole_are_written_over_in_the_copy_alone() {
+        let mut other = Stream::default();
+        let mut arguments = [5u8; 40];
+        arguments[20..24].copy_from_slice(&6u32.to_le_bytes());
+        other.args(RenderStage::Fragment, (3, 4), &arguments);
+        other.masked(20);
+        other.draw(3, 0, 3, 1, 0);
+        let mut first = Stream::default();
+        first.args(RenderStage::Vertex, (1, 2), &[7u8; 20]);
+        first.append(&other);
+        let as_bytes = |b: &[u128]| b.iter().flat_map(|u| u.to_le_bytes()).collect::<Vec<u8>>();
+        let was = as_bytes(&first.bytes);
+        let mut words = first.words.clone();
+        let made = first.written_in(&[], true, &mut words);
+        let now = as_bytes(&made);
+        let at = first.masks[0].0 * 16 + 20;
+        assert_eq!(was[at..at + 4], 6u32.to_le_bytes());
+        assert_eq!(now[at..at + 4], 0xFu32.to_le_bytes());
+        assert_eq!((&now[..at], &now[at + 4..]), (&was[..at], &was[at + 4..]));
+        assert_eq!(as_bytes(&first.bytes), was, "the recorded stream stays as it was: it may run again");
+        let kept = first.written_in(&[], false, &mut words);
+        assert_eq!(as_bytes(&kept), was);
+    }
 
     /// mac (`VICTORY_WIRE_OVERLAY`): a stream appended to another keeps its commands, its argument bytes
     /// and the places of the title addresses to resolve, each moved on by what stood before it.
@@ -1378,9 +1613,9 @@ mod tests {
     /// stream is the same but for them, and without them it is what it was.
     #[test]
     fn a_dispatchs_run_bits_change_nothing_but_its_own_word() {
-        let rules = ((1 << Stream::RUN_RULES) - 1) << Stream::RUN_RULES_SHIFT;
+        let rules = ((1 << Stream::RUN_RULES) - 1) << Stream::RUN_RULES_SHIFT | ((1 << Stream::RUN_PICKS) - 1) << Stream::RUN_PICKS_SHIFT;
         let all = Stream::RUN_TOLD_BIT | Stream::RUN_AFTER_CLEARS_BIT | 0x3f << Stream::RUN_STEPS_SHIFT | 0x3f << Stream::RUN_START_SHIFT | rules;
-        assert_eq!(all.count_ones(), 24, "the bits are apart");
+        assert_eq!(all.count_ones(), 27, "the bits are apart");
         assert_eq!(all & 0xffff_ffff, 0, "and above the kind and the length");
         let record = |bits: [u64; 2]| {
             let mut s = Stream::default();

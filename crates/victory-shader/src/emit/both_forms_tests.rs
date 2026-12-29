@@ -109,6 +109,7 @@ fn both_forms() {
             "decided" => [base, Options { decided_selects: true, ..base }],
             "joint" => [base, Options { joint_arms: true, ..base }],
             "constants" => [base, Options { native_constants: true, ..base }],
+            "integer" => [base, Options { typed_integer: true, ..base }],
             "norm" => [base, Options { norm_products: true, ..base }],
             "cubes" => [base, Options { cube_arrays: true, ..base }],
             "slopes" => [base, Options { quad_slopes: true, ..base }],
@@ -515,6 +516,7 @@ fn keys() -> Vec<Key> {
             "VICTORY_DECIDED_SELECTS" => |o, on, _, _| o.decided_selects = on,
             "VICTORY_JOINT_GUARDS" => |o, on, _, _| o.joint_arms = on,
             "VICTORY_METAL_CONSTANTS" => |o, on, _, _| o.native_constants = on,
+            "VICTORY_TYPED_INTEGER" => |o, on, _, _| o.typed_integer = on,
             other => panic!("{other}: not among the tool's switches"),
         }
     };

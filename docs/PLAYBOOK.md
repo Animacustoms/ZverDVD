@@ -1,6 +1,6 @@
 # Playbook: what we tried on an M1 Max and what we learned
 
-As of 28 December 2026, version 0.6.0.
+As of 28 December 2026, version 0.6.5.
 
 [est.] = estimate, [hyp.] = hypothesis. Everything else was measured in a log or read in code. Single-run numbers are marked as such; they are not A/B results.
 
@@ -12,7 +12,7 @@ Field notes from another M1 Max: [M1-MAX-FIELD-NOTES.md](M1-MAX-FIELD-NOTES.md).
 
 ## In short
 
-- **The GPU holds the frame** in the benchmark: 40.7 of 43.5 ms in Recommended.
+- **The GPU holds the frame** in the benchmark: 40.7 of 43.5 ms in Recommended, the first mode of 0.6.0.
 - **What is taken off the GPU reaches the frame again.** From Quality to Speed the GPU takes 7.5 ms less and the frame 7.4. On 24 December only about 0.3 of it arrived.
 - **A smaller picture helps less and less.** About 28 ms of the GPU's 40.7 depend neither on the drawing size nor on the output [est.: a line through three modes, one run each].
 - **The biggest step of 0.6.0** was the translated shaders together with passes and barriers: GPU −2.8 ms, frame −1.2 ms at the same picture.
@@ -25,7 +25,7 @@ Field notes from another M1 Max: [M1-MAX-FIELD-NOTES.md](M1-MAX-FIELD-NOTES.md).
 
 ### The machine and the build
 - One Apple M1 Max, macOS 27.3. Since 26 December the title's Windows build runs in an ARM64 Wine 11.23, and since 27 December our own program is ARM64 code too; only the title's code goes through Apple's translator. Before that, and on macOS 15 to 26 still: CrossOver Wine, x86-64 under Rosetta. The D3D12.X work is translated by our own Metal bridge, not by Apple's D3DMetal.
-- Comparisons are made in Quality: the title renders 1280x720 and outputs 1080p. The other modes are smaller.
+- Comparisons are made in the mode that is called Ultra since 0.6.5: the title renders 1280x720 and outputs 1080p. In 0.6.0 its name was Quality, and "Quality" beside a number on this page means that one. The other modes ask less of the Mac.
 - Game time step: the title's own 1/15 s; launchers do not override it. Runs before that change used 0.25 s and cannot be mixed with later ones.
 
 ### The standard since 23 December: Rush Hour
@@ -227,7 +227,18 @@ Rush Hour. Frame / GPU in ms where two numbers stand.
 | **Recording threads above our own pools** | frame 59.0 → 53.2 | `VICTORY_THREAD_PRIORITY` | A/B inside one run, 22 Dec |
 | **Typed views kept between frames** | frame −1.1, 95 % between −2.3 and 0 | `VICTORY_HEAP_SYNC_TYPED=1` | A/B inside one run, 23 Dec |
 | **Steady light on thin concrete, rails and wires** | points whose light jumps by more than a fifth, at 1152x648: wires 35 → 11 %, a grille 48 → 9 %, a beam 16 → 8 %; 0.01–0.02 ms | `VICTORY_AMBIENT_LAYERS=1`, `VICTORY_AMBIENT_POINTS=1` | stand, 27 Dec |
-| **Four modes** | Recommended 23.0 fps, Quality 21.4, Balanced 24.4, Speed 25.4 | see the [README](../README.md#modes) | clean runs, 28 Dec |
+| **Four modes** (names and sizes of 0.6.0) | Recommended 23.0 fps, Quality 21.4, Balanced 24.4, Speed 25.4 | see the [README](../README.md#modes) | clean runs, 28 Dec |
+
+### The four modes of 0.6.5
+
+Clean runs of 28 December on the M1 Max with 32 GB, one of each mode, HDR on, frame generation off, the limit at 60 fps. The runs of 0.6.0 above had the limit at 30 and most of them HDR off, so the two are not to be compared line by line.
+
+| Mode | Average fps | Fastest 10 % of frames (about) | Best 5 s | Best 10 % of 5 s windows | Worst 10 % of 5 s windows | 1% low | GPU a frame |
+|---|---|---|---|---|---|---|---|
+| **Ultra** | **21.2** | **28.0** | 23.9 | **23.6** | 18.6 | 15.0 | 43.4 ms |
+| **Quality** | **23.1** | **31.6** | 24.8 | **24.7** | 20.9 | 16.9 | 41.8 ms |
+| **Balanced** | **24.1** | **32.8** | 26.0 | **25.9** | 22.0 | 17.1 | 39.4 ms |
+| **Speed** | **25.7** | **33.6** | 29.8 | **29.2** | 23.1 | 18.2 | 34.9 ms |
 
 ### Until 20 December
 
@@ -269,7 +280,7 @@ Rush Hour. Frame / GPU in ms where two numbers stand.
 
 ### After 0.6.0
 
-For 25 fps on average, Recommended needs 3.5 ms less; for 25 fps in the worst tenth of its windows, 9.4 ms less. What we know of now adds up to a part of that. The worst seconds are the fire: more things are drawn there, not more pixels.
+For 25 fps on average, Recommended as it was in 0.6.0 needs 3.5 ms less; for 25 fps in the worst tenth of its windows, 9.4 ms less. What we know of now adds up to a part of that. The worst seconds are the fire: more things are drawn there, not more pixels.
 
 | idea | why | expected on the GPU [est.] | status |
 |---|---|---|---|
@@ -278,7 +289,7 @@ For 25 fps on average, Recommended needs 3.5 ms less; for 25 fps in the worst te
 | **Compute beside rendering, a short list** | two programs with long dispatches seem to wait for nothing they need | 0.3–0.5 ms | needs a counter of what they read; a wrong guess shows in the picture |
 | **Cheaper frame generation** | 1.5 ms now, 1.0 on 20 December | 0.3–0.5 ms | open |
 | **Compute whose inputs have not changed left out** | the colour table; the small mips are most likely made from the frame's own picture | about 0.1 ms, at most 0.3 | a log-only instrument is there, one run is needed |
-| **Sun shadows for every pixel** (after WinMac) | smoother edges | costs up to 0.3 ms; picture | open |
+| **Sun shadows for every pixel** (after WinMac) | smoother edges | costs up to 0.3 ms; picture | written (`VICTORY_SUN_EVERY_PIXEL=1`), off in every mode |
 | **Stops of 100 to 300 ms** | one thread waited 208 ms for a lock, and nothing said who held it | — | the instrument is written, not run |
 | **The sound breaks up** | the title's mixer is too slow: in a bad run it made 69 % of its blocks | — | a decoder on threads of its own is written, not built |
 

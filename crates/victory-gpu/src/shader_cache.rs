@@ -460,6 +460,26 @@ pub(crate) fn translation_build(options: victory_shader::emit::Options) -> &'sta
     } else {
         key
     };
+    // And first-lane reads under a narrowed EXEC taken from its first lane
+    // (`VICTORY_FIRST_ACTIVE_LANE=1`); off, nothing.
+    let key = if options.first_active {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"first active lane");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And mesh primitives no more than the group's threads
+    // (`VICTORY_MESH_COUNT_FIT=1`); off, nothing.
+    let key = if options.mesh_count_fit {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"mesh count fit");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
     // And typed accesses adding their view's gap (`VICTORY_METAL_TYPED_FOLD=1`);
     // off, nothing.
     let key = if options.typed_gap {
@@ -846,6 +866,8 @@ pub(crate) fn translation_build(options: victory_shader::emit::Options) -> &'sta
         (options.cube_arrays, b"cube arrays 1"),
         // (`VICTORY_QUAD_SLOPES`, in the main shading.)
         (options.quad_slopes, b"quad slopes 1"),
+        // (`VICTORY_TYPED_INTEGER`.)
+        (options.typed_integer, b"typed integer 1"),
     ] {
         if on {
             let mut h = blake3::Hasher::new();
@@ -912,6 +934,16 @@ pub(crate) fn translation_build(options: victory_shader::emit::Options) -> &'sta
         let mut h = blake3::Hasher::new();
         h.update(&key);
         h.update(b"rect vertices 1");
+        *h.finalize().as_bytes()
+    } else {
+        key
+    };
+    // And a pixel program that draws some pixels of each quad (mac,
+    // `VICTORY_MODEL_FADE=1`, its second translation); else nothing.
+    let key = if options.quad_mask {
+        let mut h = blake3::Hasher::new();
+        h.update(&key);
+        h.update(b"quad mask 1");
         *h.finalize().as_bytes()
     } else {
         key
@@ -1150,6 +1182,8 @@ pub(crate) fn runtime_options() -> victory_shader::emit::Options {
         wide_loads: crate::mac_switches::wide_loads(),
         f16_host: crate::mac_switches::f16_host(),
         f16_const: crate::mac_switches::f16_const(),
+        first_active: crate::mac_switches::first_active(),
+        mesh_count_fit: crate::mac_switches::mesh_count_fit(),
         typed_gap: crate::mac_switches::typed_gap(),
         quad_swap: crate::mac_switches::quad_swap(),
         bvh_miss: crate::mac_switches::bvh_miss(),
@@ -1168,6 +1202,9 @@ pub(crate) fn runtime_options() -> victory_shader::emit::Options {
         memory_guard: false,
         // Per program (`host_shader_with`, `VICTORY_EXPOSURE_REALTIME`).
         frame_seconds_at: None,
+        // Only for the second translation of a pixel program drawn under a mask
+        // (`crate::pipeline::Shader::translate_faded`).
+        quad_mask: false,
         // Only for the BVH builder's pipelines, which ask for it
         // (`crate::pipeline::builder`).
         thread_counts: false,
@@ -1232,6 +1269,8 @@ pub(crate) fn runtime_options() -> victory_shader::emit::Options {
         // `VICTORY_SRV_GVN`.
         low_or: crate::mac_switches::low_or(),
         typed_fuse: crate::mac_switches::typed_fuse(),
+        // mac: `VICTORY_TYPED_INTEGER`.
+        typed_integer: crate::mac_switches::typed_integer(),
         lds_bounds: crate::mac_switches::lds_bounds(),
         srv_gvn: crate::mac_switches::srv_gvn(),
         // Per program (`options_of`, `VICTORY_FAR_TREES_FENCE`).
@@ -1406,6 +1445,7 @@ pub(crate) fn host_shader_with(
         || options.guarded_work
         || options.joint_arms
         || options.native_constants
+        || options.typed_integer
     {
         crate::mac_switches::switched_met(container, switched, from_cache);
     }
@@ -2419,6 +2459,8 @@ mod tests {
         assert_eq!(translation_build(off), translation_build(Options { own_reads: false, ..off }));
         // And `VICTORY_METAL_RECT_VERTEX`.
         assert_ne!(translation_build(off), translation_build(Options { rect_vertices: true, ..off }));
+        // And `VICTORY_MODEL_FADE`.
+        assert_ne!(translation_build(off), translation_build(Options { quad_mask: true, ..off }));
     }
 
     /// `VICTORY_METAL_PULL_OWN_CHECKS` changes a mesh program's compute form
@@ -2828,6 +2870,23 @@ mod tests {
         assert_eq!(translation_build(off), translation_build(victory_shader::emit::Options { f16_host: false, ..off }));
     }
 
+    /// First-lane reads of EXEC's first lane (`Options::first_active`) and
+    /// fitted mesh counts (`Options::mesh_count_fit`) change translations, so
+    /// the cache keys on each; off, the key is the one without.
+    #[test]
+    fn the_cache_keys_on_first_active_and_mesh_count_fit() {
+        use victory_shader::emit::Options;
+        let off = Options::default();
+        let first = Options { first_active: true, ..off };
+        let fit = Options { mesh_count_fit: true, ..off };
+        let both = Options { first_active: true, ..fit };
+        let keys = [off, first, fit, both].map(translation_build);
+        for (i, a) in keys.iter().enumerate() {
+            assert!(keys[..i].iter().all(|b| a != b), "{i}");
+        }
+        assert_eq!(translation_build(off), translation_build(Options { first_active: false, mesh_count_fit: false, ..off }));
+    }
+
     /// Built-in constants of 16-bit sources read as 16-bit numbers
     /// (`Options::f16_const`) change translations, so the cache keys on
     /// them; off, the key is the one without.
@@ -2852,6 +2911,17 @@ mod tests {
         assert_ne!(translation_build(off), translation_build(on));
         assert_ne!(translation_build(on), translation_build(victory_shader::emit::Options { f16_host: true, ..on }));
         assert_eq!(translation_build(off), translation_build(victory_shader::emit::Options { typed_gap: false, ..off }));
+    }
+
+    /// So do typed loads as integers alone (`Options::typed_integer`).
+    #[test]
+    fn the_cache_keys_on_typed_integer() {
+        use victory_shader::emit::Options;
+        let off = Options::default();
+        let of = |typed_gap, typed_fuse, typed_integer| *translation_build(Options { typed_gap, typed_fuse, typed_integer, ..off });
+        let keys: std::collections::BTreeSet<[u8; 32]> = (0..8).map(|n| of(n & 1 != 0, n & 2 != 0, n & 4 != 0)).collect();
+        assert_eq!(keys.len(), 8);
+        assert_eq!(of(false, false, false), *translation_build(off));
     }
 
     /// Quad permutations as one quad operation (`Options::quad_swap`)

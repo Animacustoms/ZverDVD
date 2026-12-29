@@ -48,12 +48,17 @@ type MeshProgram = fn(f32, Options) -> Result<HostShader, victory_shader::Shader
 /// [`form`] of `program` as `options` say, with the bytes of its vertex in
 /// the ring.
 fn form_with(m: &Metal, program: MeshProgram, z: f32, options: Options) -> (Form, u64) {
+    form_of_threads(m, program, THREADS, z, options)
+}
+
+/// [`form_with`] of a program in groups of `threads`.
+fn form_of_threads(m: &Metal, program: MeshProgram, threads: u64, z: f32, options: Options) -> (Form, u64) {
     let host: HostShader = program(z, options).expect("translated");
     let (stride, vertex, dxil) = emit::pull_parts(&host.dxil).expect("a compute form");
     let layout = layout(&[(&host, Visibility::All)], true, true);
     let container = with_root_signature(&dxil, &layout.root.for_stage(Visibility::All).serialize()).expect("root signature");
     let p = m.compute_pipeline(&container).expect("compute pipeline");
-    assert_eq!(p.threads, [THREADS, 1, 1]);
+    assert_eq!(p.threads, [threads, 1, 1]);
     let (mut off, mut user_at, mut record_at, mut ring_at) = (0usize, None, None, None);
     for (index, param) in layout.root.params.iter().enumerate() {
         match param.kind {
@@ -87,7 +92,12 @@ fn form_with(m: &Metal, program: MeshProgram, z: f32, options: Options) -> (Form
 
 /// [`need`] for a vertex of `stride` bytes.
 fn need_with(groups: u64, stride: u64) -> u64 {
-    if groups == 0 { 0 } else { groups * THREADS * (stride + 12) + stride }
+    need_of_threads(THREADS, groups, stride)
+}
+
+/// [`need_with`] for groups of `threads`.
+fn need_of_threads(threads: u64, groups: u64, stride: u64) -> u64 {
+    if groups == 0 { 0 } else { groups * threads * (stride + 12) + stride }
 }
 
 /// The render pipeline of a pull variant: vertex program `vertex` (a
@@ -370,7 +380,7 @@ impl Bench {
             u64::from(SIDE) * 16,
             u64::from(SIDE * SIDE) * 16,
         );
-        let total = draws as u64 * need_with(u64::from(groups), stride);
+        let total = draws as u64 * need_of_threads(f.threads[0], u64::from(groups), stride);
         let from = *self.cursor;
         assert!(from + total <= RING, "the test's draws fit the ring without starting again");
         *self.cursor += total;
@@ -605,8 +615,10 @@ fn a_mesh_record_of_n_0_0_draws_only_with_the_switch() {
 /// way, eight the other, and sixteen have no area, which are kept), and so
 /// is every triangle of a draw outside the clip volume. The counted form
 /// draws that picture too (not with the switch at `1`, where the bridge
-/// keeps no room for its cells). Run it with the switch at `1`, at `count`
-/// and without it.
+/// keeps no room for its cells). So does the form by thread groups (3), which
+/// asks nothing of the bridge: with any switch it leaves no triangle of a draw
+/// outside the clip volume and every one of the others. Run it with the switch
+/// at `1`, at `count`, at `groups,count` and without it.
 #[test]
 fn a_form_that_culls_draws_the_plain_forms_picture() {
     if metal().is_none() || std::env::var_os("VICTORY_MSC_LIB").is_none() {
@@ -622,6 +634,16 @@ fn a_form_that_culls_draws_the_plain_forms_picture() {
     // (With `1` its cells would be past the ring's end.)
     let counted = (!std::env::var("VICTORY_METAL_PULL_CULL").is_ok_and(|v| v == "1"))
         .then(|| form_with(m, test_programs::mesh, PLAIN_Z, Options { mesh_pull: true, mesh_pull_cull: 2, ..Options::default() }).0);
+    let groups = form_with(m, test_programs::mesh, PLAIN_Z, Options { mesh_pull: true, mesh_pull_cull: 3, ..Options::default() }).0;
+    // (Its cells have room with this switch alone.)
+    let groups_counted = std::env::var("VICTORY_METAL_PULL_CULL")
+        .is_ok_and(|v| v == "groups,count")
+        .then(|| form_with(m, test_programs::mesh, PLAIN_Z, Options { mesh_pull: true, mesh_pull_cull: 4, ..Options::default() }).0);
+    assert_eq!(
+        (groups.bytes, groups.user_at, groups.record_at, groups.ring_at, groups.threads, &groups.vertex),
+        (plain.bytes, plain.user_at, plain.record_at, plain.ring_at, plain.threads, &plain.vertex),
+        "the plain form's arguments and vertex program fit the form by groups"
+    );
     assert_eq!(stride, STRIDE);
     assert_eq!(
         (cull.bytes, cull.user_at, cull.record_at, cull.ring_at, cull.threads, &cull.vertex),
@@ -676,7 +698,15 @@ fn a_form_that_culls_draws_the_plain_forms_picture() {
                 b.run_form_with(data, DRAWS, GROUPS, counted, STRIDE, render, true);
                 assert!(b.texels() == want, "{name}, {what}: the counted form's picture");
             }
+            for form in [Some(&groups), groups_counted.as_ref()].into_iter().flatten() {
+                b.run_form_with(data, DRAWS, GROUPS, form, STRIDE, render, true);
+                assert!(b.texels() == want, "{name}, {what}: the picture of the form by groups");
+            }
             // 2. The indices, in a ring of ours.
+            let from = b.run_form_with(data, DRAWS, GROUPS, &groups, STRIDE, render, false);
+            let hidden = |i: usize| what == "the sides" && matches!(i % 4, 0 | 3);
+            let left: Vec<usize> = (0..DRAWS).map(|i| if hidden(i) { 0 } else { all }).collect();
+            assert_eq!(whole(&b, from), left, "{name}, {what}: the triangles the form by groups leaves");
             let from = b.run_form_with(data, DRAWS, GROUPS, &plain, STRIDE, render, false);
             assert_eq!(whole(&b, from), vec![all; DRAWS], "{name}, {what}: the plain form's triangles");
             let from = b.run_form_with(data, DRAWS, GROUPS, &cull, STRIDE, render, false);
@@ -694,6 +724,110 @@ fn a_form_that_culls_draws_the_plain_forms_picture() {
     }
     assert!(seen > 1000, "{seen} texels drawn in all");
     b.state = ([0; 3], viewports[0]);
+}
+
+/// `VICTORY_METAL_PULL_CULL=groups` past branches and loops, and across the
+/// waves of a group: the form by thread groups (`Options::mesh_pull_cull` 3)
+/// draws the plain form's picture and leaves its bytes in the ring, but for
+/// the groups all of whose vertices are beyond one side; of these it writes
+/// the first vertex, and each primitive as that vertex thrice. In the wide
+/// programs (64 and 128 threads) each wave lies to the right of the last, so
+/// that some draws have their first wave outside and others inside, or the
+/// other way round: a wave whose lanes answered apart, or whose answer was
+/// lost at the barrier, would show as a missing group.
+#[test]
+fn a_form_by_groups_keeps_what_shows_past_branches_and_loops() {
+    if metal().is_none() || std::env::var_os("VICTORY_MSC_LIB").is_none() {
+        println!("SKIPPED a_form_by_groups_keeps_what_shows_past_branches_and_loops: no Metal bridge or converter");
+        return;
+    }
+    let m = metal().expect("the bridge");
+    let mut b = Bench::new(m);
+    let render = b.render;
+    const GROUPS: u32 = 3;
+    const DRAWS: usize = 12;
+    // Inside; the first wave beyond the left side; the last ones beyond the
+    // right; all beyond the left; all beyond the right.
+    const LEFT: [f32; 5] = [-0.875, -1.5, 0.5, -4.5, 1.25];
+    fn places(i: usize) -> [f32; 4] {
+        [0.25, LEFT[i % 5], (i % 4) as f32 * 0.375 - 1.0, i as f32 + 1.0]
+    }
+    for (name, program, threads) in [
+        ("all", test_programs::mesh as MeshProgram, 32u64),
+        ("a branch", test_programs::mesh_branching_past_the_primitive, 32),
+        ("a guard", test_programs::mesh_guarding_the_primitive, 32),
+        ("either side", test_programs::mesh_with_a_primitive_on_either_side, 32),
+        ("a far branch", test_programs::mesh_branching_far_past_the_primitive, 32),
+        ("after a loop", test_programs::mesh_looping_before_the_primitive, 32),
+        ("in a loop", test_programs::mesh_looping_over_the_primitive, 32),
+        ("either side", test_programs::wide_mesh_with_a_primitive_on_either_side::<64>, 64),
+        ("in a loop", test_programs::wide_mesh_looping_over_the_primitive::<64>, 64),
+        ("either side", test_programs::wide_mesh_with_a_primitive_on_either_side::<128>, 128),
+        ("in a loop", test_programs::wide_mesh_looping_over_the_primitive::<128>, 128),
+    ] {
+        let name = format!("{name}, groups of {threads}");
+        let plain_options = Options { mesh_pull: true, ..Options::default() };
+        let (plain, stride) = form_of_threads(m, program, threads, PLAIN_Z, plain_options);
+        let (groups, _) = form_of_threads(m, program, threads, PLAIN_Z, Options { mesh_pull_cull: 3, ..plain_options });
+        assert_eq!(stride, STRIDE, "{name}");
+        assert_eq!(
+            (groups.bytes, groups.user_at, groups.record_at, groups.ring_at, groups.threads, &groups.vertex),
+            (plain.bytes, plain.user_at, plain.record_at, plain.ring_at, plain.threads, &plain.vertex),
+            "{name}: the plain form's arguments and vertex program fit it"
+        );
+        let hidden = |i: usize| {
+            let left = places(i)[1];
+            let ends = |w: u64| [left + w as f32 * test_programs::WAVE_APART, left + w as f32 * test_programs::WAVE_APART + 0.25];
+            let x: Vec<f32> = (0..threads / 32).flat_map(ends).collect();
+            x.iter().all(|&x| x < -1.0) || x.iter().all(|&x| x > 1.0)
+        };
+        let gone = (0..DRAWS).filter(|&i| hidden(i)).count();
+        // (Draws 3, 4, 8 and 9; in groups of one wave 1, 6 and 11 too.)
+        assert_eq!(gone, if threads == 32 { 7 } else { 4 }, "{name}: draws that cannot show");
+        // 1. The pictures, from the bridge's ring.
+        b.run_form_with(places, DRAWS, GROUPS, &plain, STRIDE, render, true);
+        let want = b.texels();
+        b.run_form_with(places, DRAWS, GROUPS, &groups, STRIDE, render, true);
+        assert!(want == b.texels(), "{name}: the picture");
+        assert!(want.iter().filter(|t| t[0] != 0).count() > 100, "{name}: something is drawn");
+        // 2. The bytes, in a ring of ours: of each draw its vertices, and its
+        // indices less the number of its first vertex.
+        let slots = (u64::from(GROUPS) * threads) as usize;
+        let ring = |b: &Bench, from: u64| -> Vec<(Vec<[u32; 8]>, Vec<[u32; 3]>)> {
+            (0..DRAWS as u64)
+                .map(|i| {
+                    let first = (from + i * need_of_threads(threads, u64::from(GROUPS), STRIDE)).div_ceil(STRIDE);
+                    let vertices = b.ring.cpu + (first * STRIDE) as usize;
+                    let indices = vertices + slots * STRIDE as usize;
+                    // SAFETY: the GPU finished; the ranges are the draw's vertices and indices in the buffer.
+                    let (vertices, indices) = unsafe {
+                        (std::slice::from_raw_parts(vertices as *const [u32; 8], slots), std::slice::from_raw_parts(indices as *const [u32; 3], slots))
+                    };
+                    (vertices.to_vec(), indices.iter().map(|t| t.map(|k| k.wrapping_sub(first as u32))).collect())
+                })
+                .collect()
+        };
+        let from = b.run_form_with(places, DRAWS, GROUPS, &plain, STRIDE, render, false);
+        let want = ring(&b, from);
+        let from = b.run_form_with(places, DRAWS, GROUPS, &groups, STRIDE, render, false);
+        let got = ring(&b, from);
+        for (i, (mut want, got)) in want.into_iter().zip(got).enumerate() {
+            if hidden(i) {
+                for t in 0..slots {
+                    let first = t - t % threads as usize;
+                    want.1[t] = [first as u32; 3];
+                    if t != first {
+                        // (As `run_form_with` filled the ring.)
+                        want.0[t] = [0x5a5a_5a5a; 8];
+                    }
+                }
+            }
+            for t in 0..slots {
+                assert_eq!(got.0[t], want.0[t], "{name}, draw {i}: vertex {t}");
+                assert_eq!(got.1[t], want.1[t], "{name}, draw {i}: primitive {t}");
+            }
+        }
+    }
 }
 
 /// `VICTORY_METAL_PULL_ONCE`: the compute form that writes each primitive

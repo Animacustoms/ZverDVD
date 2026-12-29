@@ -1165,6 +1165,8 @@ mod tests {
             UPDATED.store(device + arg, Ordering::Relaxed);
             ANSWER
         }
+        // (The device's update counts ENDING down, which another test does too.)
+        let _lock = crate::full::testtitle::test_lock();
         assert!(!on(), "no test turns the mode on");
         ORIGINAL_TICK.store(title_tick as *const () as usize, Ordering::Release);
         ORIGINAL_UPDATE.store(title_update as *const () as usize, Ordering::Release);

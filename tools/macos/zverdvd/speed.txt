@@ -1,8 +1,13 @@
 # The mode "Speed": all that it sets over the zverdvd_eco profile (tools/macos/profile-zverdvd_eco.txt). The form is that of
-# the profiles: NAME=value. In a terminal the line goes before tools/macos/forjavi-play.sh zverdvd_eco.
+# the profiles: NAME=value. In a terminal the lines go before tools/macos/forjavi-play.sh zverdvd_eco.
 #
 # The picture: drawn at 896x504, shown at 1664x936, the profile's own output (27 December 2026: the owner asked for more than
 # 640x360 and less than 1024x576; not driven with yet). Until then this mode was drawn at 640x360 and shown at 1280x720.
 # 768x432 was meant first: the switch takes half of the output or more (parse_ffx_scale in crates/victory-loader/src/
 # resolution.rs), and of 1664x936 that is 0.46: the game would refuse it and draw at its own 2/3, 1109x624.
 VICTORY_FFX_SCALE=896x504
+# Far trees as sharp as that size wants for this output: log2(896/1664).
+VICTORY_FAR_TREES=0
+# Detailed models of the world reach half of the title's distance, 525 m of 1000 (the owner's decision of 28 December 2026; the
+# profile says 0.7).
+VICTORY_LOD_SCALE=0.5

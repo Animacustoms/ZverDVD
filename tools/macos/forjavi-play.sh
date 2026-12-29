@@ -22,6 +22,8 @@
 # VICTORY_CHECKED_PROGRAMS=1 (a line of the profile's list, where it is one; 0 or empty from outside: off): the shader programs of
 #   tools/macos/checked-programs.txt are translated with VICTORY_DECIDED_SELECTS, VICTORY_GUARDED_WORK and
 #   VICTORY_JOINT_GUARDS, each unless it is set from outside or by the profile.
+# A Wine that dies before the game's window is started once more, once (at the end of this file); dead twice in a row: exit 6.
+#   FORJAVI_RETRY=0: it is not. FORJAVI_NO_WINDOW=<s>: after so long without a window that is said once (300); nothing is closed.
 # FORJAVI_DRY_RUN=1 prints the game's environment and command and starts nothing. WINE, WINEPREFIX and
 # FORJAVI_BRIDGE (the bridge's folder in target/, metal-forja) are taken from outside too.
 # FORJAVI_WINE=arm64 runs the game in the ARM64 Wine (docs/macos.md), rosetta in the one under Rosetta 2. Unset: in the first on
@@ -670,4 +672,68 @@ translate_ahead
 if [ "${VICTORY_CPU_LOAD:-0}" = 1 ]; then
     nice -n 19 python3 tools/macos/cpu-load.py "$log" $$ < /dev/null > /dev/null 2>> "$log" &
 fi
-exec tools/macos/victory.sh run --execute "$exe" --console "$console" >> "$log" 2>&1
+# Wine can die before the game has a window (ZverDVD's issue 20: a lock of macOS's taken twice while Wine loads its own
+# parts, now and then). Such a start is made once more, once, and the log says so; a second one like it ends here (exit 6,
+# ZverDVD tells the player). Not made again: a start that got its window, however it ended after that; one stopped from
+# here or by a later start; one that ended by itself with an ordinary exit code (what refuses a start says why); one the
+# game itself fell in ("unhandled exception"). A start without a window for long is not touched: it is only said
+# ("no window for ..."), once, and ZverDVD asks the player. FORJAVI_RETRY=0: none of this, this script becomes the game.
+if [ "${FORJAVI_RETRY:-1}" = 0 ]; then
+    exec tools/macos/victory.sh run --execute "$exe" --console "$console" >> "$log" 2>&1
+fi
+# (Seconds of this script's own rounds, not of the clock, which goes on while the Mac sleeps.)
+case "${FORJAVI_NO_WINDOW:-}" in ''|*[!0-9]*) no_window=300 ;; *) no_window=$FORJAVI_NO_WINDOW ;; esac
+# What the log has since this start began.
+since() { tail -c "+$((from + 1))" "$log" 2>/dev/null | LC_ALL=C grep -aqE "$1"; }
+# Whether the game's own process has given the desktop's window up ("..., pid <macOS's number>"). Wine's helpers say the same
+# of themselves, and the game goes on beside them.
+no_desktop() {
+    for p in $(tail -c "+$((from + 1))" "$log" 2>/dev/null | LC_ALL=C sed -n 's/^.*did not get the desktop window.*pid \([0-9][0-9]*\).*$/\1/p'); do
+        [ "$p" != "$game" ] || return 0
+        ! ps -o command= -p "$p" 2>/dev/null | grep -q 'victory\.exe run ' || return 0
+    done
+    return 1
+}
+say() { echo "forjavi-play: $1"; echo "forjavi-play: $1" >> "$log"; }
+set +e
+stopped=; again=
+trap 'stopped=1; [ -z "$game" ] || kill "$game" 2>/dev/null' INT TERM HUP
+while :; do
+    from=$(wc -c < "$log" | tr -d ' '); window=; none=; ended=; rounds=0
+    tools/macos/victory.sh run --execute "$exe" --console "$console" >> "$log" 2>&1 <&0 &
+    game=$!
+    [ -z "$stopped" ] || kill "$game" 2>/dev/null
+    while kill -0 "$game" 2>/dev/null; do
+        if [ -z "$window" ]; then
+            # ("window sized": the game's own window is made; the summary: it draws, whatever the switches.)
+            if since 'title window sized|metal frame summary'; then
+                window=1; [ "$rounds" -lt "$no_window" ] || say "the game's window is there"
+                continue
+            fi
+            # (The Wine of this port says so when it has given the desktop's window up: without it there will be none.)
+            if [ -z "$none" ] && no_desktop; then none=$rounds; fi
+            if [ -n "$none" ] && [ $((rounds - none)) -ge 20 ]; then kill "$game" 2>/dev/null; none=ended; break; fi
+            rounds=$((rounds + 1))
+            [ "$rounds" -ne "$no_window" ] || say "no window for $no_window s: still waiting"
+            sleep 1 > /dev/null 2>&1 &
+            wait $! 2>/dev/null
+        else
+            wait "$game" 2>/dev/null; ended=$?
+        fi
+    done
+    # (A signal ends `wait` too: the code is the game's only once the game is gone.)
+    [ -n "$ended" ] || { wait "$game" 2>/dev/null; ended=$?; }
+    game=
+    # (A Stop ends Wine's server first and this script a moment later.)
+    sleep 1
+    [ -z "$stopped" ] && [ -z "$window" ] && { [ "$ended" -ge 128 ] || [ "$none" = ended ]; } || exit "$ended"
+    ! since 'title window sized|metal frame summary|unhandled exception' && ! later_start || exit "$ended"
+    if [ -n "$again" ]; then
+        say "NOT STARTED: Wine ended before the game's window twice in a row (exit $ended)"
+        exit 6
+    fi
+    again=1
+    say "Wine ended before the game's window (exit $ended): started once more"
+    clear_way
+    [ -z "$stopped" ] && ! later_start || exit "$ended"
+done

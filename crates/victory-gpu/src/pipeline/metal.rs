@@ -42,7 +42,7 @@ pub(crate) struct Raster {
     pub(crate) bias: [f32; 3],
     pub(crate) clip: u64,
     /// mac (`VICTORY_WIRE_OVERLAY`): opaque scene geometry the title draws with conservative
-    /// rasterization ([`scene_wire`]): overhead wires and the like, drawn again after the upscale.
+    /// rasterization ([`scene_wire`]): overhead wires and the like, drawn over the upscaled picture.
     pub(crate) scene_wire: bool,
     /// mac (`VICTORY_METAL_SMALL_PASSES`): what its programs are in the list of short passes
     /// (`crate::list::metal::small_passes::of`; 0: not in it), and the first target's blend word.
@@ -95,16 +95,15 @@ pub(crate) struct MetalPipeline {
     pub(crate) plans: Vec<std::sync::OnceLock<crate::list::metal::plan::StagePlan>>,
     /// mac (`VICTORY_WIRE_OVERLAY`): a wire pipeline's overlay variant ([`WireOverlay`]); none for any
     /// other pipeline, and without the switch.
-    pub(crate) wire: Option<Arc<WireOverlay>>,
+    pub(crate) wire: Option<WireOverlay>,
+    /// mac (`VICTORY_RAIN_LAYER`): it draws the refraction or the colour of raindrops; its pipeline into their
+    /// layer (`crate::metal::rain_layer`), its own.
+    pub(crate) drops: Option<Handle>,
 }
 
 /// mac (`VICTORY_WIRE_OVERLAY`): a wire pipeline's variant with the library's coverage fragment program
-/// in place of the title's pixel program (one `R16Float` target with additive blending, no depth), made
-/// with the pipeline (not at its first replay: that is inside a submission, under the queue's lock, where
-/// a build of tens of milliseconds would hold every submission; a review's finding). Shared with the wire
-/// draws kept for a replay (`crate::metal::wire_overlay::Capture`), which may outlive the title's
-/// pipeline: a draw is replayed after the upscale, a frame's work held behind a wait later still, and the
-/// title may release the pipeline meanwhile (both reviews' finding). Buried when the last of them goes.
+/// in place of the title's pixel program (`crate::metal::wire_overlay`'s two targets, no depth), made with
+/// the pipeline, not at the first wire. Its draws are drawn again in the title's own list.
 pub(crate) struct WireOverlay {
     pub(crate) handle: Handle,
 }
@@ -197,7 +196,7 @@ impl Drop for MetalPipeline {
     fn drop(&mut self) {
         // (A shared one is buried by its last owner.)
         let own = if self.shared.is_some() { 0 } else { self.handle };
-        for h in [own, self.depth, self.rect_vertex.unwrap_or(0)] {
+        for h in [own, self.depth, self.rect_vertex.unwrap_or(0), self.drops.unwrap_or(0)] {
             if h != 0 {
                 crate::metal::memory::bury(h);
             }
@@ -492,6 +491,7 @@ impl MetalPipeline {
                     threads: p.threads,
                     depth: 0,
                     wire: None,
+                    drops: None,
                     raster: Raster::default(),
                     layout,
                     plans: crate::list::metal::plan::unplanned(stages.len()),
@@ -543,6 +543,20 @@ impl MetalPipeline {
             Ok(t) => t,
             Err(why) => return refuse(2, why, shaders),
         };
+        // mac (`VICTORY_MASK_COUNT=1`, log only).
+        if crate::mask_count::on() && !merged {
+            let hash = |stage| find(stage).and_then(|s| u64::from_str_radix(&s.hash, 16).ok()).unwrap_or(0);
+            let state = crate::mask_count::Stencil {
+                plane: targets.stencil != 0,
+                depth_write: depth_args.write != 0,
+                depth_compare: depth_args.compare,
+                on: depth_args.stencil != 0,
+                faces: [depth_args.front, depth_args.back],
+                read_mask: depth_args.read_mask as u8,
+                write_mask: depth_args.write_mask as u8,
+            };
+            crate::mask_count::made((hash("pixel"), if mesh.is_some() { hash("mesh") } else { hash("vertex") }), state);
+        }
         let containers: Option<Vec<Vec<u8>>> = host.iter().map(|&(s, v)| container(s, v).ok()).collect();
         let Some(containers) = containers else {
             return refuse(2, "container", shaders);
@@ -630,9 +644,9 @@ impl MetalPipeline {
                 let started = std::time::Instant::now();
                 match m.wire_overlay_pipeline(&containers[0], is_mesh, targets.topology) {
                     Ok(handle) => {
-                        note_graphics(shaders, handle, "wires' coverage after the upscale", merged);
+                        note_graphics(shaders, handle, "wires' coverage over the upscale", merged);
                         tracing::info!(?shaders, mesh = is_mesh, build_ms = started.elapsed().as_millis() as u64, "VICTORY_WIRE_OVERLAY: overlay pipeline made");
-                        wire = Some(Arc::new(WireOverlay { handle }));
+                        wire = Some(WireOverlay { handle });
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, ?shaders, "VICTORY_WIRE_OVERLAY: overlay pipeline refused");
@@ -646,8 +660,32 @@ impl MetalPipeline {
             tracing::info!(?shaders, why, writes, inputs = inputs.len(), "VICTORY_WIRE_OVERLAY: a pipeline of conservative rasterization over the scene's targets");
         }
         raster.scene_wire = wire.is_some();
+        // mac (`VICTORY_RAIN_LAYER`; one load without it): the drops' two programs into their layer, made here and not
+        // at the first rain.
+        let mut drops = None;
+        if crate::metal::rain_layer::on()
+            && find("pixel").is_some_and(|ps| crate::rain_drops::changed(&ps.hash))
+        {
+            let started = std::time::Instant::now();
+            let into = crate::metal::rain_layer::targets(&targets).filter(|_| geometry.is_none() && !is_mesh && inputs.is_empty() && !merged);
+            match (into, fragment) {
+                (Some(into), Some(fragment)) => match m.render_pipeline(Program::Vertex(&containers[0]), Some(fragment), &into, &[]) {
+                    Ok(p) => {
+                        note_graphics(shaders, p.handle, "raindrops into their layer", merged);
+                        tracing::info!(?shaders, ms = started.elapsed().as_millis() as u64, "VICTORY_RAIN_LAYER: the drops' pipeline into the layer made");
+                        if let Some(ps) = find("pixel") {
+                            crate::rain_drops::drawn(&ps.hash);
+                        }
+                        drops = Some(p.handle);
+                    }
+                    Err(error) => tracing::warn!(%error, ?shaders, "VICTORY_RAIN_LAYER: the drops' pipeline into the layer refused: they stay in the scene"),
+                },
+                _ => tracing::warn!(?shaders, blend = format_args!("{:#x}", targets.blend[0]), "VICTORY_RAIN_LAYER: drops drawn another way stay in the scene"),
+            }
+        }
         Some(count_made(if geometry.is_some() { 3 } else if is_mesh { 2 } else { 1 }, MetalPipeline {
             wire,
+            drops,
             compute: false,
             mesh: is_mesh,
             handle: pipeline.handle,
@@ -666,6 +704,58 @@ impl MetalPipeline {
             rect_inputs,
             static_samplers,
         }))
+    }
+}
+
+/// mac (`VICTORY_MODEL_FADE`, `crate::model_fade`): a pipeline's form for draws under a mask over a quad of pixels: the
+/// same programs and state, with the pixel program that discards the pixels left out.
+pub(crate) struct FadePipeline {
+    pub(crate) plain: MetalPipeline,
+    /// Its pull variant; there is one where the pipeline itself has one (else a whole draw and a masked one of the same
+    /// model would take different ways to its places).
+    pub(crate) pull: Option<PullPipeline>,
+    /// The byte of the mask in its pixel program's arguments, for a pipeline with colour targets (whose masks are asked
+    /// again at the submission, `Stream::masked`).
+    pub(crate) mask_at: Option<usize>,
+}
+
+impl FadePipeline {
+    /// The form of `base`, made of `shaders` and `g`; `pulled`: `base` has a pull variant. The error says why there is none.
+    pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, base: &MetalPipeline, pulled: bool) -> Result<FadePipeline, String> {
+        let g = g.ok_or("no graphics state")?;
+        if base.compute || base.geometry.is_some() || base.wire.is_some() || base.drops.is_some() || base.light_tiles || !base.rect_inputs.is_empty() {
+            return Err("a pipeline drawn another way (rectangles, wires, raindrops, lamps)".into());
+        }
+        if g.samples.Count > 1 {
+            return Err("several samples a pixel".into());
+        }
+        // (A linked pair's pixel program is translated with its mesh program: it has no translation of this kind.)
+        if let Some(ms) = shaders.iter().find(|s| s.stage == "mesh")
+            && !base.stages.first().is_some_and(|(s, _)| Arc::ptr_eq(s, ms))
+        {
+            return Err("a linked pair of programs".into());
+        }
+        let pixel = match shaders.iter().find(|s| s.stage == "pixel") {
+            Some(ps) => ps.translate_faded()?,
+            None => super::fade_program(),
+        };
+        let mut with: Vec<Arc<Shader>> = shaders.iter().filter(|s| s.stage != "pixel").cloned().collect();
+        with.push(pixel);
+        let plain = MetalPipeline::new(&with, Some(g)).ok_or("the pipeline was refused")?;
+        let pull = match pulled {
+            true => Some(PullPipeline::new(&with, Some(g), &plain).ok_or("its pull variant was refused")?),
+            false => None,
+        };
+        let code = victory_shader::native::RootType::Other(victory_shader::emit::USER_QUAD_MASK);
+        let stage = plain.stages.iter().position(|(_, v)| *v == Visibility::Pixel).ok_or("no pixel stage")?;
+        let (user_at, dwords, _) = crate::list::metal::merged_layout(&plain, stage);
+        let word = plain.stages[stage].0.translated().and_then(|t| t.host.user_data.iter().find(|u| u.root == code)).ok_or("no mask in its user data")?;
+        if u64::from(word.index) >= dwords {
+            return Err("its arguments hold no mask".into());
+        }
+        // (By the pipeline, as `make::Pending::depth_alone` tells a depth pass.)
+        let mask_at = (g.targets.NumRenderTargets != 0).then_some(user_at as usize + word.index as usize * 4);
+        Ok(FadePipeline { plain, pull, mask_at })
     }
 }
 
@@ -1043,6 +1133,7 @@ impl PullPipeline {
             threads: compute.threads,
             depth: 0,
             wire: None,
+            drops: None,
             raster: Raster::default(),
             layout,
             stages: vec![(pull, Visibility::All)],
@@ -1234,6 +1325,7 @@ fn pull_compute(name: &str, pulled: &super::Pulled, m: &crate::metal::Metal) -> 
         threads: p.threads,
         depth: 0,
         wire: None,
+        drops: None,
         raster: Raster::default(),
         layout,
         stages: vec![(pulled.compute.clone(), Visibility::All)],

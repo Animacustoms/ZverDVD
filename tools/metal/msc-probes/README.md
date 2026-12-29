@@ -8,10 +8,11 @@ HLSL in `hlsl/` is compiled with D3DMetal's dxcompiler (through the `dxc-d3dmeta
 WINE=<crossover wine> VICTORY_HELPER_DXC=<dxc-d3dmetal> tools/metal/msc-probes/run.sh [typed] [fold] [mesh] [stages] [samplers]
 SHOW_REFLECTION=1 ...      # prints the static-sampler shader's reflection JSON
 DUMP=1 ... typed           # prints the first words the typed reads returned
-tools/metal/msc-probes/run.sh fold    # needs neither WINE nor DXC: only cargo and a converter
+tools/metal/msc-probes/run.sh fold integer    # need neither WINE nor DXC: only cargo and a converter
 ```
 
 - `fold` (probe 2b): the emitter's own typed-gap DXIL (`victory_shader::emit::Options::typed_gap`, `VICTORY_METAL_TYPED_FOLD=1`), made by `tools/metal/msc-smoke typed`, through the converter and on the GPU, on texture buffer views folded the way `identity::make_buffer_view` folds them (the view starts at the aligned offset below the title's view, its width is the gap plus the elements). It reads typed elements and a typed view's size as data, and writes typed elements, in 1-, 2-, 4-, 8- and 16-byte formats at ten offsets each; a second pass leaves the gap out of the shader and only in the entry's metadata (the converter's misalignment field) to show whether the converter honours it.
+- `integer`: the read `Options::typed_integer` makes (`VICTORY_TYPED_INTEGER=1`: one integer load, whatever the view's format) against the one that asks the view-stride table for the format's kind and branches. Both read the same views, read-only and unordered, in the 41 formats the game may ask for (`texel::format`), under the converter masks and the GPU family the game runs with, from odd starts, past the end, over bits a conversion would show itself on (signalling NaNs, denormals, both zeros). For each mask it says THE SAME BITS, UNLIKE, or NO ANSWER where a run failed or the control (the same read one element further) went unseen. A format Metal makes no view of is named and left out; reads past the end are counted apart under the masks without bounds checks.
 - `mesh` (probe 7): a DXC mesh stage (`numthreads(64)`) and pixel stage, converted with the root signature flags the game uses for graphics (0xc01) and compute's (0xc00), the mesh stage's reflection (`IRShaderReflectionCopyMeshInfo`) read, a mesh pipeline made and drawn with the reflected threadgroup size and, as controls, with 32 and 128 threads.
 
 Knobs used to rule out other encodings of the typed-buffer misalignment: `FIELD_SHIFT`, `FIELD_BYTES`, `NO_VIEW_ID`, `NO_TYPED_BIT`, `VA_BASE`, `MSC_COMPAT`.

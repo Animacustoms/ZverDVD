@@ -1,8 +1,8 @@
 import Foundation
 
 /// What this Mac can carry, by its chip and its memory, and what the main window offers it. The owner's decisions of
-/// 27 December 2026: three levels; no buttons that are of no use to a Mac; "Quality" offered to no Mac with less than 32 GB
-/// and to none without a Max chip; a Pro with 16 or 18 GB is of the base level, which has "Recommended" and
+/// 27 December 2026: three levels; no buttons that are of no use to a Mac; "Ultra" and "Quality" offered to no Mac with less than 32 GB
+/// and to none without a Max chip; a Pro with 16 or 18 GB is of the base level, which has "Balanced" and
 /// "Speed"; "Speed" is on every Mac without exception (28 December); and all of it, on any Mac, in Advanced.
 public struct MacLevel: Equatable, Sendable {
     /// (The highest first.)
@@ -35,13 +35,13 @@ public struct MacLevel: Equatable, Sendable {
 
     public enum Part: CaseIterable, Sendable { case render, output, benchmark }
 
-    /// The modes of the base level, and of any Mac that is not known.
+    /// The modes of the base level, of the one above it, and of any Mac that is not known.
     static let baseModes: [PlayMode] = [.play, .speed]
 
     /// The one place that says which level is offered what.
     static let offers: [Tier: Offer] = [
         .max: Offer(memory: 32, modes: PlayMode.allCases, parts: Set(Part.allCases)),
-        .pro: Offer(memory: 24, modes: [.play, .pro, .speed], parts: []),
+        .pro: Offer(memory: 24, modes: baseModes, parts: []),
         .base: Offer(memory: 0, modes: baseModes, parts: []),
     ]
 

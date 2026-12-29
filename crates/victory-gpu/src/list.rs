@@ -1729,7 +1729,8 @@ extern "system" fn depth_order(this: This, first: u64, second: u64) {
 
 /// `OMSetSampleMaskX(mask)`, 0x470 in newer lists (the console SDK's
 /// name): a sample mask over a quad of pixels. shortcut: ignored (every
-/// sample written; see [`NEWER_METHODS`]). mac: its argument logged with
+/// sample written; see [`NEWER_METHODS`]), but with `VICTORY_MODEL_FADE=1`
+/// on Metal (`crate::model_fade`). mac: its argument logged with
 /// `VICTORY_DEPTH_TOUCH_LOG=1` (`crate::depth_touch`), counted per list
 /// with the draws under it with `VICTORY_MASK_COUNT=1` (`crate::mask_count`),
 /// and masks that leave samples out counted with `VICTORY_SYNC_CENSUS=1`.
@@ -1737,6 +1738,10 @@ extern "system" fn depth_order(this: This, first: u64, second: u64) {
 extern "system" fn sample_mask_x(this: This, mask: u64) {
     if crate::mask_count::on() {
         crate::mask_count::mask(this, mask);
+    }
+    #[cfg(windows)]
+    if crate::model_fade::on() {
+        metal::quad_mask(this, crate::model_fade::asked(mask));
     }
     if crate::depth_touch::on() {
         crate::depth_touch::raw(crate::depth_touch::Kind::Method470, this, mask, 0);
@@ -2403,6 +2408,9 @@ pub(crate) mod chain_places;
 // mac: whether a frame's beginning touches what the end of the one before uses (`VICTORY_FRAME_SEAM`, log only).
 #[cfg(windows)]
 pub(crate) mod frame_seam;
+// mac: which compute between two passes could stand beside other compute (`VICTORY_COMPUTE_MOVES`, log only).
+#[cfg(windows)]
+pub(crate) mod moves;
 // mac: into which textures the title's programs do atomic operations (`VICTORY_ATOMIC_TEXTURES=1`, log only).
 #[cfg(windows)]
 pub(crate) mod atomic_textures;

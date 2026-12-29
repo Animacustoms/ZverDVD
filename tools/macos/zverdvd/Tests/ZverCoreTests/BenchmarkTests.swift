@@ -133,8 +133,10 @@ final class BenchmarkWatchTests: XCTestCase {
 
     func testItClosesAGameThatDoesNotBegin() {
         var w = BenchmarkWatch(started: 1000)
-        XCTAssertEqual(w.step(now: 1299, log: BenchmarkLog()), .go)
-        XCTAssertEqual(w.step(now: 1300, log: BenchmarkLog()), .close(.notStarted))
+        XCTAssertEqual(w.step(now: 1899, log: BenchmarkLog()), .go)
+        XCTAssertEqual(w.step(now: 1900, log: BenchmarkLog()), .close(.notStarted("")))
+        let log = read(["2026-12-22T10:00:00.000000Z  INFO x: rush: waiting: for the world to load (3 s of the 300 s it may wait)"])
+        XCTAssertEqual(w.step(now: 1900, log: log), .close(.notStarted("for the world to load (3 s of the 300 s it may wait)")))
     }
 
     func testItClosesAScenarioThatStandsStill() {
@@ -148,15 +150,15 @@ final class BenchmarkWatchTests: XCTestCase {
         XCTAssertEqual(w.step(now: 529.5, log: log), .close(.stalled))
     }
 
-    /// A slow Mac whose scenario moves on goes over 11 minutes, and not over 20.
-    func testASlowRunThatMovesHasTwentyMinutes() {
+    /// A slow Mac whose scenario moves on goes over 11 minutes, and not over 40.
+    func testASlowRunThatMovesHasFortyMinutes() {
         var w = BenchmarkWatch(started: 0)
         var log = read(begun)
-        for s in stride(from: 100.0, to: 1200, by: 60) {
+        for s in stride(from: 100.0, to: 2400, by: 60) {
             log.read("2026-12-22T10:00:01.000000Z  INFO x: Rush hour t=\(s / 10) wall=1")
             XCTAssertEqual(w.step(now: s, log: log), .go)
         }
-        XCTAssertEqual(w.step(now: 1200, log: log), .close(.tooLong))
+        XCTAssertEqual(w.step(now: 2400, log: log), .close(.tooLong))
     }
 
     func testAGameWithoutTheScenarioIsClosedAtOnce() {
@@ -175,10 +177,11 @@ final class BenchmarkWatchTests: XCTestCase {
         guard case .success = BenchmarkWatch.outcome(log: log, closed: nil, exit: 15) else { return XCTFail("no result") }
     }
 
-    /// The game's own words for a scenario that did not begin mean the save's note, not a failed scene.
+    /// The game's own words for a scenario that did not begin are shown with it, and it is no failed scene.
     func testGivenUpByTheGame() {
-        let log = read(["2026-12-22T10:00:00.000000Z ERROR x: rush: failed did not arm in 90 s from the interpreter's first pass: the world to load"])
-        XCTAssertEqual(BenchmarkWatch.outcome(log: log, closed: nil, exit: 3), .failure(.notStarted))
+        let log = read(["2026-12-22T10:00:00.000000Z ERROR x: rush: failed did not arm in 300 s from the interpreter's first pass: the world to load"])
+        XCTAssertEqual(BenchmarkWatch.outcome(log: log, closed: nil, exit: 3),
+                       .failure(.notStarted("did not arm in 300 s from the interpreter's first pass: the world to load")))
     }
 
     func testTheRunsVariables() {
@@ -186,7 +189,7 @@ final class BenchmarkWatchTests: XCTestCase {
             [("VICTORY_DATA_DIR", "Z:\\own"), ("VICTORY_RUSH", "0"), ("VICTORY_KEYS", ""), ("VICTORY_OUTPUT", "1280x720")], data: "Z:\\copy"))
         XCTAssertEqual(env["VICTORY_DATA_DIR"], "Z:\\copy")
         XCTAssertEqual(env["VICTORY_OUTPUT"], "1280x720")
-        XCTAssertEqual(env["VICTORY_KEYS"], "menu:Enter")
+        XCTAssertEqual(env["VICTORY_KEYS"], "menu:Enter:3:200")
         for (k, v) in Benchmark.switches { XCTAssertEqual(env[k], v) }
     }
 }

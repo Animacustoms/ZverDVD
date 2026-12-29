@@ -10,7 +10,7 @@ final class BenchmarkRun {
         case before
         case running(String)
         case finished(BenchmarkResult)
-        case failed(title: String, why: String, needsSave: Bool)
+        case failed(title: String, why: String)
     }
 
     /// Why the test cannot be started now, and what it would copy.
@@ -91,7 +91,7 @@ final class BenchmarkRun {
         case .failure(let e):
             var why = "\(e)"
             if case BenchmarkCopy.Problem.failed(let w) = e { why = w }
-            phase = .failed(title: t("bench.did_not_start"), why: t("bench.blocked.folder", why), needsSave: false)
+            phase = .failed(title: t("bench.did_not_start"), why: t("bench.blocked.folder", why))
         case .success(let path):
             copy = path
             // (Closed meanwhile by the person: nothing was started.)
@@ -166,7 +166,7 @@ final class BenchmarkRun {
         // (No log: the script itself refused; its last words say why.)
         if closed == nil, log.commit == nil {
             let words = model.output.last { $0.hasPrefix("forjavi-play:") } ?? ""
-            phase = .failed(title: t("bench.did_not_start"), why: t("bench.fail.launch", words), needsSave: false)
+            phase = .failed(title: t("bench.did_not_start"), why: t("bench.fail.launch", words))
         } else {
             show(BenchmarkWatch.outcome(log: log, closed: closed, exit: exit))
         }
@@ -180,14 +180,15 @@ final class BenchmarkRun {
         case .failure(let f):
             let (title, why): (String, String) = switch f {
             case .notApplied(let words): ("bench.did_not_start", t("bench.fail.not_applied", words))
-            case .notStarted: ("bench.did_not_start", t("bench.fail.not_started"))
+            case .notStarted(let words):
+                ("bench.did_not_start", t("bench.fail.not_started") + (words.isEmpty ? "" : " " + t("bench.fail.game_said", words)))
             case .stalled: ("bench.no_result", t("bench.fail.stalled"))
             case .tooLong: ("bench.no_result", t("bench.fail.too_long"))
             case .scenario(let words): ("bench.no_result", t("bench.fail.scenario", words))
             case .gameEnded(let code): ("bench.no_result", t("bench.fail.ended", code))
             case .stopped: ("bench.no_result", t("bench.fail.stopped"))
             }
-            phase = .failed(title: t(title), why: why, needsSave: f == .notStarted)
+            phase = .failed(title: t(title), why: why)
         }
     }
 
@@ -211,10 +212,10 @@ final class BenchmarkRun {
     var version: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?" }
     /// What is set by hand over the profile: such a result is not the profile's.
     var own: Int {
-        // (The first mode without its generated frames has another speed.)
-        if model.settings.playNow { return model.frameGen ? 0 : 1 }
+        // (With generated frames or HDR "Balanced" has another speed.)
+        if model.settings.playNow { return (model.frameGen ? 1 : 0) + (model.hdr ? 1 : 0) }
         return model.settings.flags.count + (model.frameGen && model.settings.frameGen ? 1 : 0) + (model.hdr ? 1 : 0) + (TimeStep.envValue(model.settings.timeStep) == nil ? 0 : 1)
-            + [model.settings.renderSize, model.settings.mipDrop].filter { !$0.isEmpty }.count + (model.settings.console == "series-s" ? 0 : 1)
+            + [model.settings.renderSize, model.settings.mipDrop].filter { !$0.isEmpty }.count + (model.settings.consoleTold == "series-s" ? 0 : 1)
     }
 
     func lines(_ r: BenchmarkResult) -> [BenchmarkReport.Line] {

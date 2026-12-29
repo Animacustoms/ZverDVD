@@ -53,6 +53,12 @@
   "pt-BR": "A luz indireta segue o brilho do céu; três números: ganho, potência e nível mínimo.",
   "uk": "Розсіяне світло йде за яскравістю неба; три числа — підсилення, степінь і найменший рівень."
  },
+ "VICTORY_APU_THREADS": {
+  "ru": "Часть звука игры распаковывают отдельные потоки: 2 — два потока, 0 — выключено.",
+  "en-GB": "Part of the game's sound is decoded by threads of its own; 2: two threads, 0: off.",
+  "pt-BR": "Parte do som do jogo é decodificada por threads próprias; 2: duas threads, 0: desligado.",
+  "uk": "Частину звуку гри розпаковують окремі потоки: 2 — два потоки, 0 — вимкнено."
+ },
  "VICTORY_ARGS_LEAN": {
   "ru": "Аргументы отрисовки готовятся с меньшей работой, результат тот же; 3 — все три ступени.",
   "en-GB": "A draw's arguments are prepared with less work, the result the same; 3: all three steps.",
@@ -143,11 +149,29 @@
   "pt-BR": "A forma da luz das lâmpadas distantes vem de um vetor de mapas cúbicos, como no jogo; 1: ligado.",
   "uk": "Форма світла далеких ліхтарів береться з масиву кубічних карт, як у грі; 1 — увімкнено."
  },
+ "VICTORY_D16S8_BIAS": {
+  "ru": "Сдвиг глубины у поверхностей с 16-битной глубиной считается как на консоли: меньше полос и крапинок; 1 — включено.",
+  "en-GB": "The depth bias of surfaces drawn into 16-bit depth counts as on the console: fewer stripes and specks; 1: on.",
+  "pt-BR": "O deslocamento de profundidade das superfícies com profundidade de 16 bits conta como no console: menos listras e pontos; 1: ligado.",
+  "uk": "Зсув глибини для поверхонь із 16-бітною глибиною рахується як на консолі: менше смуг і цяток; 1 — увімкнено."
+ },
+ "VICTORY_DEPTH_TWIN_GROUPS": {
+  "ru": "Тени от ламп в помещениях не гаснут и не перескакивают при движении камеры; 1 — включено.",
+  "en-GB": "Lamp shadows indoors do not go out or jump as the camera moves; 1: on.",
+  "pt-BR": "As sombras das lâmpadas em interiores não se apagam nem saltam quando a câmera se move; 1: ligado.",
+  "uk": "Тіні від ламп у приміщеннях не гаснуть і не перескакують під час руху камери; 1 — увімкнено."
+ },
  "VICTORY_DESCRIPTOR_AS_DATA": {
   "ru": "Шейдеры, читающие описание ресурса как числа, переводятся точно; 1 — включено.",
   "en-GB": "Shaders that read a resource's descriptor as numbers are translated exactly; 1: on.",
   "pt-BR": "Shaders que leem o descritor de um recurso como números são traduzidos com exatidão; 1: ligado.",
   "uk": "Шейдери, що читають опис ресурсу як числа, перекладаються точно; 1 — увімкнено."
+ },
+ "VICTORY_DSP_LOUD": {
+  "ru": "Эхо громких звуков, например взрывов, не усиливается вдвое; 1 — включено.",
+  "en-GB": "The echo of loud sounds, such as explosions, is not made twice as loud; 1: on.",
+  "pt-BR": "O eco de sons altos, como explosões, não é dobrado em volume; 1: ligado.",
+  "uk": "Відлуння гучних звуків, як-от вибухів, не підсилюється вдвічі; 1 — увімкнено."
  },
  "VICTORY_DSTORAGE_BATCH": {
   "ru": "Порядок чтения пачек данных с диска; oldest — первой идёт та, что игра запросила раньше.",
@@ -172,6 +196,12 @@
   "en-GB": "Disk reads that were held back keep the order in which the game asked for them; 1: on.",
   "pt-BR": "Leituras de disco que foram retidas mantêm a ordem em que o jogo as pediu; 1: ligado.",
   "uk": "Читання з диска, які довелося притримати, зберігають чергу, у якій їх просила гра; 1 — увімкнено."
+ },
+ "VICTORY_DSTORAGE_PRIORITY": {
+  "ru": "Подгрузка мира уступает ядра задачам кадра и звуку; normal — обычный приоритет, below — ниже обычного.",
+  "en-GB": "Loading of the world gives way to the frame's work and the sound; normal: normal priority, below: below it.",
+  "pt-BR": "O carregamento do mundo cede os núcleos ao trabalho do quadro e ao som; normal: prioridade normal, below: abaixo dela.",
+  "uk": "Підвантаження світу поступається ядрами задачам кадру та звуку; normal — звичайний пріоритет, below — нижчий."
  },
  "VICTORY_DSTORAGE_REREAD": {
   "ru": "Данные, которые не распаковались, читаются с диска ещё раз, а не останавливают игру; 1 — включено.",
@@ -263,6 +293,12 @@
   "pt-BR": "O arredondamento de números de meia precisão para o mais próximo é feito do jeito curto; 1: ligado.",
   "uk": "Округлення чисел половинної точності до найближчого виконується коротким способом; 1 — увімкнено."
  },
+ "VICTORY_FAR_TREES": {
+  "ru": "Дальние деревья чётче: число от -3 до 0, для 1080p подходит -0.585. Слишком низкое даёт рябь листвы. Пусто — как в игре.",
+  "en-GB": "Sharper far trees: a number from -3 up to 0; -0.585 suits 1080p. Too low and leaves flicker. Empty: as in the game.",
+  "pt-BR": "Árvores distantes mais nítidas: um número de -3 a 0; -0.585 serve para 1080p. Baixo demais, as folhas cintilam. Vazio: como no jogo.",
+  "uk": "Дальні дерева чіткіші: число від -3 до 0, для 1080p підходить -0.585. Занадто низьке дає мерехтіння листя. Порожньо — як у грі."
+ },
  "VICTORY_FAR_TREES_FENCE": {
   "ru": "Шейдеры выбора дальних деревьев ждут свои счётчики, чтобы деревья рисовались верно; 1 — включено.",
   "en-GB": "The shaders that pick far trees wait for their counts, so the trees are drawn right; 1: on.",
@@ -317,6 +353,12 @@
   "pt-BR": "Imitação das regras numéricas do console nos shaders; plain: aritmética comum da GPU, sem imitação.",
   "uk": "Імітація правил чисел консолі в шейдерах; plain — звичайна арифметика відеокарти, без імітації."
  },
+ "VICTORY_FOG_FIX": {
+  "ru": "Убирает в тумане прямоугольники неба прошлого кадра при повороте камеры; 1 — включено.",
+  "en-GB": "Removes rectangles of the previous frame's sky from the fog while the camera turns; 1: on.",
+  "pt-BR": "Remove da neblina retângulos do céu do quadro anterior enquanto a câmera gira; 1: ligado.",
+  "uk": "Прибирає в тумані прямокутники неба попереднього кадру під час повороту камери; 1 — увімкнено."
+ },
  "VICTORY_FRAMEGEN": {
   "ru": "Генерация кадров: между двумя кадрами игры показывается ещё один; mvfg — по векторам движения игры.",
   "en-GB": "Frame generation: one more picture is shown between two game frames; mvfg: from the game's motion vectors.",
@@ -328,6 +370,18 @@
   "en-GB": "Removes the doubled edge of the shadow under the car in generated pictures; 1: on.",
   "pt-BR": "Remove a borda duplicada da sombra sob o carro nos quadros gerados; 1: ligado.",
   "uk": "Прибирає двоїння краю тіні під машиною у згенерованих кадрах; 1 — увімкнено."
+ },
+ "VICTORY_FRAMEGEN_EVEN": {
+  "ru": "Если кадр игры пришёл раньше срока, сделанный кадр не пропадает, а показывается чуть позже; 1 — включено.",
+  "en-GB": "When a game frame comes early, the generated picture is not dropped but shown a little later; 1: on.",
+  "pt-BR": "Quando um quadro do jogo chega cedo, o quadro gerado não é descartado, só aparece um pouco depois; 1: ligado.",
+  "uk": "Якщо кадр гри прийшов раніше, згенерований кадр не зникає, а показується трохи пізніше; 1 — увімкнено."
+ },
+ "VICTORY_FRAMEGEN_HITCH": {
+  "ru": "Сильно опоздавший кадр игры показывается сразу, без лишней задержки; 1 — включено.",
+  "en-GB": "A game frame that comes very late is shown at once, with no further hold; 1: on.",
+  "pt-BR": "Um quadro do jogo muito atrasado aparece logo, sem espera extra; 1: ligado.",
+  "uk": "Кадр гри, що сильно запізнився, показується одразу, без зайвої затримки; 1 — увімкнено."
  },
  "VICTORY_FRAMEGEN_PACE": {
   "ru": "Сделанный кадр держится на экране до середины промежутка, чтобы показ был ровным; 1 — полная выдержка.",
@@ -401,6 +455,12 @@
   "pt-BR": "Shaders para grupos de 64: saltos de código seguem como desvios que o grupo todo toma junto; 1: ligado.",
   "uk": "Шейдери для груп по 64: пропуски коду лишаються гілками, які група проходить разом; 1 — увімкнено."
  },
+ "VICTORY_HALVES_LDS_ORDER": {
+  "ru": "Яркость участков картинки считается в том же порядке, что на консоли; список программ через запятую.",
+  "en-GB": "The brightness of parts of the picture is computed in the console's order; a list of programs, by commas.",
+  "pt-BR": "O brilho das partes da imagem é calculado na mesma ordem do console; lista de programas separados por vírgulas.",
+  "uk": "Яскравість ділянок картинки рахується в тому самому порядку, що на консолі; список програм через кому."
+ },
  "VICTORY_HALVES_LDS_ROUNDS": {
   "ru": "Шейдеры для групп по 64: общая память группы упорядочивается между витками цикла; 1 — включено.",
   "en-GB": "Shaders for groups of 64: the group's shared memory is kept in order across loop rounds; 1: on.",
@@ -472,6 +532,12 @@
   "en-GB": "A thread starts updating resource tables itself, without waiting for helpers; 1: on.",
   "pt-BR": "A thread começa ela mesma a atualizar as tabelas de recursos, sem esperar ajudantes; 1: ligado.",
   "uk": "Оновлення таблиць ресурсів потік починає сам, не чекаючи на помічників; 1 — увімкнено."
+ },
+ "VICTORY_HEAP_SYNC_PRIORITY": {
+  "ru": "Помощники сверки описателей получают ядро раньше, чтобы поток кадра меньше их ждал; high — включено.",
+  "en-GB": "The threads that help check the descriptors get a core sooner, so the frame waits less for them; high: on.",
+  "pt-BR": "As threads que ajudam a conferir os descritores recebem um núcleo antes, e o quadro espera menos por elas; high: ligado.",
+  "uk": "Помічники звіряння описувачів отримують ядро раніше, щоб потік кадру менше на них чекав; high — увімкнено."
  },
  "VICTORY_HEAP_SYNC_TYPED": {
   "ru": "Запоминаются и описания буферов, читаемых как текстуры; 1 — включено.",
@@ -1025,6 +1091,18 @@
   "pt-BR": "Passes de desenho pequenos são divididos em blocos de 16x16 pixels; 1: ligado.",
   "uk": "Малі проходи малювання діляться на плитки 16x16 точок; 1 — увімкнено."
  },
+ "VICTORY_METAL_TILE_KINDS": {
+  "ru": "Три вида крупных проходов рисования делятся на плитки 16x16 точек; 1 — включено при 1280x720, дальше через запятую — другие размеры (съёмка 28.12.2026 на M1 Max).",
+  "en-GB": "Three kinds of large render passes are cut into tiles of 16x16 pixels; 1: on at 1280x720, and after it, by commas, other sizes (surveyed on an M1 Max, 28 December 2026).",
+  "pt-BR": "Três tipos de passes de desenho grandes são divididos em blocos de 16x16 pixels; 1: ligado em 1280x720 e, depois, separados por vírgulas, outros tamanhos (medidos em um M1 Max, 28/12/2026).",
+  "uk": "Три види великих проходів малювання діляться на плитки 16x16 точок; 1 — увімкнено при 1280x720, далі через кому — інші розміри (знято 28.12.2026 на M1 Max)."
+ },
+ "VICTORY_METAL_TILE_SURVEY": {
+  "ru": "Прибор: сравнивает размеры плиток у проходов рисования и пишет их время в журнал. Для игры не нужен; 1 — включено.",
+  "en-GB": "An instrument: tries tile sizes for the render passes and logs their time. Not for playing; 1: on.",
+  "pt-BR": "Instrumento: testa tamanhos de bloco nos passes de desenho e registra o tempo. Não é para jogar; 1: ligado.",
+  "uk": "Прилад: порівнює розміри плиток у проходах малювання й пише їхній час у журнал. Для гри не потрібен; 1 — увімкнено."
+ },
  "VICTORY_METAL_UNORM_CLEARS": {
   "ru": "Целые числа при очистке нормализованной текстуры записываются как её биты; 1 — включено.",
   "en-GB": "Whole numbers cleared into a normalised texture are written as its bits; 1: on.",
@@ -1193,6 +1271,12 @@
   "pt-BR": "Cadeias longas de comparações de um número com constantes nos shaders viram uma tabela; 1: ligado.",
   "uk": "Довгі ланцюжки порівнянь числа зі сталими в шейдерах замінюються таблицею; 1 — увімкнено."
  },
+ "VICTORY_ONE_TIME_DRAWS": {
+  "ru": "То, что игра рисует лишь один раз (кожа и татуировки персонажа при загрузке, таблицы отражений), ждёт свой шейдер, а не пропускается; 1 — включено.",
+  "en-GB": "What the game draws only once (a character's skin and tattoos as they load, the tables of reflections) waits for its shader and is not left out; 1: on.",
+  "pt-BR": "O que o jogo desenha uma só vez (pele e tatuagens do personagem ao carregar, tabelas de reflexos) espera pelo seu shader em vez de ser pulado; 1: ligado.",
+  "uk": "Те, що гра малює лише один раз (шкіра й татуювання персонажа під час завантаження, таблиці відбиттів), чекає на свій шейдер, а не пропускається; 1 — увімкнено."
+ },
  "VICTORY_OUTPUT": {
   "ru": "Размер картинки, которую выводит игра; значение — ширина и высота в точках.",
   "en-GB": "The size of the picture the game puts out; the value: width and height in pixels.",
@@ -1270,6 +1354,12 @@
   "en-GB": "A picture read by its address shows what the graphics chip drew there: reflections need it; 1: on.",
   "pt-BR": "Uma imagem lida pelo endereço mostra o que a GPU desenhou ali: os reflexos precisam disso; 1: ligado.",
   "uk": "Читання зображення за його адресою бачить те, що намалювала відеокарта: потрібно відбиттям; 1 — увімкнено."
+ },
+ "VICTORY_POOL_PRIORITY": {
+  "ru": "Рабочие потоки игры держат приоритет, macOS не снижает его за время работы; fixed — включено.",
+  "en-GB": "The game's worker threads keep their priority, macOS does not lower it while they run; fixed: on.",
+  "pt-BR": "As threads de trabalho do jogo mantêm a prioridade, o macOS não a reduz enquanto rodam; fixed: ligado.",
+  "uk": "Робочі потоки гри тримають пріоритет, macOS не знижує його за час роботи; fixed — увімкнено."
  },
  "VICTORY_PRESENT_COMPOSITE": {
   "ru": "Слой интерфейса игры накладывается поверх основной картинки; 1 — включено.",
@@ -1373,6 +1463,12 @@
   "pt-BR": "A potência 1,5 nos shaders é feita pela raiz recíproca, uma operação da GPU; 1: ligado.",
   "uk": "Степінь 1,5 в шейдерах обчислюється через обернений корінь, однією командою відеокарти; 1 — увімкнено."
  },
+ "VICTORY_SAMPLER_SECOND_BIAS": {
+  "ru": "Резкость текстур: учитывается второй сдвиг уровня детализации, заданный игрой; нужен флаг 8 в VICTORY_METAL_MSC_FLAGS; 1 — включено.",
+  "en-GB": "Sharper textures: the game's second shift of the level of detail counts too; needs flag 8 in VICTORY_METAL_MSC_FLAGS; 1: on.",
+  "pt-BR": "Texturas mais nítidas: o segundo deslocamento do nível de detalhe definido pelo jogo também conta; precisa da flag 8 em VICTORY_METAL_MSC_FLAGS; 1: ligado.",
+  "uk": "Різкість текстур: враховується другий зсув рівня деталізації, заданий грою; потрібен прапорець 8 у VICTORY_METAL_MSC_FLAGS; 1 — увімкнено."
+ },
  "VICTORY_SHADER_CLEAN": {
   "ru": "Чистка переведённых шейдеров: убирается лишний код, результат тот же; 1 — включено.",
   "en-GB": "Clean-up of translated shaders: needless code is removed, the result the same; 1: on.",
@@ -1384,6 +1480,12 @@
   "en-GB": "Which clean-up passes of shaders are on; the value: the sum of the passes' numbers.",
   "pt-BR": "Quais passes de limpeza de shaders estão ligados; o valor: a soma dos números dos passes.",
   "uk": "Які проходи чищення шейдерів увімкнено; значення — сума номерів проходів."
+ },
+ "VICTORY_SHADER_F16_CONST": {
+  "ru": "Встроенные числа 16-битных вычислений читаются в шейдерах верно: меняет дальние деревья, стекло и волосы; 1 — включено.",
+  "en-GB": "Built-in numbers of 16-bit arithmetic are read correctly in shaders: changes distant trees, glass and hair; 1: on.",
+  "pt-BR": "Os números embutidos da aritmética de 16 bits são lidos corretamente nos shaders: muda as árvores distantes, o vidro e o cabelo; 1: ligado.",
+  "uk": "Вбудовані числа 16-бітних обчислень читаються в шейдерах правильно: змінює далекі дерева, скло й волосся; 1 — увімкнено."
  },
  "VICTORY_SHADER_OPT": {
   "ru": "Четыре соседних чтения из буфера в шейдере объединяются в одно; 64 — номер этого улучшения.",
@@ -1463,6 +1565,12 @@
   "pt-BR": "Os slots de tabela que apontam para um recurso vazio usam um valor já calculado, sem refazer; 1: ligado.",
   "uk": "Комірки таблиць із порожнім ресурсом заповнюються готовим значенням, без нового розрахунку; 1 — увімк."
  },
+ "VICTORY_SOUND_SSE": {
+  "ru": "Распаковка звука игры и эхо считаются по нескольку чисел за раз, выходные данные те же до бита; 1 — включено.",
+  "en-GB": "The game's sound is decoded, and its echo computed, several numbers at a time, the samples the same to the bit; 1: on.",
+  "pt-BR": "O som do jogo é decodificado, e o eco calculado, vários números por vez, com as mesmas amostras bit a bit; 1: ligado.",
+  "uk": "Розпакування звуку гри й відлуння рахуються по кілька чисел за раз, вихідні дані ті самі до біта; 1 — увімкнено."
+ },
  "VICTORY_SPILL_SHADERS": {
   "ru": "Шейдеры игры хранятся на диске, пока не понадобятся, и не занимают память; 1 — включено.",
   "en-GB": "The game's shaders are kept on disk until they are needed and take no memory meanwhile; 1: on.",
@@ -1493,6 +1601,12 @@
   "pt-BR": "Zona morta dos analógicos: pequenos desvios do centro não contam; 0.15: fração do curso do analógico.",
   "uk": "Мертва зона стіків геймпада: малі відхилення від центру не враховуються; 0.15 — частка ходу стіка."
  },
+ "VICTORY_SUN_EVERY_PIXEL": {
+  "ru": "Тень солнца считается для каждой точки, а не через одну: меньше зубцов на краях. Может стоить немного fps. Ни в одном режиме не включено; 1 — включить.",
+  "en-GB": "The sun's shadow is worked out for every pixel, not every other one: fewer teeth at the edges. May cost a little fps. Off in every mode; 1: on.",
+  "pt-BR": "A sombra do sol é calculada para cada pixel, e não um sim e outro não: menos serrilhado nas bordas. Pode custar um pouco de fps. Desligado em todos os modos; 1: ligado.",
+  "uk": "Тінь сонця рахується для кожної точки, а не через одну: менше зубців на краях. Може коштувати трохи fps. У жодному режимі не ввімкнено; 1 — увімкнути."
+ },
  "VICTORY_TEXTURE_BACK": {
   "ru": "Текстуры перечисленных размеров, нарисованные видеокартой, копируются в память игры для её кода.",
   "en-GB": "Textures of the listed sizes that the graphics chip drew are copied into game memory for the game's code.",
@@ -1522,6 +1636,12 @@
   "en-GB": "The game's separate compute queue beside its drawing; 0: off.",
   "pt-BR": "A fila de cálculo separada do jogo ao lado do desenho; 0: desligada.",
   "uk": "Окрема черга обчислень гри поруч із малюванням; 0 — вимкнено."
+ },
+ "VICTORY_TITLE_SET": {
+  "ru": "Настройки самой игры, имя=значение через запятую. frame_rate_limit=60: до 60 своих кадров в секунду; frame_rate_limit=30 — как на консоли. Быстрее от этого Mac не станет. Своё значение заменяет всю строку: меняя другую настройку, оставьте в ней и frame_rate_limit.",
+  "en-GB": "The game's own settings, name=value by commas. frame_rate_limit=60: up to 60 frames of its own a second; frame_rate_limit=30: as on the console. The Mac gets no faster by it. A value of yours replaces the whole line: when you set something else, keep frame_rate_limit in it too.",
+  "pt-BR": "Configurações do próprio jogo, nome=valor separados por vírgulas. frame_rate_limit=60: até 60 quadros próprios por segundo; frame_rate_limit=30: como no console. O Mac não fica mais rápido com isso. O seu valor substitui a linha inteira: ao mudar outra configuração, mantenha também frame_rate_limit.",
+  "uk": "Налаштування самої гри, назва=значення через кому. frame_rate_limit=60: до 60 власних кадрів за секунду; frame_rate_limit=30 — як на консолі. Швидшим Mac від цього не стане. Ваше значення замінює весь рядок: змінюючи інше налаштування, залиште в ньому й frame_rate_limit."
  },
  "VICTORY_TLS_DIRECT": {
   "ru": "Обращения игры к данным потока остаются одной командой процессора вместо вызова функции; 1 — включено.",
@@ -1607,11 +1727,29 @@
   "pt-BR": "O tamanho da janela é o da imagem dentro da moldura, e a moldura não encolhe a imagem; 1: ligado.",
   "uk": "Розмір вікна визначається за зображенням усередині рамки, і рамка не стискає зображення; 1 — увімкнено."
  },
+ "VICTORY_WIND_STEPS": {
+  "ru": "Меньше шагов расчёта ветра, чётное число (у игры 10). Скорость ветра та же, но у домов и за машинами он менее точный. Пусто — как в игре.",
+  "en-GB": "Fewer steps for the wind, an even number (the game takes 10). The wind is as fast, but less exact near buildings and behind cars. Empty: as in the game.",
+  "pt-BR": "Menos passos no cálculo do vento, número par (o jogo usa 10). A velocidade é a mesma, mas perto de prédios e atrás dos carros ele é menos exato. Vazio: como no jogo.",
+  "uk": "Менше кроків розрахунку вітру, парне число (у гри 10). Швидкість вітру та сама, але біля будинків і за машинами він менш точний. Порожньо — як у грі."
+ },
+ "VICTORY_WIRE_OVERLAY": {
+  "ru": "Провода рисуются поверх увеличенной картинки в полном размере и не рвутся на точки; 1 — включено.",
+  "en-GB": "Overhead wires are drawn at full size over the upscaled picture and do not break into dots; 1: on.",
+  "pt-BR": "Os fios aéreos são desenhados em tamanho real sobre a imagem ampliada e não se quebram em pontos; 1: ligado.",
+  "uk": "Дроти малюються поверх збільшеної картинки в повному розмірі й не рвуться на точки; 1 — увімкнено."
+ },
  "VICTORY_XMA_FAST": {
   "ru": "Звук игры декодируется более коротким путём, выходные данные те же до бита; 1 — включено.",
   "en-GB": "The game's sound is decoded a shorter way, the samples the same to the bit; 1: on.",
   "pt-BR": "O som do jogo é decodificado por um caminho mais curto, com as mesmas amostras bit a bit; 1: ligado.",
   "uk": "Звук гри декодується коротшим шляхом, вихідні дані ті самі до біта; 1 — увімкнено."
+ },
+ "VICTORY_XMA_LEAN": {
+  "ru": "Звук игры берётся на декодирование без лишних копий и выделений памяти, выходные данные те же до бита; 1 — включено.",
+  "en-GB": "The game's sound is taken to its decoder without needless copies and allocations, the samples the same to the bit; 1: on.",
+  "pt-BR": "O som do jogo chega ao decodificador sem cópias nem alocações desnecessárias, com as mesmas amostras bit a bit; 1: ligado.",
+  "uk": "Звук гри береться на декодування без зайвих копій і виділень пам'яті, вихідні дані ті самі до біта; 1 — увімкнено."
  },
  "VICTORY_XMEM_BATCH": {
   "ru": "Отображение страниц памяти игры выполняется рядами страниц, а не по одной; 1 — включено.",
@@ -1642,5 +1780,23 @@
   "en-GB": "Fast synchronisation of threads in Wine by macOS's own means; 1: on.",
   "pt-BR": "Sincronização rápida de threads no Wine com recursos do próprio macOS; 1: ligado.",
   "uk": "Швидка синхронізація потоків у Wine засобами macOS; 1 — увімкнено."
+ },
+ "WINMAC_TON_POLSTER_MS": {
+  "ru": "Сколько миллисекунд звука Wine держит про запас, чтобы он не прерывался; на столько же звук позже.",
+  "en-GB": "How many milliseconds of sound Wine keeps in reserve so that it does not break up; the sound is later by as much.",
+  "pt-BR": "Quantos milissegundos de som o Wine guarda de reserva para que ele não falhe; o som atrasa o mesmo tanto.",
+  "uk": "Скільки мілісекунд звуку Wine тримає про запас, щоб він не переривався; на стільки ж звук пізніше."
+ },
+ "WINMAC_TON_TAKT": {
+  "ru": "Ровный такт вывода звука в Wine; 1 — по часам, 2 — ещё и с подстройкой под запас.",
+  "en-GB": "An even beat of Wine's sound output; 1: by the clock, 2: also adjusted to the reserve.",
+  "pt-BR": "Ritmo uniforme da saída de som no Wine; 1: pelo relógio, 2: também ajustado à reserva.",
+  "uk": "Рівний такт виведення звуку у Wine; 1 — за годинником, 2 — ще й з підлаштуванням під запас."
+ },
+ "WINMAC_TON_TAKT_RT": {
+  "ru": "Поток, который задаёт такт звука, идёт в macOS в реальном времени и не опаздывает; 1 — включено.",
+  "en-GB": "The thread that keeps the sound's beat runs in real time on macOS and is not late; 1: on.",
+  "pt-BR": "A thread que marca o ritmo do som roda em tempo real no macOS e não atrasa; 1: ligado.",
+  "uk": "Потік, що задає такт звуку, працює в macOS у реальному часі й не запізнюється; 1 — увімкнено."
  }
 }

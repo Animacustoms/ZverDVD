@@ -965,10 +965,16 @@ extern "system" fn present(
     crate::pipeline::compile_max::presented(last_presented().1);
     // mac: the auto-exposure's step (`VICTORY_EXPOSURE_REALTIME`).
     crate::exposure_rate::presented(frame);
+    // mac: `VICTORY_SUN_EVERY_PIXEL`: its 5 s line.
+    #[cfg(windows)]
+    crate::sun_every_pixel::presented();
     // mac: the barriers line's time, with `VICTORY_RECORDING_CHEAP=counts` (else every barrier call looks).
     crate::metal::barrier_stats::presented();
     // mac: `VICTORY_RENDER_SIZE_LOG=1` (`crate::render_size`): its 5 s line.
     crate::render_size::presented(frame);
+    // mac: `VICTORY_WIND_STEPS`: its 5 s line.
+    #[cfg(windows)]
+    crate::wind_steps::presented();
     // mac: the title's visibility queries, a line every 5 s it used one (log only).
     crate::queries::presented();
     // mac: `VICTORY_AB` (`crate::ab`): the frame's lines name the side its

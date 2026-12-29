@@ -34,9 +34,11 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long the scenario may wait to begin, from the interpreter's first
-/// pass ("Rush Hour interpreter active"). In the two runs of 22 December
-/// that began, it took 32 s and 33 s.
-pub const LIMIT: Duration = Duration::from_secs(90);
+/// pass ("Rush Hour interpreter active"). On an M1 Max it took 24 to 51 s in
+/// 184 runs, those that built every shader among them; a slower Mac's first
+/// run has not been timed, and 90 s (the limit till 0.6.0) may be too short
+/// for it (ZverDVD's issue 19).
+pub const LIMIT: Duration = Duration::from_secs(300);
 /// The period of the line.
 pub const EVERY: Duration = Duration::from_secs(5);
 /// Without a readiness check for this long, the title's scripts are said

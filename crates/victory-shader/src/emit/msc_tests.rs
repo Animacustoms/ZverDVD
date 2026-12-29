@@ -128,6 +128,21 @@ fn the_converter_takes_the_typed_gap_programs() {
     }
 }
 
+/// And those `Options::typed_integer` makes, with the gap and without (then
+/// no root SRV is left); the GPU run is `tools/metal/msc-probes/run.sh integer`.
+#[test]
+fn the_converter_takes_the_typed_integer_programs() {
+    for typed_gap in [false, true] {
+        let mac = super::lower::Mac { typed_integer: true, typed_gap, descriptor_as_data: true, ..Default::default() };
+        let l = super::typed_buffer_tests::read_lowered_with(true, true, mac);
+        if !installed() {
+            return;
+        }
+        let made = msc::convert(&l.dxil, STAGE_COMPUTE, 0xc00, root_params(&l).into_iter(), &[], &[], false).unwrap_or_else(|e| panic!("gap {typed_gap}: {e}"));
+        assert_eq!(made.threads, Some([32, 1, 1]), "gap {typed_gap}");
+    }
+}
+
 /// The converter takes a mesh program's compute form (`Options::mesh_pull`,
 /// `VICTORY_METAL_MESH_PULL`) with the draw's record as a root SRV and the
 /// scratch ring as a root UAV, reflecting the mesh program's thread group,

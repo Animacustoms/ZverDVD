@@ -147,6 +147,28 @@ fn a_pq_layer_shows_the_hdr10_plane_as_it_is_and_brings_sdr_to_it() {
     }
 }
 
+/// mac (`VICTORY_HDR_LAYER_WHITE=100`): the title's HDR10 plane, an SDR
+/// picture and the interface come out at 100 of 203 of their light, SDR white
+/// at 100 nits (code 520), and one pass is still what two give.
+#[test]
+fn a_pq_layer_with_a_white_of_its_own_has_everything_brought_to_it() {
+    let Some(m) = bridge("a_pq_layer_with_a_white_of_its_own_has_everything_brought_to_it") else { return };
+    if std::env::var("VICTORY_METAL_PRESENT_SHARP").is_ok_and(|v| v == "0") {
+        println!("SKIPPED a_pq_layer_with_a_white_of_its_own_has_everything_brought_to_it: VICTORY_METAL_PRESENT_SHARP=0");
+        return;
+    }
+    let mut a = bridge::HdrTestArgs { most: 100.0, ..Default::default() };
+    // SAFETY: the entry's struct.
+    unsafe { m.bridge.call(Call::HdrTest, &mut a) };
+    println!("{a:?}");
+    assert_eq!(a.ok, 1, "the passes did not build");
+    assert!(a.scene <= 1 && a.sdr <= 1 && a.ui <= 1, "steps off: {a:?}");
+    assert!(a.one <= 1, "one pass is {} steps off two", a.one);
+    if std::env::var_os("VICTORY_HDR_PAPER_WHITE").is_none() {
+        assert!((519..=521).contains(&a.white), "SDR white is code {}", a.white);
+    }
+}
+
 /// mac (`VICTORY_HDR`): the screen asked is the one the title's window opens
 /// on, and only one with 2.5 times SDR white and more is an HDR one.
 #[test]
@@ -1941,14 +1963,16 @@ const DRAW_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-ps.d
 const DRAW_MS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-ms.dxil"));
 
 /// mac (`VICTORY_WIRE_OVERLAY`, `wire_overlay`): draw-test.hlsl's triangle, kept as a wire's draw is, is
-/// drawn again after an "upscale" from 32x32 to 64x64 with the library's coverage fragment program in
-/// place of a pixel program (the overlay pipeline is made, the coverage pass and the resolve run with no
-/// error), and the white output is darkened toward the wire colour where the triangle is not behind the
+/// drawn again for a view of 32x32 into the wires' two targets of 64x64, with the library's coverage
+/// fragment program in place of a pixel program (the overlay pipeline is made, the pass and the resolve run
+/// with no error), and put over a white output, which is darkened where the triangle is not behind the
 /// scene depth (cleared to the far plane of a reversed depth). Then with the depth cleared to the near
 /// plane: the triangle is behind the scene everywhere and the output stays white, which a depth texture
-/// that read as zeros would not give (a wire seen through a wall). Both once more over an output of RGB9E5
-/// packed in R32Uint, as the title's output is in the game: the resolve's other kernel unpacks, darkens and
-/// packs it, to the same value within the format's step, and leaves the word as it was where no wire is.
+/// that read as zeros would not give (a wire seen through a wall). Then once more with no pass of wires
+/// before: nothing is put over it, as the wires were taken by the output before. All over an output of
+/// RGB9E5 packed in R32Uint too, as the title's output is in the game: the resolve's other kernel unpacks,
+/// darkens and packs it, to the same value within the format's step, and leaves the word as it was where
+/// no wire is.
 #[cfg(victory_dxc_metal)]
 #[test]
 fn a_wire_draw_is_drawn_again_over_the_upscaled_output_and_darkens_it() {
@@ -1986,8 +2010,11 @@ fn a_wire_draw_is_drawn_again_over_the_upscaled_output_and_darkens_it() {
         [(v & 511) as f32 * scale, (v >> 9 & 511) as f32 * scale, (v >> 18 & 511) as f32 * scale]
     };
     assert_eq!(unpacked(WHITE_RGB9E5), [1.0; 3]);
+    let textures = [format::mtl::R16_FLOAT, format::mtl::R32_FLOAT].map(|f| m.texture(wire_overlay::target(f, [64, 64])).expect("the wires' targets").handle);
     let mut float_middle = 0.0;
-    for (packed, scene_depth, darkened) in [(false, 0.0, true), (false, 1.0, false), (true, 0.0, true), (true, 1.0, false)] {
+    // (Whether there is a pass of wires, the scene's depth, whether the output is darkened.)
+    let cases = [(true, 0.0, true), (true, 1.0, false), (false, 0.0, false)];
+    for (packed, (wires, scene_depth, darkened)) in [false, true].into_iter().flat_map(|p| cases.map(|c| (p, c))) {
         let out = if packed { packed_output.handle } else { output.handle };
         let mut s = Stream::default();
         // The output white; the depth at the far plane (reversed: 0), then at the near one.
@@ -2001,21 +2028,16 @@ fn a_wire_draw_is_drawn_again_over_the_upscaled_output_and_darkens_it() {
         s.pass(&[], Some((stream::Attachment { texture: depth.handle, load: 1, ..Default::default() }, scene_depth)), None, (32, 32), 1, 1);
         s.end_pass();
         s.barrier();
-        let mut draw = Stream::default();
-        draw.draw(3, 0, 3, 1, 0);
-        let target = wire_overlay::Target {
-            dst: out,
-            depth_resource_id: depth.resource_id,
-            input: [32, 32],
-            output: [64, 64],
-            jitter: [0.0; 2],
-            reversed: true,
-            near: 0.1,
-        };
-        let viewports = [[0.0, 0.0, 32.0, 32.0, 0.0, 1.0]];
-        let items = [wire_overlay::Item { pipeline: overlay, raster: Default::default(), viewports: &viewports, draw: &draw }];
-        let draws = wire_overlay::record(&mut s, m, &target, &items).expect("something to draw");
-        assert!(matches!(draws, 1 | 4 | 9), "{draws} draws for one wire");
+        let view = wire_overlay::View { input: [32, 32], output: [64, 64], reversed: true, near: 0.1 };
+        if wires {
+            let mut draw = Stream::default();
+            draw.draw(3, 0, 3, 1, 0);
+            let viewports = vec![[0.0, 0.0, 32.0, 32.0, 0.0, 1.0]];
+            let kept = [wire_overlay::Capture { view, pipeline: overlay, raster: Default::default(), viewports, stream: draw }];
+            wire_overlay::record(&mut s, textures, &view, [0.0; 2], &kept, wire_overlay::config());
+        }
+        let upscale = wire_overlay::Upscale { view, jitter: [0.0; 2], depth_resource_id: depth.resource_id };
+        wire_overlay::resolve(&mut s, textures, out, &upscale, wire_overlay::config());
         let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
         assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
         assert_eq!(m.errors(), 0, "a command buffer ended in an error");
@@ -2051,14 +2073,311 @@ fn a_wire_draw_is_drawn_again_over_the_upscaled_output_and_darkens_it() {
         if darkened {
             assert!(middle > 0.0 && middle < 0.6, "the output's middle was not darkened by the wire: red {middle}");
         } else {
-            assert!(middle > 0.95, "a wire behind the scene's depth darkened the output: red {middle}");
+            assert!(middle > 0.95, "a wire behind the scene's depth, or none, darkened the output: red {middle}");
         }
         println!(
-            "{name}: {} output, scene depth {scene_depth}: the output's middle red {middle:.3} after {draws} draws",
+            "{name}: {} output, scene depth {scene_depth}, a pass of wires {wires}: the output's middle red {middle:.3}",
             if packed { "RGB9E5 in R32Uint" } else { "RGBA16Float" }
         );
     }
-    for h in [output.handle, packed_output.handle, depth.handle, overlay] {
+    for h in [output.handle, packed_output.handle, depth.handle, overlay, textures[0], textures[1]] {
+        m.release(h);
+    }
+}
+
+/// mac (`VICTORY_MODEL_FADE`): two models in one place, each a triangle over the whole target that adds 0.25 to it, under
+/// each pair of masks the title sets. Every pixel has 0.25 after both: none was left out by both and none drawn by both.
+/// Each alone draws the pixels its mask names. Then the program of a pipeline without one: it writes depth under the
+/// mask, and a triangle at the same depth, drawn whole where the depth is equal, lands on the mask's pixels alone.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn two_models_under_a_pair_of_masks_cover_every_pixel_once() {
+    use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    let name = "two_models_under_a_pair_of_masks_cover_every_pixel_once";
+    let Some(m) = bridge(name) else { return };
+    let options = victory_shader::emit::Options { quad_mask: true, ..Default::default() };
+    let colour = victory_shader::emit::test_programs::quarter_pixel(options).expect("the masked program");
+    let depth_alone = victory_shader::emit::quad_mask_program();
+    let code = victory_shader::native::RootType::Other(victory_shader::emit::USER_QUAD_MASK);
+    // A program's user data with `pixels` where it reads the mask, and nothing else that it reads.
+    let arguments = |h: &victory_shader::emit::HostShader, pixels: u8| -> Vec<u8> {
+        let mut words = vec![0u32; h.user_data_dwords() as usize];
+        assert_eq!(h.user_data.len(), 1);
+        for u in &h.user_data {
+            assert_eq!(u.root, code);
+            words[u.index as usize] = u32::from(pixels);
+        }
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    };
+    let sign = |h: &victory_shader::emit::HostShader| {
+        // (User data is `b0` in a space of its own, `victory_shader::emit::USER_DATA_SPACE`, 0 here.)
+        let user = Param { kind: ParamKind::Constants { dwords: h.user_data_dwords() }, register: 0, space: 0, visibility: Visibility::Pixel };
+        let layout = RootLayout { params: vec![user], samplers: Vec::new(), flags: RootLayout::flags_for(false) };
+        (
+            with_root_signature(DRAW_VS, &layout.for_stage(Visibility::Vertex).serialize()).unwrap(),
+            with_root_signature(&h.dxil, &layout.for_stage(Visibility::Pixel).serialize()).unwrap(),
+        )
+    };
+    const RGBA8_UNORM: u64 = 70;
+    let mut targets = RenderTargets { samples: 1, topology: 3, depth: format::mtl::DEPTH32_FLOAT, ..Default::default() };
+    // (One, one, add: a pixel drawn twice would show 0.5.)
+    targets.colors[0] = RGBA8_UNORM;
+    targets.blend[0] = blend_word(true, [1, 1, 0], [1, 1, 0], 15);
+    let none = RenderTargets { samples: 1, topology: 3, depth: format::mtl::DEPTH32_FLOAT, ..Default::default() };
+    let make = |h: &victory_shader::emit::HostShader, targets: &RenderTargets| {
+        let (first, pixel) = sign(h);
+        m.render_pipeline(crate::metal::Program::Vertex(&first), Some(&pixel), targets, &[])
+    };
+    let coloured = match make(&colour, &targets) {
+        Ok(p) => p,
+        Err(e) if e.contains("VICTORY_MSC_LIB") => {
+            println!("SKIPPED {name}: {e}");
+            return;
+        }
+        Err(e) => panic!("pipeline: {e}"),
+    };
+    let depth_only = make(&depth_alone, &none).expect("the depth-only pipeline");
+    let picture = m
+        .texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: 64, height: 64, usage: 1 | 4, storage: 0, ..Default::default() })
+        .expect("target");
+    let depth = m
+        .texture(TextureArgs { kind: 2, format: format::mtl::DEPTH32_FLOAT, width: 64, height: 64, usage: 1 | 4, storage: 2, ..Default::default() })
+        .expect("depth");
+    // MTLCompareFunction: 7 always, 2 equal.
+    let [write, equal] = [(7, 1), (2, 0)].map(|(compare, write)| m.depth_state(crate::metal::bridge::DepthArgs { compare, write, ..Default::default() }).expect("depth state"));
+    // How often each pixel of 64x64 was drawn, by rows.
+    let run = |s: &mut Stream| -> Vec<u8> {
+        let serial = m.submit(s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        m.texture_region(picture.handle, false, (64, 64), pixels.as_mut_ptr(), 256);
+        pixels.chunks(4).map(|p| ((u32::from(p[0]) + 32) / 64) as u8).collect()
+    };
+    let ready = |s: &mut Stream| {
+        s.raster(0, 0, 0, [0.0; 3], 0);
+        s.viewports(&[[0.0, 0.0, 64.0, 64.0, 0.0, 1.0]]);
+        s.scissors(&[[0, 0, 64, 64]]);
+    };
+    let onto = |load: u8| (stream::Attachment { texture: picture.handle, load, ..Default::default() }, [0.0; 4]);
+    // (Cleared to a depth the triangle does not have.)
+    let into = |load: u8| Some((stream::Attachment { texture: depth.handle, load, ..Default::default() }, 0.123));
+    let named = |pixels: u8, at: usize| u8::from(pixels >> (at % 64 % 2 + at / 64 % 2 * 2) & 1 != 0);
+    for pixels in 1..15u8 {
+        // A model alone, then its counterpart with it.
+        for pair in [&[pixels][..], &[pixels, !pixels & 0xF]] {
+            let mut s = Stream::default();
+            s.pass(&[onto(1)], into(1), None, (64, 64), 1, 1);
+            s.render_pipeline(coloured.handle, write);
+            ready(&mut s);
+            for &p in pair {
+                s.args(stream::RenderStage::Fragment, (0, 0), &arguments(&colour, p));
+                s.draw(3, 0, 3, 1, 0);
+            }
+            s.end_pass();
+            for (at, times) in run(&mut s).into_iter().enumerate() {
+                let want = if pair.len() == 2 { 1 } else { named(pixels, at) };
+                assert_eq!(times, want, "masks {pair:?}: pixel {}, {} drawn {times} times", at % 64, at / 64);
+            }
+        }
+        let mut s = Stream::default();
+        s.pass(&[], into(1), None, (64, 64), 1, 1);
+        s.render_pipeline(depth_only.handle, write);
+        ready(&mut s);
+        s.args(stream::RenderStage::Fragment, (0, 0), &arguments(&depth_alone, pixels));
+        s.draw(3, 0, 3, 1, 0);
+        s.end_pass();
+        s.barrier();
+        s.pass(&[onto(1)], into(0), None, (64, 64), 1, 1);
+        s.render_pipeline(coloured.handle, equal);
+        ready(&mut s);
+        s.args(stream::RenderStage::Fragment, (0, 0), &arguments(&colour, 0xF));
+        s.draw(3, 0, 3, 1, 0);
+        s.end_pass();
+        for (at, times) in run(&mut s).into_iter().enumerate() {
+            assert_eq!(times, named(pixels, at), "depth under mask {pixels:#06b}: pixel {}, {}", at % 64, at / 64);
+        }
+    }
+    for h in [picture.handle, depth.handle, coloured.handle, depth_only.handle] {
+        m.release(h);
+    }
+}
+
+/// mac (`VICTORY_MODEL_FADE`): a masked program that reads an attribute, and whose own signature has no place, reads the
+/// attribute as it was given: with the place added in the register the vertex program has it in (the attribute in 0), and
+/// in another one (the attribute in 1, the vertex program's place in 0, the added one in 2). The pixels left out stay as
+/// they were cleared.
+#[test]
+fn a_masked_program_reads_its_attribute_with_the_place_added_in_any_register() {
+    use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    let name = "a_masked_program_reads_its_attribute_with_the_place_added_in_any_register";
+    let Some(m) = bridge(name) else { return };
+    const RGBA8_UNORM: u64 = 70;
+    let mut targets = RenderTargets { samples: 1, topology: 3, ..Default::default() };
+    targets.colors[0] = RGBA8_UNORM;
+    targets.blend[0] = blend_word(false, [1, 0, 0], [1, 0, 0], 15);
+    let picture = m
+        .texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: 64, height: 64, usage: 1 | 4, storage: 0, ..Default::default() })
+        .expect("target");
+    for row in [0u8, 1] {
+        let options = victory_shader::emit::Options { quad_mask: true, ..Default::default() };
+        let pixel = victory_shader::emit::test_programs::attribute_pixel(row, options).expect("the masked program");
+        let user = Param { kind: ParamKind::Constants { dwords: pixel.user_data_dwords() }, register: 0, space: 0, visibility: Visibility::Pixel };
+        let layout = RootLayout { params: vec![user], samplers: Vec::new(), flags: RootLayout::flags_for(false) };
+        let vertex = victory_shader::emit::test_programs::attribute_vertex(u32::from(row));
+        let first = with_root_signature(&vertex, &layout.for_stage(Visibility::Vertex).serialize()).unwrap();
+        let second = with_root_signature(&pixel.dxil, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+        let made = match m.render_pipeline(crate::metal::Program::Vertex(&first), Some(&second), &targets, &[]) {
+            Ok(p) => p,
+            Err(e) if e.contains("VICTORY_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return;
+            }
+            Err(e) => panic!("attribute in {row}: pipeline: {e}"),
+        };
+        for mask in [0xFu8, 0b0110, 0b1000] {
+            let mut words = vec![0u32; pixel.user_data_dwords() as usize];
+            pixel.user_data.iter().for_each(|u| words[u.index as usize] = u32::from(mask));
+            let arguments: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut s = Stream::default();
+            let onto = stream::Attachment { texture: picture.handle, load: 1, ..Default::default() };
+            s.pass(&[(onto, [1.0; 4])], None, None, (64, 64), 1, 1);
+            s.render_pipeline(made.handle, 0);
+            s.raster(0, 0, 0, [0.0; 3], 0);
+            s.viewports(&[[0.0, 0.0, 64.0, 64.0, 0.0, 1.0]]);
+            s.scissors(&[[0, 0, 64, 64]]);
+            s.args(stream::RenderStage::Fragment, (0, 0), &arguments);
+            s.draw(3, 0, 3, 1, 0);
+            s.end_pass();
+            let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+            assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+            assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+            let mut pixels = vec![0u8; 64 * 64 * 4];
+            m.texture_region(picture.handle, false, (64, 64), pixels.as_mut_ptr(), 256);
+            for (at, p) in pixels.chunks(4).enumerate() {
+                let (x, y) = (at % 64, at / 64);
+                let drawn = mask >> (x % 2 + y % 2 * 2) & 1 != 0;
+                let want = if drawn { (x as f32 + 0.5) / 64.0 * 255.0 } else { 255.0 };
+                assert!((f32::from(p[0]) - want).abs() <= 1.0, "attribute in {row}, mask {mask:#06b}: pixel {x}, {y} is {}, not {want}", p[0]);
+            }
+        }
+        m.release(made.handle);
+    }
+    m.release(picture.handle);
+}
+
+/// mac (`VICTORY_RAIN_LAYER`, `rain_layer`): draw-test.hlsl's triangle with a second colour of halves stands for raindrops
+/// (it adds its colour and lets half of what is behind through). Drawn into a layer of 32x32 by two passes, the first
+/// clears it and the second adds to it; put over a white output of 64x64, each drop has added its colour and halved the
+/// rest. The layer is put over a picture once: the output stays white after that, and the next drops begin it anew. Near
+/// the distance where splashes end nothing is left of them, and well before it they are whole. All of it over an output of
+/// half floats and over one of RGB9E5 packed in R32Uint.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn raindrops_go_over_the_upscaled_output_once() {
+    use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    let name = "raindrops_go_over_the_upscaled_output_once";
+    let Some(m) = bridge(name) else { return };
+    let layout = RootLayout {
+        params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::Pixel }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    let vertex = with_root_signature(DRAW_VS, &layout.for_stage(Visibility::Vertex).serialize()).unwrap();
+    let pixel = with_root_signature(DRAW_DUAL, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+    let mut titles = RenderTargets { samples: 1, topology: 3, ..Default::default() };
+    titles.colors[0] = format::mtl::RGBA16_FLOAT;
+    titles.blend[0] = blend_word(true, [1, 15, 0], [0, 1, 0], 15);
+    let into = rain_layer::targets(&titles).expect("the drops' blending");
+    let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &into, &[]) {
+        Ok(p) => p.handle,
+        Err(e) if e.contains("VICTORY_MSC_LIB") => {
+            println!("SKIPPED {name}: {e}");
+            return;
+        }
+        Err(e) => panic!("pipeline: {e}"),
+    };
+    let texture = |format, side, usage, storage| {
+        m.texture(TextureArgs { kind: 2, format, width: side, height: side, usage, storage, ..Default::default() }).expect("a texture")
+    };
+    let layer = texture(format::mtl::RGBA16_FLOAT, 32, 1 | 4, 2);
+    let depth = texture(format::mtl::DEPTH32_FLOAT, 32, 1 | 4, 2);
+    let outputs = [texture(format::mtl::RGBA16_FLOAT, 64, 1 | 2 | 4, 0), texture(format::mtl::R32_UINT, 64, 1 | 2, 0)];
+    const COLOUR: [f32; 4] = [0.125, 0.25, 0.375, 1.0];
+    let drops = |n: usize| -> Vec<rain_layer::Drops> {
+        let arguments: Vec<u8> = COLOUR.iter().flat_map(|c| c.to_le_bytes()).collect();
+        let one = || {
+            let mut stream = Stream::default();
+            stream.args(stream::RenderStage::Fragment, (0, 0), &arguments);
+            stream.draw(3, 0, 3, 1, 0);
+            rain_layer::Drops { pipeline, depth: 0, raster: Default::default(), viewports: vec![[0.0, 0.0, 32.0, 32.0, 0.0, 1.0]], stencil: 0, stream }
+        };
+        (0..n).map(|_| one()).collect()
+    };
+    let shape = rain_layer::Shape { size: [32, 32], layers: 1, ..Default::default() };
+    const NEAR: f32 = 0.125;
+    // The output's middle after passes of so many drops each, over white; `far`: the scene's distance, with splashes that end at 20.
+    let run = |out: usize, passes: &[usize], far: Option<f32>| -> [f32; 3] {
+        let dst = outputs[out].handle;
+        let mut s = Stream::default();
+        if out == 1 {
+            let mut white = vec![256u32 | 256 << 9 | 256 << 18 | 16 << 27; 64 * 64];
+            m.texture_region(dst, true, (64, 64), white.as_mut_ptr().cast(), 256);
+        } else {
+            s.pass(&[(stream::Attachment { texture: dst, load: 1, ..Default::default() }, [1.0; 4])], None, None, (64, 64), 1, 1);
+            s.end_pass();
+        }
+        if let Some(far) = far {
+            s.pass(&[], Some((stream::Attachment { texture: depth.handle, load: 1, ..Default::default() }, NEAR / far)), None, (32, 32), 1, 1);
+            s.end_pass();
+        }
+        for &n in passes {
+            rain_layer::record(&mut s, layer.handle, &drops(n), &shape);
+        }
+        let upscale = rain_layer::Upscale {
+            input: [32, 32],
+            output: [64, 64],
+            jitter: [0.25, -0.25],
+            depth_resource_id: far.map_or(0, |_| depth.resource_id),
+            near: NEAR,
+        };
+        s.barrier();
+        rain_layer::resolve(&mut s, layer.handle, dst, &upscale, 20.0, [1.0; 2]);
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        let middle = 32 * 64 + 32;
+        if out == 1 {
+            let mut words = vec![0u32; 64 * 64];
+            m.texture_region(dst, false, (64, 64), words.as_mut_ptr().cast(), 256);
+            let v = words[middle];
+            let scale = 2f32.powi((v >> 27) as i32 - 24);
+            [(v & 511) as f32 * scale, (v >> 9 & 511) as f32 * scale, (v >> 18 & 511) as f32 * scale]
+        } else {
+            let mut pixels = vec![0u16; 64 * 64 * 4];
+            m.texture_region(dst, false, (64, 64), pixels.as_mut_ptr().cast(), 512);
+            std::array::from_fn(|c| {
+                let h = pixels[middle * 4 + c];
+                let (e, f) = (i32::from(h >> 10 & 31), f32::from(h & 1023));
+                if e == 0 { f / 1024.0 * 2f32.powi(-14) } else { (1.0 + f / 1024.0) * 2f32.powi(e - 15) }
+            })
+        }
+    };
+    // White behind `n` drops.
+    let behind = |n: u32| -> [f32; 3] {
+        std::array::from_fn(|c| (0..n).fold(1.0, |v, _| v * 0.5 + COLOUR[c]))
+    };
+    for out in 0..2 {
+        // (Whatever an earlier test of the process left undone.)
+        run(out, &[], None);
+        let steps: [(&[usize], Option<f32>, u32); 6] =
+            [(&[2, 1], None, 3), (&[], None, 0), (&[1], None, 1), (&[1, 1], Some(5.0), 2), (&[2], Some(19.9), 0), (&[1], Some(40.0), 1)];
+        for (passes, far, seen) in steps {
+            let (is, want) = (run(out, passes, far), behind(seen));
+            assert!(is.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.004), "output {out}, passes of {passes:?} drops, the scene at {far:?}: {is:?}, not {want:?}");
+        }
+    }
+    for h in [layer.handle, depth.handle, outputs[0].handle, outputs[1].handle, pipeline] {
         m.release(h);
     }
 }

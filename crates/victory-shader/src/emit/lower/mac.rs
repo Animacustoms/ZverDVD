@@ -177,6 +177,9 @@ pub(crate) struct Mac {
     /// Typed accesses add the view's gap to their element index
     /// (`emit::Options::typed_gap`).
     pub typed_gap: bool,
+    /// Typed loads of 32 bits a channel go through the integer handle alone
+    /// (`emit::Options::typed_integer`).
+    pub typed_integer: bool,
     /// With [`Mac::exchange`]: a half's answer is also handed over in a
     /// block that a thread group runs together, under branches every
     /// thread of the group takes the same way ([`super::together`]). Set
@@ -209,6 +212,12 @@ pub(crate) struct Mac {
     /// the half sources of `v_fma_mix_f32`, `v_fma_mixlo_f16` and
     /// `v_fma_mixhi_f16`. Without it the 32-bit constant, as before.
     pub f16_const: bool,
+    /// A first-lane read under a narrowed EXEC reads the first lane still on
+    /// ([`super::first_active`], `emit::Options::first_active`).
+    pub first_active: bool,
+    /// No more mesh primitives a group than it has threads
+    /// (`emit::Options::mesh_count_fit`).
+    pub mesh_count_fit: bool,
     /// Quad permutations that are a swap, a broadcast or the identity as
     /// one quad operation or none ([`super::quad_swap`],
     /// `emit::Options::quad_swap`; from notmytempo). Exact.
@@ -253,6 +262,9 @@ pub(crate) struct Mac {
     /// constant offset, is the host's frame time ([`Lower::frame_seconds`],
     /// `emit::Options::frame_seconds_at`).
     pub frame_seconds_at: Option<u32>,
+    /// A pixel program discards the pixels of each quad the host's mask leaves
+    /// out ([`super::quad_mask`], `emit::Options::quad_mask`).
+    pub quad_mask: bool,
     /// In halves, three inputs that differ between lanes are not taken as
     /// one value per console wave ([`super::halves::lane_uniform`],
     /// `emit::Options::halves_uniform_strict`; from trustno1 #2389).
@@ -297,7 +309,8 @@ pub(crate) struct Mac {
     /// And one that runs once for a run of draws (`emit::Options::mesh_pull_merged`).
     pub mesh_pull_merged: bool,
     /// And one that leaves out the triangles that cannot show
-    /// (`emit::Options::mesh_pull_cull`: 0 off, 1 on, 2 on and counted).
+    /// (`emit::Options::mesh_pull_cull`: 0 off, 1 on, 2 on and counted; 3
+    /// by thread group, 4 that and counted, `pull_groups`).
     pub mesh_pull_cull: u8,
     /// And one that writes each thread's primitive once where it can
     /// (`emit::Options::mesh_pull_once`).

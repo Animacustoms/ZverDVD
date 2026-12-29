@@ -13,7 +13,7 @@ struct BenchmarkView: View {
             case .before: before(t)
             case .running(let now): running(t, now)
             case .finished(let r): finished(t, r)
-            case .failed(let title, let why, let needsSave): failed(t, title, why, needsSave)
+            case .failed(let title, let why): failed(t, title, why)
             }
         }
         .padding(20)
@@ -118,10 +118,9 @@ struct BenchmarkView: View {
     }
 
     @ViewBuilder
-    private func failed(_ t: Loc, _ title: String, _ why: String, _ needsSave: Bool) -> some View {
+    private func failed(_ t: Loc, _ title: String, _ why: String) -> some View {
         Text(title).font(.title2.bold())
         Text(why).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-        if needsSave { note(t("bench.need_save"), "exclamationmark.triangle.fill", .orange) }
         HStack {
             Button(t("bench.open_log")) { run.openLogs() }
             Spacer()

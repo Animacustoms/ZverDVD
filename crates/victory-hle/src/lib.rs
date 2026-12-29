@@ -26,6 +26,11 @@ pub mod mouse;
 // macOS port: `VICTORY_PROMPTS`, PlayStation symbols in place of the
 // title's Xbox button pictures (from vodka-macos e64c6ae, GPL-3.0).
 pub mod prompts;
+// mac (`VICTORY_SOUND_SSE`, the native build): the SSE names its code is written in, done by NEON.
+#[cfg(target_arch = "arm64ec")]
+mod neon_sse;
+// mac (`VICTORY_SOUND_SSE`).
+mod opus;
 mod registry;
 pub mod runtime;
 mod stream_watch;

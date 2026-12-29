@@ -15,8 +15,8 @@ cp "$bin" "$app/Contents/MacOS/ZverDVD"
 strip -S "$app/Contents/MacOS/ZverDVD"
 # A copy of the catalog, used only if the repository's tools/macos/zverdvd/flags.json is not found.
 cp "$here/flags.json" "$app/Contents/Resources/flags.json"
-# The same of what "Recommended" and "Speed" set.
-cp "$here/play-now.txt" "$here/speed.txt" "$app/Contents/Resources/"
+# The same of what "Balanced", "Quality" and "Speed" set.
+cp "$here/play-now.txt" "$here/quality.txt" "$here/speed.txt" "$app/Contents/Resources/"
 # And of what each switch does.
 cp "$here/about.json" "$app/Contents/Resources/"
 # The song. It is not in the repository (no sound file is): music.py computes it, for which python3 needs numpy. Without it
@@ -76,8 +76,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleDevelopmentRegion</key><string>en-GB</string>
     <key>CFBundleLocalizations</key><array><string>en-GB</string><string>pt-BR</string><string>ru</string><string>uk</string></array>
-    <key>CFBundleShortVersionString</key><string>0.6.0</string>
-    <key>CFBundleVersion</key><string>9</string>
+    <key>CFBundleShortVersionString</key><string>0.6.5</string>
+    <key>CFBundleVersion</key><string>10</string>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSArchitecturePriority</key><array><string>arm64</string></array>
     <key>NSHighResolutionCapable</key><true/>

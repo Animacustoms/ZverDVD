@@ -94,16 +94,16 @@ final class BenchmarkRunTests: XCTestCase {
         XCTAssertFalse(fm.fileExists(atPath: called), "a game that ends by itself is not closed")
     }
 
-    /// The scenario does not begin: after its time the game is closed, and the person told of the save.
+    /// The scenario does not begin: after its time the game is closed, and the person told what the game said it waited for.
     func testAGameThatDoesNotBeginIsClosed() throws {
         let start = ProcessInfo.processInfo.systemUptime
-        run.clock = { start + (ProcessInfo.processInfo.systemUptime - start) * 100 }
-        try script(head, after: "exec sleep 60")
+        run.clock = { start + (ProcessInfo.processInfo.systemUptime - start) * 300 }
+        try script(head + "2026-12-22T10:00:00.000000Z  INFO x: rush: waiting: for the world to load\n", after: "exec sleep 60")
         run.start()
         wait { !self.run.isRunning }
-        guard case .failed(let title, _, let needsSave) = run.phase else { return XCTFail("\(run.phase)") }
+        guard case .failed(let title, let why) = run.phase else { return XCTFail("\(run.phase)") }
         XCTAssertEqual(title, model.t("bench.did_not_start"))
-        XCTAssertTrue(needsSave)
+        XCTAssertEqual(why, model.t("bench.fail.not_started") + " " + model.t("bench.fail.game_said", "for the world to load"))
         wait(3) { self.fm.fileExists(atPath: self.called) }
         XCTAssertEqual(try String(contentsOfFile: called, encoding: .utf8), "-k\n")
         XCTAssertEqual(copies(), [])
@@ -113,17 +113,27 @@ final class BenchmarkRunTests: XCTestCase {
         try script("forjavi-play: commit 0123abcd\nscenario run   VICTORY_RUSH: not applied: another build\n", after: "exec sleep 60")
         run.start()
         wait { !self.run.isRunning }
-        guard case .failed(_, _, let needsSave) = run.phase else { return XCTFail("\(run.phase)") }
-        XCTAssertFalse(needsSave)
+        guard case .failed(_, let why) = run.phase else { return XCTFail("\(run.phase)") }
+        // (A test has no compiled strings, and is given their keys: that each has room for the game's words is asked of the catalog.)
+        XCTAssertEqual(why, model.t("bench.fail.not_applied", "another build"))
+        let catalog = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Localizable.xcstrings")
+        let strings = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(contentsOf: catalog)) as? [String: Any])?["strings"] as? [String: [String: Any]])
+        for key in ["bench.fail.not_applied", "bench.fail.game_said"] {
+            let languages = try XCTUnwrap(strings[key]?["localizations"] as? [String: [String: [String: String]]], key)
+            XCTAssertEqual(languages.count, 4, key)
+            for (language, unit) in languages {
+                let text = try XCTUnwrap(unit["stringUnit"]?["value"], "\(key), \(language)")
+                XCTAssertEqual(String(format: text, "another build").components(separatedBy: "another build").count, 2, "\(key), \(language): \(text)")
+            }
+        }
     }
 
     /// A run that broke off after the scene began is to be tried again; the save is not at fault, nor spoken of.
     func testABrokenSceneAsksForAnotherTryNotForASave() throws {
         for f in [BenchmarkFailure.scenario("rush: failed off the route"), .stalled, .gameEnded(1)] {
             run.show(.failure(f))
-            guard case .failed(let title, let why, let needsSave) = run.phase else { return XCTFail("\(run.phase)") }
+            guard case .failed(let title, let why) = run.phase else { return XCTFail("\(run.phase)") }
             XCTAssertEqual(title, model.t("bench.no_result"))
-            XCTAssertFalse(needsSave, "\(f)")
             XCTAssertFalse(why.isEmpty)
         }
         // Its texts, in every language, ask for another try.
@@ -145,7 +155,7 @@ final class BenchmarkRunTests: XCTestCase {
         run.gameRuns = { true }
         run.cancel()
         wait { !self.run.isRunning }
-        guard case .failed(let title, _, false) = run.phase else { return XCTFail("\(run.phase)") }
+        guard case .failed(let title, _) = run.phase else { return XCTFail("\(run.phase)") }
         XCTAssertEqual(title, model.t("bench.no_result"))
         XCTAssertEqual(copies().count, 1)
         run.again()
@@ -159,12 +169,42 @@ final class BenchmarkRunTests: XCTestCase {
         XCTAssertEqual(copies(), [])
     }
 
+    /// Wine that died twice before the game's window: the main window is told, after a run of its own alone; a start without a
+    /// window for long is asked about, until the window is there; and what is closed for it is started anew.
+    func testAStartThatComesToNothing() throws {
+        try write("repo/tools/macos/forjavi-play.sh", "#!/bin/sh\nexit 6\n")
+        model.start([], shown: "")
+        wait { !self.model.running }
+        XCTAssertEqual(model.startTrouble, .diedTwice)
+        model.start([], shown: "") { _ in }
+        XCTAssertNil(model.startTrouble)
+        wait { !self.model.running }
+        XCTAssertNil(model.startTrouble, "the performance test speaks for itself")
+        try write("repo/tools/macos/forjavi-play.sh", """
+        #!/bin/sh
+        echo "forjavi-play: no window for 300 s: still waiting"
+        while [ ! -e '\(base)/window' ]; do sleep 0.1; done
+        echo "forjavi-play: the game's window is there"
+        exec sleep 60
+        """)
+        model.start([], shown: "")
+        wait { self.model.startTrouble != nil }
+        XCTAssertEqual(model.startTrouble, .noWindow)
+        try write("window", "")
+        wait { self.model.startTrouble == nil }
+        XCTAssertNil(model.startTrouble)
+        XCTAssertTrue(model.running)
+        model.stop()
+        wait { !self.model.running }
+        XCTAssertNil(model.startTrouble)
+    }
+
     /// The script refuses (a stale build): its words are shown, and no log is waited for.
     func testAScriptThatRefuses() throws {
         try write("repo/tools/macos/forjavi-play.sh", "#!/bin/sh\necho 'forjavi-play: NOT STARTED: stale'\nexit 3\n")
         run.start()
         wait { !self.run.isRunning }
-        guard case .failed(let title, _, false) = run.phase else { return XCTFail("\(run.phase)") }
+        guard case .failed(let title, _) = run.phase else { return XCTFail("\(run.phase)") }
         XCTAssertEqual(title, model.t("bench.did_not_start"))
         XCTAssertEqual(model.output.last { $0.hasPrefix("forjavi-play:") }, "forjavi-play: NOT STARTED: stale")
         XCTAssertEqual(copies(), [])

@@ -177,8 +177,8 @@ fi
 
 # 6. Wine. The ARM64 one with the changes in tools/macos/patches-arm64, built
 # anew when they change. CrossOver Wine with the patches in tools/macos/patches
-# and SDL2 for controllers: older installs get their server, ntdll and HID bus
-# rebuilt.
+# and SDL2 for controllers: older installs get their server, ntdll, HID bus and
+# mmdevapi rebuilt.
 if [[ $KIND == arm64 ]]; then
   if [[ -x $WINE_DIR/bin/wine && "$(cat "$WINE_DIR/.victory-patches" 2> /dev/null)" == "$(tools/macos/build-wine-arm64.sh --stamp)" ]]; then
     say "Wine already built"
@@ -189,7 +189,7 @@ if [[ $KIND == arm64 ]]; then
 elif [[ -x $WINE_DIR/bin/wine && "$(cat "$WINE_DIR/.victory-patches" 2> /dev/null)" == "$(tools/macos/build-crossover-wine.sh --stamp)" ]]; then
   say "Wine already built"
 elif [[ -x $WINE_DIR/bin/wine ]]; then
-  say "rebuilding Wine's server, ntdll and HID bus (a few minutes)"
+  say "rebuilding Wine's server, ntdll, HID bus and mmdevapi (a few minutes)"
   DEPS="$ALIAS/target/deps-x86" tools/macos/build-crossover-wine.sh
 else
   say "building CrossOver Wine (about 30 minutes the first time)"

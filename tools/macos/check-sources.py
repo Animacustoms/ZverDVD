@@ -137,6 +137,31 @@ KNOWN = {
         ('2:1-17', "BLAKE3's own C: the first row of its public message schedule, 0 to 15"),
     ('crates/victory-neon/c/blake3_impl.h', 'f3fe6ba54c6b20583b0c77cbfd4dec75e25d2861f84fe4120018aeb68946328b'):
         ('1:1-16', "BLAKE3's own C: the first row of its public message schedule, 0 to 15"),
+    # (Opus, a public codec: the tables of its reference, libopus 1.5.2 of xiph.org, each compared with it number by number.)
+    ('crates/victory-hle/src/opus/celt/mod.rs', 'fe258e3e5b1540cf3c00784262af00d78dc2f3d908aabc94c50718a7c66a7a7d'):
+        ('2:1-8', "a table of Opus: libopus 1.5.2's (celt/celt_encoder.c, intensity_thresholds; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/celt/modes.rs', 'cc8195057e49a695cf099e10f3ff9b5a5eb8a1d80f6a78de1801a5f05fa0f291'):
+        ('2:50-57 2:58-65 2:66-73 2:74-81', "a table of Opus: libopus 1.5.2's (celt/static_modes_fixed.h, cache_bits50; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/celt/modes.rs', '6172cdeb92fe8a55295f07e552b5007dac6535e493323dc9e1aa0e6b311af348'):
+        ('2:1-9', "a table of Opus: libopus 1.5.2's (celt/modes.c, eband5ms; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/celt/pvq.rs', '13989ee59ff8258bd3980a11b341d7e6833aa81c3fa29d21131be1fe23b7dbcf'):
+        ('1:354-368 1:368-381 1:369-383', "a table of Opus: libopus 1.5.2's (celt/cwrs.c, CELT_PVQ_U_DATA, the one without CUSTOM_MODES; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/celt/rate.rs', '99d3d1413a6a30b08e638a81db3234834e832e783d5ed3c1a3b6cf669a90fbef'):
+        ('2:8-15', "a table of Opus: libopus 1.5.2's (celt/rate.c, LOG2_FRAC_TABLE; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/silk/control_snr.rs', '7fc8e245d8e4d8d33c3994f2bf31c0f4b4179f5e48b0173c144e92f54773af56'):
+        ('1:66-83 1:84-99 1:123-135 1:136-155', "a table of Opus: libopus 1.5.2's (silk/control_SNR.c, silk_TargetRate_MB_21; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/silk/control_snr.rs', 'edd6bf1d1670344fb83cd5fb7d46726fc8f93de4a6dc06e2cdd0dc0061d96416'):
+        ('2:57-65 2:65-83 2:83-99 2:99-111 2:111-122 2:122-135 2:135-155', "a table of Opus: libopus 1.5.2's (silk/control_SNR.c, silk_TargetRate_MB_21; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/silk/control_snr.rs', '0b0d25ef112cef5020a7535a35743a71601da341fd906d450c35e9d28c7bde91'):
+        ('1:50-64 1:69-81', "a table of Opus: libopus 1.5.2's (silk/control_SNR.c, silk_TargetRate_WB_21; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/silk/control_snr.rs', '4f9a0d899938f4e06f87141fbf2a6dcb23a5e0f44dc92fa45a61a918fde61754'):
+        ('2:49-64 2:68-81 2:81-88', "a table of Opus: libopus 1.5.2's (silk/control_SNR.c, silk_TargetRate_WB_21; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/silk/tables.rs', '789adc8ae11180a028c643acb0c1574c2940ba3007ffd390634a5559bc45e2bc'):
+        ('1:12-41', "a table of Opus: libopus 1.5.2's (silk/tables_gain.c, silk_delta_gain_iCDF; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/silk/tables.rs', '9ccdbe227cb102fa82bf74329caeef72702512bae0853da06a4c4df2d8d77dbc'):
+        ('1:6-18', "a table of Opus: libopus 1.5.2's (silk/tables_pulses_per_block.c, silk_pulses_per_block_iCDF, its first row; BSD-3-Clause), equal number for number"),
+    ('crates/victory-hle/src/opus/silk/tables.rs', '020df106160933f38609ad311539032ecb6ebe7dac42dbb4abab2e688e9c11b5'):
+        ('1:6-18', "a table of Opus: libopus 1.5.2's (silk/tables_pulses_per_block.c, silk_pulses_per_block_iCDF, its second row; BSD-3-Clause), equal number for number"),
 }
 
 LARGEST = 2 << 30  # the title's packages are not to be read by mistake

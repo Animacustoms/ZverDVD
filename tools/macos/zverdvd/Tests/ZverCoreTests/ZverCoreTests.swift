@@ -183,12 +183,10 @@ final class LanguageTests: XCTestCase {
         XCTAssertEqual(ru("mac.cpu", 10, 8, 2), "CPU 10 ядер (8 произв. + 2 энергоэфф.)")
     }
 
-    /// The two profiles in the window: each has a name and a description of its own in every language, and the
+    /// The two profiles in the window: each has a description of its own in every language, and the
     /// text changes with the choice, both ways.
-    func testTheProfilesHaveNamesAndDescriptionsOfTheirOwn() throws {
+    func testTheProfilesHaveDescriptionsOfTheirOwn() throws {
         let res = try XCTUnwrap(compiledStrings, "xcstringstool not available")
-        XCTAssertEqual(ScriptProfile.names.map(ScriptProfile.title), ["Quality", "Balanced"])
-        XCTAssertEqual(ScriptProfile.title(Settings().profile), "Quality")
         for lang in Lang.allCases {
             let t = Loc(lang, resources: res)
             var s = Settings()
@@ -290,7 +288,7 @@ final class AboutTests: XCTestCase {
     func testEverySwitchIsDescribed() throws {
         let texts = About.load(root: root, bundled: nil)
         var names = Set(EnvBuilder.dualSense.map(\.0) + ["VICTORY_HDR", Controls.variable])
-        for (path, size) in [(PlayNow.listPath, "VICTORY_OUTPUT"), (PlayNow.speedPath, "VICTORY_FFX_SCALE")] {
+        for (path, size) in [(PlayNow.listPath, "VICTORY_OUTPUT"), (PlayNow.qualityPath, "VICTORY_LOD_SCALE"), (PlayNow.speedPath, "VICTORY_FFX_SCALE")] {
             names.formUnion(try XCTUnwrap(PlayNow.load(root: root, path: path, size: size, bundled: nil)).keys)
         }
         for profile in ScriptProfile.names {
@@ -440,7 +438,7 @@ final class CatalogTests: XCTestCase {
         XCTAssertEqual([s.repoRoot, s.exePath], ["/r", "/g/game.exe"])
         XCTAssertTrue(s.dualSense)
         XCTAssertEqual(s.flags, ["VICTORY_HOST_DAZ": "0"])
-        XCTAssertEqual(s.settingsVersion, 5)
+        XCTAssertEqual(s.settingsVersion, 6)
         let older = #"{"repoRoot":"/r","console":"series-x","language":"ru"}"#
         let o = try JSONDecoder().decode(Settings.self, from: Data(older.utf8))
         XCTAssertEqual([o.console, o.language], ["series-s", "ru"])
@@ -599,10 +597,10 @@ final class ScriptProfileTests: XCTestCase {
     }
 
     /// What the script works out by itself and the launcher does not show with the profile: paths of the
-    /// checkout, the console named, and Wine's own variables but WINEMSYNC (a line of the list, as rayon's is).
+    /// checkout, the console named, and Wine's own variables but WINEMSYNC and its sound driver's WINMAC_TON_ (lines of the list, as rayon's is).
     private static let workedOut: Set<String> = ["VICTORY_CONSOLE", "VICTORY_METAL_DLL", "VICTORY_MSC_LIB", "VICTORY_HELPER_DXC"]
     private static func ofTheProfile(_ env: [String: String]) -> [String: String] {
-        env.filter { ($0.key.hasPrefix("VICTORY_") && !workedOut.contains($0.key)) || $0.key == "WINEMSYNC" || $0.key == "RAYON_NUM_THREADS" }
+        env.filter { ($0.key.hasPrefix("VICTORY_") && !workedOut.contains($0.key)) || $0.key == "WINEMSYNC" || $0.key == "RAYON_NUM_THREADS" || $0.key.hasPrefix("WINMAC_TON_") }
     }
 
     /// Of what the window shows, what the game is given: a FORJAVI_ line of the list is the script's own.
@@ -905,8 +903,9 @@ final class ScriptProfileTests: XCTestCase {
         "METAL_TIMELINE", "METAL_LABELS", "METAL_ERROR_DETAIL", "METAL_SPLIT_FNV", "METAL_GPU_BY_PASS", "METAL_WRAP_CHECK",
         "METAL_N00_COUNT", "METAL_SHOT", "METAL_MEMORY_LEDGER", "METAL_WIRED_WATCH", "MIRROR_COVER", "EXCEPTION_STATS", "FPS_OVERLAY",
         "HEAP_SYNC_CACHE_CHECK",
-        // (Since: the scenario run, the fences' count and the wires' overlay are for runs that ask for them.)
-        "RUSH", "RUSH_EXIT", "METAL_FENCE_DEPS", "WIRE_OVERLAY",
+        // (Since: the scenario run and the fences' count are for runs that ask for them. The wires' overlay, once among them, is a part of the
+        // picture: the owner's decision of 28 December 2026.)
+        "RUSH", "RUSH_EXIT", "METAL_FENCE_DEPS",
     ].map { "VICTORY_" + $0 }
     private static let notInTheProfileShapes = [
         "_STATS$", "_TIMES$", "_WATCH$", "_LOG$", "_COUNT$", "_CHECK$", "_DUMP", "MEMLOG", "LEDGER", "^VICTORY_PROFILE", "^VICTORY_TRACE_",
@@ -937,6 +936,7 @@ final class ScriptProfileTests: XCTestCase {
         XCTAssertNil(Self.whyNotInTheProfile("VICTORY_WATCH_RUNS", "1"))
         let p = try XCTUnwrap(ScriptProfile.load(from: listURL))
         for s in p.settings { XCTAssertNil(Self.whyNotInTheProfile(s.name, s.value), "\(s.name)=\(s.value)") }
+        XCTAssertEqual(p.values["VICTORY_WIRE_OVERLAY"], "1")
         var s = Settings()
         s.dualSense = true
         s.output = "1280x720"
@@ -954,6 +954,7 @@ final class ScriptProfileTests: XCTestCase {
             for (name, value) in env where name.hasPrefix("VICTORY_") {
                 XCTAssertNil(Self.whyNotInTheProfile(name, value), "\(gib) GB: \(name)=\(value)")
             }
+            XCTAssertEqual(env["VICTORY_WIRE_OVERLAY"], "1", "the wires reach the game, \(gib) GB")
             budgets.append(env["VICTORY_METAL_BUDGET_GB"] ?? "-")
             drops.append(env["VICTORY_METAL_TEX_MIP_DROP"] ?? "-")
         }
@@ -1022,14 +1023,42 @@ final class ScriptProfileTests: XCTestCase {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         var out: [String: String] = [:]
-        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") where line.hasPrefix("VICTORY_") || line.hasPrefix("WINE") || line.hasPrefix("RAYON_") {
+        for line in String(decoding: data, as: UTF8.self).split(separator: "\n") where line.hasPrefix("VICTORY_") || line.hasPrefix("WINE") || line.hasPrefix("WINMAC_") || line.hasPrefix("RAYON_") {
             let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             if parts.count == 2 { out[String(parts[0])] = String(parts[1]) }
         }
         return out.count > 50 ? out : nil
     }
 
-    /// "i just want to play now" through the launch script, on Macs of every size: each switch the mode passes reaches the
+    /// Wine's sound driver gets its three switches in each of the window's four modes: they are lines of the main list alone.
+    func testTheSoundsSwitchesReachTheGameInEveryMode() throws {
+        let root = scriptURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
+        let sound = ["WINMAC_TON_POLSTER_MS": "10", "WINMAC_TON_TAKT": "2", "WINMAC_TON_TAKT_RT": "1"]
+        for mode in PlayMode.allCases {
+            var over: [String: String] = [:]
+            if mode == .play { over = try XCTUnwrap(PlayNow.load(root: root, bundled: nil)) }
+            if mode == .max { over = try XCTUnwrap(PlayNow.load(root: root, path: PlayNow.qualityPath, size: "VICTORY_LOD_SCALE", bundled: nil)) }
+            if mode == .speed { over = try XCTUnwrap(PlayNow.load(root: root, path: PlayNow.speedPath, size: "VICTORY_FFX_SCALE", bundled: nil)) }
+            let passed = Dictionary(uniqueKeysWithValues: PlayNow.environment(Settings(), list: over, prefix: "/p", hdrScreen: false))
+            guard let ran = dryRun(passed, profile: mode.profile) else { throw XCTSkip("forjavi-play.sh does not run dry here") }
+            XCTAssertEqual(ran.filter { $0.key.hasPrefix("WINMAC_") }, sound, mode.title)
+        }
+    }
+
+    /// "Ultra" is the main profile, "Quality" the same but for a simpler world: through the launch script the two differ in the three
+    /// lines of quality.txt and in nothing else.
+    func testQualityIsUltraWithASimplerWorld() throws {
+        let root = scriptURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
+        let list = try XCTUnwrap(PlayNow.load(root: root, path: PlayNow.qualityPath, size: "VICTORY_LOD_SCALE", bundled: nil))
+        XCTAssertEqual(list, ["VICTORY_LOD_SCALE": "0.7", "VICTORY_CROWD_DENSITY": "0.5", "VICTORY_TRAFFIC_DENSITY": "0.5"])
+        guard let ultra = dryRun([:], profile: PlayMode.ultra.profile), let quality = dryRun(list, profile: PlayMode.max.profile) else {
+            throw XCTSkip("forjavi-play.sh does not run dry here")
+        }
+        for name in list.keys { XCTAssertNil(ultra[name], name) }
+        XCTAssertEqual(quality, ultra.merging(list) { $1 })
+    }
+
+    /// "Balanced", with generated frames and HDR turned on, through the launch script, on Macs of every size: each switch the mode passes reaches the
     /// game as it is (the script's rules for little memory change none), and all the rest is the profile's.
     func testThePlayModeReachesTheGame() throws {
         let root = scriptURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
@@ -1038,10 +1067,12 @@ final class ScriptProfileTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: bin) }
         for (gib, name) in [(16, ScriptProfile.ecoName), (24, ScriptProfile.ecoName), (32, ScriptProfile.name), (64, ScriptProfile.name)] {
             let memory = UInt64(gib) * 1_073_741_824
-            let base = PlayNow.base(memory: memory, hasEco: true)
-            XCTAssertEqual(base.profile, name)
-            let set = try XCTUnwrap(PlayNow.set(base: base, list: list))
-            let given = Dictionary(uniqueKeysWithValues: PlayNow.environment(Settings(), list: set, prefix: "/p", hdrScreen: true))
+            let small = PlayNow.isSmall(memory: memory, hasEco: true)
+            XCTAssertEqual(small, name == ScriptProfile.ecoName)
+            let set = try XCTUnwrap(PlayNow.set(small: small, list: list))
+            var chosen = Settings()
+            (chosen.playHDR, chosen.playFrameGen) = (true, true)
+            let given = Dictionary(uniqueKeysWithValues: PlayNow.environment(chosen, list: set, prefix: "/p", hdrScreen: true))
             var extra = given
             extra["ZVERDVD_TEST_MEM"] = String(memory)
             guard let ran = dryRun(extra, pathFirst: bin.path, profile: name) else { throw XCTSkip("forjavi-play.sh does not run dry here") }

@@ -441,6 +441,8 @@ impl LoadedImage {
                 // SAFETY: forwarded from the caller of `spawn_main`.
                 unsafe { self.run_tls_callbacks(DLL_PROCESS_ATTACH) };
                 crate::threads::attached(self.base());
+                // mac (`VICTORY_POOL_WAIT=1`, log only; one load without it).
+                crate::pool_wait::main_thread_begins();
                 type Entry = unsafe extern "system" fn(*mut c_void) -> u32;
                 // SAFETY: the entry RVA came from the original image header.
                 let entry: Entry =

@@ -477,22 +477,19 @@ pub(crate) fn present(
     pq: bool,
     overlay: Option<Arc<super::texture::MetalTexture>>,
 ) {
-    // mac (`VICTORY_WIRE_OVERLAY`): wires no upscale drew this frame go, unless work held behind a wait may
-    // still bring its upscale.
-    if super::wire_overlay::on()
-        && let Ok(s) = STATE.try_lock()
-        && s.held.is_empty()
-    {
-        super::wire_overlay::presented();
-    }
+    // mac (`VICTORY_RAIN_LAYER`, `VICTORY_WIRE_OVERLAY`): how long ago the last upscale was.
+    super::rain_layer::presented();
+    super::wire_overlay::presented();
     // mac: the frames' times by half (`VICTORY_METAL_AB=<a switch of ours>`).
     crate::ab_frames::presented();
     // mac (`VICTORY_FRAME_SEAM`, log only; one load without it): a frame ends here, and the next one begins.
-    if crate::list::frame_seam::on() {
+    if crate::list::frame_seam::says() {
         crate::list::frame_seam::presented(frame, texture.as_deref());
     }
     // mac: the title's barrier groups by class (log only, `VICTORY_METAL_BARRIER_RUNS=1`).
     crate::barrier_classes::presented();
+    // mac: and those that throw a texture's contents away (log only, `VICTORY_DISCARD_FLAGS=count`).
+    crate::discard_flags::presented();
     super::geometry_wait::presented();
     // mac (`VICTORY_RECORD_PASS`): whether a dispatch is asked for.
     crate::pass_record::presented(frame);
@@ -685,7 +682,7 @@ fn pump(s: &mut State) -> u32 {
     // (`piece`: which of the pieces that go at once, for `super::hole_lists` alone.)
     let submit_chunk = |piece: u32, items: Vec<(Arc<Segment>, bool)>| {
         // mac (`VICTORY_METAL_ROOM=1`): as long as its lists' words are, and a barrier before each (the rare
-        // syncs of depth twins and wires grow it).
+        // syncs of depth twins grow it).
         let roomy = super::room::on();
         // mac (`VICTORY_METAL_PACKET_REUSE=1`): the lists' words held, not copied.
         let first_words = items.first().map_or(0, |(s, _)| s.stream.words().len());
@@ -719,8 +716,6 @@ fn pump(s: &mut State) -> u32 {
             o.writes.extend_from_slice(&segment.after);
             // mac (`VICTORY_METAL_OCCLUSION_QUERIES`): before the GPU can have it.
             segment.counts_sent();
-            // mac (`VICTORY_WIRE_OVERLAY`): its wire draws, kept in submission order.
-            super::wire_overlay::submitted(&segment.wire_captures);
             let has_commands = !segment.stream.is_empty();
             let mut own_words = 0;
             if step_barrier(any_commands, &mut pending_barrier, need_barrier, has_commands) {
@@ -747,9 +742,15 @@ fn pump(s: &mut State) -> u32 {
                 // (segment.pins already holds every wrap resolved at recording time).
                 let mut written = false;
                 own_words = batch_words.len();
+                // mac (`VICTORY_WIRE_OVERLAY`; nothing noted without it): how far its wires go, now that the upscale they
+                // are for is known.
+                let wires_to = super::wire_overlay::submitted(&segment.stream);
+                let own_tail = batch_words.tail().len();
                 let resolved = if segment.move_epoch != 0
                     && !segment.pins.had_miss
                     && segment.move_epoch == super::memory::move_epoch()
+                    // mac (`VICTORY_MODEL_FADE`): nor are its masks to be the full one.
+                    && !segment.stream.masks_whole()
                     // mac (`VICTORY_SLOT_LATE=close`): nor was any added.
                     && (!crate::descriptor::slot_late::closes() || segment.added_epoch == super::memory::wrap_epoch())
                 {
@@ -782,10 +783,18 @@ fn pump(s: &mut State) -> u32 {
                 super::indirect_gone::submitted(segment.stream.indirects(), resolved.as_ref().map(|(w, _)| w.as_slice()));
                 segment.expand_rects();
                 lists += 1;
-                if let Some((w, b)) = resolved {
+                if let Some((mut w, b)) = resolved {
+                    segment.stream.move_wires(&mut w, &wires_to);
                     batch_words.made(w);
                     keep_bytes.push(b);
-                } else if !written {
+                } else if written {
+                    segment.stream.move_wires(&mut batch_words.tail()[own_tail..], &wires_to);
+                } else if !wires_to.is_empty() {
+                    // (Its argument addresses stay those of the segment's own bytes, which live as long as it does.)
+                    let mut w = segment.stream.words().to_vec();
+                    segment.stream.move_wires(&mut w, &wires_to);
+                    batch_words.made(w);
+                } else {
                     batch_words.segment(&segment);
                 }
                 any_commands = true;
@@ -797,47 +806,6 @@ fn pump(s: &mut State) -> u32 {
                 // (No list is held apart with this switch: all are in the tail.)
                 let words = if has_commands { &mut batch_words.tail()[own_words..] } else { &mut [] };
                 super::barrier_journal::submitted(&segment.journal, words, call, queue, !segment.waits.is_empty());
-            }
-            // mac (`VICTORY_WIRE_OVERLAY`; from WinMac 0e60f97): the wires kept so far, drawn over the output
-            // of the upscale this segment ends with. Their title addresses are resolved now and pinned with
-            // the submission's own; a draw whose memory the title has unmapped since is left out (counted).
-            // The addresses are found twice, by that check and by the replay's own resolving, and between the
-            // two a view may still go (`VICTORY_UNWRAP_BATCH=1`: its first step takes no `BUILDING`): if the
-            // second finds nothing where the first found memory, the whole replay is left out of this frame
-            // and its draws counted with the others whose memory had gone.
-            if let Some(target) = segment.wire_replay {
-                let _from = super::memory::ReadsFrom::submission();
-                let (replay, pins) = super::memory::collecting(|| {
-                    let there = super::wire_overlay::still_there(super::wire_overlay::take());
-                    super::wire_overlay::replay(&there, &target).map(|overlay| {
-                        let stand_in = super::pages::scratch().map_or(0, |(handle, _)| handle);
-                        let gone = std::cell::Cell::new(false);
-                        let resolved = overlay.resolved(|va, len, root_view| {
-                            let place = if root_view { super::memory::resolve_root_view(va) } else { super::memory::resolve(va, len) };
-                            if place.0 == 0 || place.0 == stand_in {
-                                gone.set(true);
-                            }
-                            place
-                        });
-                        (overlay, resolved, gone.get().then_some(there.len()))
-                    })
-                });
-                o.pins.extend_from(pins);
-                if let Some((_, _, Some(draws))) = replay {
-                    super::wire_overlay::went_before_the_replay(draws);
-                } else if let Some((mut overlay, resolved, None)) = replay {
-                    if any_commands {
-                        batch_words.barrier();
-                    }
-                    if let Some((w, b)) = resolved {
-                        batch_words.made(w);
-                        keep_bytes.push(b);
-                    } else {
-                        batch_words.extend(overlay.sealed());
-                        keep_bytes.push(overlay.into_bytes());
-                    }
-                    any_commands = true;
-                }
             }
             o.segments.push(segment);
         }
@@ -1075,7 +1043,13 @@ fn run(queue: This, submitted: Lists, began: std::time::Instant) {
         }
         // mac (`VICTORY_FRAME_SEAM`, log only): and for the seam of two frames.
         if crate::list::frame_seam::on() {
-            lists.iter().filter_map(|&list| crate::list::metal::seam_log(list)).for_each(|log| crate::list::frame_seam::executed(&log));
+            for log in lists.iter().filter_map(|&list| crate::list::metal::seam_log(list)) {
+                if crate::list::frame_seam::says() {
+                    crate::list::frame_seam::executed(&log);
+                }
+                // mac (`VICTORY_COMPUTE_MOVES`, log only): and which compute could stand beside other compute.
+                crate::list::moves::executed(log);
+            }
         }
     }
     let (segments, count): (Vec<Arc<Segment>>, usize) = match submitted {

@@ -20,9 +20,6 @@ public struct ScriptProfile: Sendable, Equatable {
     public static let ecoName = "zverdvd_eco"
     public static let names = [name, ecoName]
 
-    /// What a profile is called in the window, in every language: by the mode that is it and nothing more. The names above
-    /// are the script's and the files', and are not shown (but in the command, which has to be the one that runs).
-    public static func title(_ name: String) -> String { name == ecoName ? "Balanced" : "Quality" }
     /// The size the game is rendered at for `output` with `share` of each side (VICTORY_FFX_SCALE; nil: the game's
     /// own 2/3), as the game has it: each side multiplied in `Float` and cut to a whole number (resolution.rs,
     /// render_size).

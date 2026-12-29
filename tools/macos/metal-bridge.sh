@@ -193,7 +193,7 @@ static void fast_cores(void)
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 60
+#define ABI 63
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -2264,6 +2264,18 @@ static float hdr_paper_white(void)
     float nits = e ? strtof(e, NULL) : 0.0f;
     return nits > 0.0f && isfinite(nits) ? fminf(fmaxf(nits, 80.0f), 500.0f) : (float)HDR_REFERENCE_WHITE;
 }
+// `VICTORY_HDR_LAYER_WHITE` (80 to 203 nits; 203, as before it, unless set): what the layer shows as bright as SDR white.
+// WinMac ba20e7a9 (its #596, by 2vv22mchg6-star, GPL-3.0-or-later) saw 50 nits come out at half of SDR white beside it on
+// an XDR screen, macOS 27.0.1: the layer takes 100, not the 203 the picture is made for, and the whole picture is twice as
+// bright as it should be. With 100 all that goes to the layer is brought from 203 to it, as light. Not looked at here yet;
+// our layer has CAEDRMetadata too, which theirs had not.
+static double hdr_test_white; // (`hdr_test`: in place of the switch)
+static double hdr_layer_scale(void)
+{
+    const char *e = getenv("VICTORY_HDR_LAYER_WHITE");
+    const double nits = hdr_test_white > 0.0 ? hdr_test_white : e ? strtod(e, NULL) : 0.0;
+    return nits > 0.0 && isfinite(nits) ? fmin(fmax(nits, 80.0), HDR_REFERENCE_WHITE) / HDR_REFERENCE_WHITE : 1.0;
+}
 // A screen's room above SDR white: at most, and now (main thread).
 static void hdr_room(id screen, double *most, double *now)
 {
@@ -2351,6 +2363,12 @@ static int hdr_layer;
 static void hdr_tag_layer(CAMetalLayer *l, float nits)
 {
     nits = fmaxf(nits, hdr_paper_white());
+    const double scale = hdr_layer_scale();
+    if (scale != 1.0) {
+        fprintf(stderr, "victory_metal: HDR: VICTORY_HDR_LAYER_WHITE: the layer's white is %.0f nits: the picture is brought to it from %.0f, its peak of %.0f to %.0f\n",
+                scale * HDR_REFERENCE_WHITE, HDR_REFERENCE_WHITE, nits, nits * scale);
+        nits *= (float)scale;
+    }
     l.pixelFormat = MTLPixelFormatBGR10A2Unorm;
     CGColorSpaceRef pq = CGColorSpaceCreateWithName(kCGColorSpaceITUR_2100_PQ);
     l.colorspace = pq;
@@ -2371,7 +2389,7 @@ static void hdr_tag_layer(CAMetalLayer *l, float nits)
 }
 // Put before PRESENT_SOURCE for a PQ layer. `out_ui` makes an SDR colour (the title's interface, the counter) BT.2020 PQ
 // with white at PAPER_WHITE nits; `out_plane` does the same to an SDR picture (SCENE_PQ 0) and leaves the title's
-// HDR10 one as it is (1). For an SDR layer PRESENT_SOURCE makes both the colour itself, so its passes are as ever.
+// HDR10 one as it is (1), or brings it to the layer's white (HDR_SCALED, `VICTORY_HDR_LAYER_WHITE`). For an SDR layer PRESENT_SOURCE makes both the colour itself, so its passes are as ever.
 static NSString *const HDR_SOURCE = @
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
@@ -2401,11 +2419,35 @@ static NSString *const HDR_SOURCE = @
     "    float3 p = hdr_pow(mix(pq_light(below), pq_light(ui), o.a), 0.1593017578125);\n"
     "    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);\n"
     "}\n"
-    "#if SCENE_PQ\n"
+    "#if SCENE_PQ && HDR_SCALED\n"
+    "static float3 out_plane(float3 c) {\n" // (the curve of `hdr_scale_table`, a line between its points)
+    "    float3 at = saturate(c) * 256.0;\n"
+    "    uint3 i = min(uint3(at), uint3(255));\n"
+    "    return mix(float3(hdr_scale[i.r], hdr_scale[i.g], hdr_scale[i.b]),\n"
+    "               float3(hdr_scale[i.r + 1], hdr_scale[i.g + 1], hdr_scale[i.b + 1]), at - float3(i));\n"
+    "}\n"
+    "#elif SCENE_PQ\n"
     "#define out_plane(c) (c)\n"
     "#else\n"
     "#define out_plane(c) out_ui(c)\n"
     "#endif\n";
+
+// A code of PQ, 0 to 1, whose light is `scale` of that of code `c`.
+static double hdr_scaled(double c, double scale)
+{
+    const double p = pow(fmin(fmax(c, 0.0), 1.0), 1.0 / 78.84375), n = p - 0.8359375;
+    if (n <= 0.0) return 0.0;
+    const double q = pow(pow(n / (18.8515625 - 18.6875 * p), 1.0 / 0.1593017578125) * scale, 0.1593017578125);
+    return pow((0.8359375 + 18.8515625 * q) / (1.0 + 18.6875 * q), 78.84375);
+}
+// That curve at 257 points, for the shader: WinMac 340de7fd (James Barnard, GPL-3.0-or-later), which found a table under
+// a hundredth of a step of ten bits off, and cheaper than the powers.
+static NSString *hdr_scale_table(double scale)
+{
+    NSMutableString *s = [NSMutableString stringWithString:@"constant float hdr_scale[257] = {"];
+    for (int i = 0; i <= 256; i++) [s appendFormat:@"%.9ff%s", hdr_scaled(i / 256.0, scale), i < 256 ? "," : "};\n"];
+    return s;
+}
 
 // 2: a Metal layer on window `hwnd`'s client area, through winemac. `hdr`: in PQ, the peak the title was told, in nits (0: SDR).
 struct layer_args { u64 hwnd, ok, width, height, hdr; char err[128]; };
@@ -2851,8 +2893,13 @@ static id<MTLLibrary> present_library(int scene_pq, NSError **e)
 {
     if (!hdr_layer) return [device newLibraryWithSource:PRESENT_SOURCE options:nil error:e];
     MTLCompileOptions *o = [MTLCompileOptions new];
-    o.preprocessorMacros = @{ @"SCENE_PQ" : @(scene_pq), @"PAPER_WHITE" : [NSString stringWithFormat:@"%.1ff", hdr_paper_white()] };
-    return [device newLibraryWithSource:[HDR_SOURCE stringByAppendingString:PRESENT_SOURCE] options:o error:e];
+    // (SDR white is made at the layer's white at once; the title's plane by the table.)
+    const double scale = hdr_layer_scale();
+    const int scaled = scene_pq && scale != 1.0;
+    o.preprocessorMacros = @{ @"SCENE_PQ" : @(scene_pq), @"HDR_SCALED" : @(scaled),
+                              @"PAPER_WHITE" : scale == 1.0 ? [NSString stringWithFormat:@"%.1ff", hdr_paper_white()] : [NSString stringWithFormat:@"%.6ff", hdr_paper_white() * scale] };
+    NSString *source = [HDR_SOURCE stringByAppendingString:PRESENT_SOURCE];
+    return [device newLibraryWithSource:scaled ? [hdr_scale_table(scale) stringByAppendingString:source] : source options:o error:e];
 }
 // On a PQ layer the passes that draw the picture are there twice, for an SDR one [0] and for the title's HDR10 one [1]:
 // the picture alone, and the three of VICTORY_METAL_PRESENT_ONE_PASS. `present_for` puts the four for this present's
@@ -6730,6 +6777,7 @@ static NTSTATUS present_tested(struct present_test_args *a)
 // picture; `ui`, the interface over the HDR10 plane, mixed as light; `one`, picture and interface in one pass against two, and
 // read against sampled; `white`, the code of SDR white. `op` 1: which of `n` screens `frames` (x, y, width, height
 // each) the title's window opens on by `secondary` (`at`; -1: none). `op` 2: the nits said for a screen's `most` room.
+// `op` 0 with `most`: as with VICTORY_HDR_LAYER_WHITE of that many nits.
 struct hdr_test_args { u64 op, ok, scene, sdr, ui, one, white, n; int64_t at; double frames[16], most, nits; char secondary[32]; };
 static double ht_pq(double nits)
 {
@@ -6741,7 +6789,7 @@ static void ht_sdr(const double c[3], double out[3])
     static const double m[3][3] = {{0.6274039, 0.3292830, 0.0433131}, {0.0690973, 0.9195404, 0.0113623}, {0.0163914, 0.0880133, 0.8955953}};
     double l[3];
     for (int i = 0; i < 3; i++) l[i] = c[i] <= 0.04045 ? c[i] / 12.92 : pow((c[i] + 0.055) / 1.055, 2.4);
-    for (int i = 0; i < 3; i++) out[i] = ht_pq((m[i][0] * l[0] + m[i][1] * l[1] + m[i][2] * l[2]) * hdr_paper_white());
+    for (int i = 0; i < 3; i++) out[i] = ht_pq((m[i][0] * l[0] + m[i][1] * l[1] + m[i][2] * l[2]) * hdr_paper_white() * hdr_layer_scale());
 }
 static double ht_light(double e)
 {
@@ -6786,6 +6834,8 @@ static NTSTATUS hdr_test(void *p)
         const int layer_kept = hdr_layer;
         present_test_pipes = 1;
         hdr_layer = 1;
+        hdr_test_white = a->most;
+        const double scale = hdr_layer_scale();
         present_pipeline = nil;
         id<MTLRenderPipelineState> sdr = make_present_pipeline(0), scene = make_present_pipeline(1), over = overlay_pipeline;
         if (sdr && scene && over && fps_hud_pipeline && sdr != scene) {
@@ -6798,7 +6848,8 @@ static NTSTATUS hdr_test(void *p)
                 const uint32_t c = dark ? 0 : i < 6 ? firsts[i] : pt_noise(&noise) & 0xffffff, alpha = dark ? (i < 54 ? 128 : 254) : i % 3 == 0 ? 255 : i % 3 == 1 ? 0 : pt_noise(&noise) & 255;
                 const uint32_t pq = dark ? (uint32_t)dark * 0x100401u : i < 6 ? (i & 1 ? 0x3fffffff : 0) : pt_noise(&noise) & 0x3fffffff;
                 const double sc[3] = {(c & 255) / 255.0, (c >> 8 & 255) / 255.0, (c >> 16 & 255) / 255.0};
-                const double hc[3] = {(pq & 1023) / 1023.0, (pq >> 10 & 1023) / 1023.0, (pq >> 20 & 1023) / 1023.0};
+                double hc[3] = {(pq & 1023) / 1023.0, (pq >> 10 & 1023) / 1023.0, (pq >> 20 & 1023) / 1023.0};
+                if (scale != 1.0) for (int j = 0; j < 3; j++) hc[j] = hdr_scaled(hc[j], scale);
                 double want[3];
                 ht_sdr(sc, want);
                 double mixed[3]; // (the interface over the plane: as light; untouched where it is not there, or is all there)
@@ -6840,6 +6891,7 @@ static NTSTATUS hdr_test(void *p)
             }
             a->ok = 1;
         }
+        hdr_test_white = 0.0;
         hdr_layer = layer_kept;
         for (int i = 0; i < 2; i++) for (int k = 0; k < 4; k++) hdr_passes[i][k] = nil;
         present_pipeline = kept[0]; one_pipeline = kept[1]; one_exact_pipeline = kept[2]; sharp_exact_pipeline = kept[3];
@@ -7861,44 +7913,43 @@ static void rb_say(void)
             "(made since the last line %llu), set in place of the first %llu times\n",
             atomic_load(&rb_n), atomic_exchange(&rb_made, 0), atomic_exchange(&rb_sets, 0));
 }
-// VICTORY_WIRE_OVERLAY (victory-gpu `metal/wire_overlay.rs`; from WinMac 0e60f97, GPL-3.0, which names earlier
-// GPL-3.0-or-later projects as its source): overhead wires drawn again at the output's size after the temporal upscale.
+// VICTORY_WIRE_OVERLAY (victory-gpu `metal/wire_overlay.rs`; from WinMac 0e60f97, d58509e1, 624fbad2, 07e5f471, 165692b1
+// and af8e61b8 by sahib453 and 2vv22mchg6-star, GPL-3.0-or-later, which names earlier GPL-3.0-or-later projects as its
+// source): overhead wires drawn again at the output's size and put over the picture behind the temporal upscale.
 //
 // make_graphics with kind flag WIRE_OVERLAY_KIND builds the title's vertex or mesh program with the coverage fragment
-// program below in place of the title's: it tests the scene depth (the nearest of the 4 texels around the pixel, at
-// `(position - offset) * scale`; reversed when flags bit 0, else forward with k an absolute bias) and writes a
-// coverage weight, faded with view distance near / z when fade > 0. Its arguments are the fragment root arguments
-// (buffer 2). K_WIRE_RESOLVE then darkens the upscaled output by the coverage. (Bit 34 is K_BARRIER_BUFFERS in a
-// barrier's header: another command's flags, no meeting.)
+// program below in place of the title's, for two targets of several samples a pixel. It writes a coverage weight, faded
+// with view distance near / z when fade > 0, and the wire's depth (1 - depth unless flags bit 0, reversed: the nearest is
+// the largest either way). It runs for each sample, whose depth it works out from the pixel's: a wire thinner than a pixel
+// covers samples far beside the pixel's middle. The title's mesh program hands its pixel program the wire's opacity in
+// TEXCOORD0.w, and that one drops pixels by it against a noise pattern, so the weight is also scaled by saturate(TEXCOORD0.w
+// * opacity) (opacity > 0), as the title's cable programs (the only ones seen here) have it; where the pipeline is refused
+// with it, it is made without. Its arguments are the fragment root arguments (buffer 2). K_WIRE_RESOLVE then darkens the
+// upscaled output by the coverage where the wire is not behind the scene. (Bit 34 is K_BARRIER_BUFFERS in a barrier's
+// header: another command's flags, no meeting.)
 #define WIRE_OVERLAY_KIND (1ull << 34)
 
 static const char *WIRE_OVERLAY_SOURCE =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
-    "struct WireIn { float4 pos [[position]]; };\n"
-    "struct WireArgs { depth2d<float, access::read> depth; float2 scale; float2 offset;\n"
-    "    float k; float near_z; float fade; float weight; uint flags; uint pad; };\n"
-    "fragment half4 victory_wire_overlay(WireIn in [[stage_in]], constant WireArgs &a [[buffer(2)]]) {\n"
-    "    bool rev = (a.flags & 1u) != 0u;\n"
-    "    float2 ip = (in.pos.xy - a.offset) * a.scale - 0.5f;\n"
-    "    int2 base = int2(floor(ip));\n"
-    "    int2 hi = int2(int(a.depth.get_width()) - 1, int(a.depth.get_height()) - 1);\n"
-    "    float nearest = rev ? 0.0f : 1.0f;\n"
-    "    for (int i = 0; i < 4; i++) {\n"
-    "        uint2 t = uint2(clamp(base + int2(i & 1, i >> 1), int2(0), hi));\n"
-    "        float d = a.depth.read(t);\n"
-    "        nearest = rev ? max(nearest, d) : min(nearest, d);\n"
-    "    }\n"
-    "    float z = in.pos.z;\n"
-    "    if (rev ? (z * a.k < nearest) : (z > nearest + a.k)) discard_fragment();\n"
+    "constant bool has_opacity [[function_constant(0)]];\n"
+    "struct WireIn { float4 pos [[position]]; float4 tex0 [[user(texcoord0), centroid_perspective, function_constant(has_opacity)]]; };\n"
+    "struct WireArgs { float near_z; float fade; float weight; float opacity; uint flags; uint pad[3]; };\n"
+    "struct WireOut { half4 coverage [[color(0)]]; float depth [[color(1)]]; };\n"
+    "fragment WireOut victory_wire_overlay(WireIn in [[stage_in]], uint at [[sample_id]], constant WireArgs &a [[buffer(2)]]) {\n"
+    // (From where the depth was taken, the pixel's middle or the sample itself.)
+    "    float2 off = get_sample_position(at) - fract(in.pos.xy);\n"
+    "    float z = saturate(in.pos.z + dfdx(in.pos.z) * off.x + dfdy(in.pos.z) * off.y);\n"
     "    float w = a.weight;\n"
     "    if (a.fade > 0.0f && z > 0.0f) w *= saturate((a.fade - a.near_z / z) / (0.5f * a.fade));\n"
-    "    return half4(half(w), 0.0h, 0.0h, 0.0h);\n"
+    "    if (has_opacity && a.opacity > 0.0f) w *= saturate(in.tex0.w * a.opacity);\n"
+    "    if (!(w > 0.0f)) discard_fragment();\n"
+    "    return { half4(half(w), 0.0h, 0.0h, 0.0h), (a.flags & 1u) != 0u ? z : 1.0f - z };\n"
     "}\n";
 
-static id<MTLFunction> wire_overlay_fragment(char *err, size_t errlen)
+static id<MTLFunction> wire_overlay_fragment(int opacity, char *err, size_t errlen)
 {
-    static id<MTLFunction> fn;
+    static id<MTLFunction> fns[2];
     static dispatch_once_t once;
     static char why[200];
     dispatch_once(&once, ^{
@@ -7906,25 +7957,30 @@ static id<MTLFunction> wire_overlay_fragment(char *err, size_t errlen)
         o.languageVersion = MTLLanguageVersion3_1;
         NSError *e = nil;
         id<MTLLibrary> lib = [device newLibraryWithSource:@(WIRE_OVERLAY_SOURCE) options:o error:&e];
-        fn = lib ? [lib newFunctionWithName:@"victory_wire_overlay"] : nil;
-        if (!fn) snprintf(why, sizeof(why), "wire overlay fragment: %s", e.localizedDescription.UTF8String ?: "no function");
+        for (int i = 0; i < 2; i++) {
+            bool on = i != 0;
+            MTLFunctionConstantValues *v = [MTLFunctionConstantValues new];
+            [v setConstantValue:&on type:MTLDataTypeBool atIndex:0];
+            fns[i] = [lib newFunctionWithName:@"victory_wire_overlay" constantValues:v error:&e];
+            if (!fns[i]) snprintf(why, sizeof(why), "wire overlay fragment: %s", e.localizedDescription.UTF8String ?: "no function");
+        }
     });
-    if (!fn) snprintf(err, errlen, "%s", why);
-    return fn;
+    if (!fns[opacity]) snprintf(err, errlen, "%s", why);
+    return fns[opacity];
 }
 
 // The overlay's render pipeline: `first` (a vertex program, or a mesh program when `mesh`) with the coverage fragment
-// program, one R16Float target with additive blending (the caller's colors[0] and blend[0]), no depth. Built directly,
-// never through the pipeline archive.
-static id<MTLRenderPipelineState> wire_overlay_pipeline(id<MTLFunction> first, int mesh, u64 topology, const u64 threads[3],
-                                                        u64 color, u64 blend, char *err, size_t errlen)
+// program (`opacity`: the one that reads the title's opacity), the caller's two targets (coverage, wire depth), blending
+// and samples, no depth. Built directly, never through the pipeline archive.
+static id<MTLRenderPipelineState> wire_overlay_pipeline_of(id<MTLFunction> first, int opacity, int mesh, const struct graphics_args *a, char *err, size_t errlen)
 {
-    id<MTLFunction> fragment = wire_overlay_fragment(err, errlen);
+    id<MTLFunction> fragment = wire_overlay_fragment(opacity, err, errlen);
     if (!fragment) return nil;
     NSError *e = nil;
     id<MTLRenderPipelineState> pipeline = nil;
-    void (^target)(MTLRenderPipelineColorAttachmentDescriptor *) = ^(MTLRenderPipelineColorAttachmentDescriptor *c) {
-        c.pixelFormat = (MTLPixelFormat)color;
+    void (^target)(MTLRenderPipelineColorAttachmentDescriptor *, int) = ^(MTLRenderPipelineColorAttachmentDescriptor *c, int i) {
+        const u64 blend = a->blend[i];
+        c.pixelFormat = (MTLPixelFormat)a->colors[i];
         c.blendingEnabled = blend & 1;
         c.sourceRGBBlendFactor = (MTLBlendFactor)(blend >> 1 & 31);
         c.destinationRGBBlendFactor = (MTLBlendFactor)(blend >> 6 & 31);
@@ -7938,16 +7994,17 @@ static id<MTLRenderPipelineState> wire_overlay_pipeline(id<MTLFunction> first, i
         MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
         d.vertexFunction = first;
         d.fragmentFunction = fragment;
-        target(d.colorAttachments[0]);
-        d.rasterSampleCount = 1;
-        d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)topology;
+        for (int i = 0; i < 2; i++) target(d.colorAttachments[i], i);
+        d.rasterSampleCount = a->samples ? a->samples : 1;
+        d.inputPrimitiveTopology = (MTLPrimitiveTopologyClass)a->topology;
         pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
     } else {
         MTLMeshRenderPipelineDescriptor *d = [MTLMeshRenderPipelineDescriptor new];
         d.meshFunction = first;
         d.fragmentFunction = fragment;
-        target(d.colorAttachments[0]);
-        d.rasterSampleCount = 1;
+        for (int i = 0; i < 2; i++) target(d.colorAttachments[i], i);
+        d.rasterSampleCount = a->samples ? a->samples : 1;
+        const u64 *threads = a->threads;
         u64 n = threads[0] * (threads[1] ? threads[1] : 1) * (threads[2] ? threads[2] : 1);
         if (n) d.maxTotalThreadsPerMeshThreadgroup = n;
         pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&e];
@@ -7956,16 +8013,57 @@ static id<MTLRenderPipelineState> wire_overlay_pipeline(id<MTLFunction> first, i
     return pipeline;
 }
 
-// K_WIRE_RESOLVE: darkens the output toward the wire colour by the coverage, blending in tone-mapped (Reinhard,
-// v / (1 + v)) space so sub-pixel edges against bright linear HDR sky stay smooth after the title's tone mapping. The
-// output is a float format (ours after the sharpening: RGBA16Float), or RGB9E5 packed in R32Uint.
+static id<MTLRenderPipelineState> wire_overlay_pipeline(id<MTLFunction> first, int mesh, const struct graphics_args *a, char *err, size_t errlen)
+{
+    id<MTLRenderPipelineState> p = wire_overlay_pipeline_of(first, 1, mesh, a, err, errlen);
+    if (p) return p;
+    fprintf(stderr, "victory_metal: VICTORY_WIRE_OVERLAY: a pipeline without the title's opacity: %.200s\n", err);
+    p = wire_overlay_pipeline_of(first, 0, mesh, a, err, errlen);
+    if (p) err[0] = 0;
+    return p;
+}
+
+// K_WIRE_RESOLVE: darkens the output toward the wire colour by the coverage, each sample of a pixel counting alike and none
+// more than whole. Output pixel p is at p + shift in the coverage (read between its pixels; 0 when it was drawn without the
+// upscaler's jitter) and at (p + look + 0.5) * scale in the scene depth, which has the jitter, and whose nearest of the 4
+// texels around hides the wire (reversed: k a factor, else an absolute bias). A wire is at most `dark` times as bright as
+// what is behind it (0: the wire colour alone, which is no darker than a sky at dawn or by night). Blending is in
+// tone-mapped (Reinhard, v / (1 + v)) space so sub-pixel edges against bright linear HDR sky stay smooth after the title's
+// tone mapping. The output is a float format (ours after the sharpening: RGBA16Float), or RGB9E5 packed in R32Uint.
 static const char *WIRE_RESOLVE_SOURCE =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
-    "struct P { uint2 size; float gain; float pad; float4 color; };\n"
-    "static inline float3 blend_wire(float3 v, float3 target, float c) {\n"
-    "    float3 d = min(v, target);\n"
+    "struct P { uint2 size; float gain; float k; packed_float3 color; uint reversed; float2 shift; float2 scale;\n"
+    "    depth2d<float, access::read> depth; float2 look; float dark; float pad; };\n"
+    "static inline float covered(texture2d_ms<half, access::read> cov, texture2d_ms<float, access::read> wire, constant P &a, uint2 p) {\n"
+    "    float2 q = float2(p) + a.shift, f = fract(q);\n"
+    "    int2 b = int2(floor(q));\n"
+    "    const uint n = cov.get_num_samples();\n"
+    "    float c = 0.0f, near = 0.0f;\n"
+    "    for (int i = 0; i < 4; i++) {\n"
+    "        int2 o = int2(i & 1, i >> 1);\n"
+    "        float w = (o.x ? f.x : 1.0f - f.x) * (o.y ? f.y : 1.0f - f.y);\n"
+    "        if (!(w > 0.0f)) continue;\n"
+    "        uint2 t = uint2(clamp(b + o, int2(0), int2(a.size) - 1));\n"
+    "        for (uint s = 0; s < n; s++) {\n"
+    "            float v = min(float(cov.read(t, s).r), 1.0f);\n"
+    "            if (v > 0.0f) { c += w * v; near = max(near, wire.read(t, s).r); }\n"
+    "        }\n"
+    "    }\n"
+    "    c = saturate(c / float(n) * a.gain);\n"
+    "    if (c <= 0.0f) return 0.0f;\n"
+    "    int2 base = int2(floor((float2(p) + a.look + 0.5f) * a.scale - 0.5f));\n"
+    "    int2 hi = int2(int(a.depth.get_width()) - 1, int(a.depth.get_height()) - 1);\n"
+    "    float scene = a.reversed ? 0.0f : 1.0f;\n"
+    "    for (int i = 0; i < 4; i++) {\n"
+    "        float d = a.depth.read(uint2(clamp(base + int2(i & 1, i >> 1), int2(0), hi)));\n"
+    "        scene = a.reversed ? max(scene, d) : min(scene, d);\n"
+    "    }\n"
+    "    return (a.reversed ? near * a.k < scene : 1.0f - near > scene + a.k) ? 0.0f : c;\n"
+    "}\n"
+    "static inline float3 blend_wire(float3 v, float3 target, float dark, float c) {\n"
     "    float3 vt = max(v, float3(0.0f));\n"
+    "    float3 d = min(v, dark > 0.0f ? min(target, vt * dark) : target);\n"
     "    float3 tv = vt / (1.0f + vt);\n"
     "    float3 td = max(d, float3(0.0f)) / (1.0f + max(d, float3(0.0f)));\n"
     "    float3 tm = mix(tv, min(tv, td), c);\n"
@@ -7987,30 +8085,37 @@ static const char *WIRE_RESOLVE_SOURCE =
     "    uint b = min(511u, uint(floor(c.b / denom + 0.5f)));\n"
     "    return r | (g << 9u) | (b << 18u) | (uint(clamp(exp_shared, 0, 31)) << 27u);\n"
     "}\n"
-    "kernel void wire_resolve(texture2d<half, access::read> cov [[texture(0)]],\n"
-    "    texture2d<float, access::read_write> dst [[texture(1)]], constant P &a [[buffer(0)]],\n"
+    "kernel void wire_resolve(texture2d_ms<half, access::read> cov [[texture(0)]],\n"
+    "    texture2d<float, access::read_write> dst [[texture(1)]],\n"
+    "    texture2d_ms<float, access::read> wire [[texture(2)]], constant P &a [[buffer(0)]],\n"
     "    uint2 p [[thread_position_in_grid]]) {\n"
     "    if (any(p >= a.size)) return;\n"
-    "    float c = saturate(float(cov.read(p).r) * a.gain);\n"
+    "    float c = covered(cov, wire, a, p);\n"
     "    if (c <= 0.0f) return;\n"
     "    float4 v = dst.read(p);\n"
-    "    v.rgb = blend_wire(v.rgb, a.color.rgb, c);\n"
+    "    v.rgb = blend_wire(v.rgb, float3(a.color), a.dark, c);\n"
     "    dst.write(v, p);\n"
     "}\n"
-    "kernel void wire_resolve_rgb9e5(texture2d<half, access::read> cov [[texture(0)]],\n"
-    "    texture2d<uint, access::read_write> dst [[texture(1)]], constant P &a [[buffer(0)]],\n"
+    "kernel void wire_resolve_rgb9e5(texture2d_ms<half, access::read> cov [[texture(0)]],\n"
+    "    texture2d<uint, access::read_write> dst [[texture(1)]],\n"
+    "    texture2d_ms<float, access::read> wire [[texture(2)]], constant P &a [[buffer(0)]],\n"
     "    uint2 p [[thread_position_in_grid]]) {\n"
     "    if (any(p >= a.size)) return;\n"
-    "    float c = saturate(float(cov.read(p).r) * a.gain);\n"
+    "    float c = covered(cov, wire, a, p);\n"
     "    if (c <= 0.0f) return;\n"
     "    float3 v = unpack_rgb9e5(dst.read(p).r);\n"
-    "    v = blend_wire(v, a.color.rgb, c);\n"
+    "    v = blend_wire(v, float3(a.color), a.dark, c);\n"
     "    dst.write(uint4(pack_rgb9e5(v), 0u, 0u, 0u), p);\n"
     "}\n";
 
-static float wire_f32(u64 bits) { uint32_t b = (uint32_t)bits; float f; memcpy(&f, &b, 4); return f; }
+// The coverage (its handle) a pass of wires was encoded into since one was last put over a picture (0: none), the presents
+// before its first pass (wires no upscale took two frames long are not kept), and what that one's draws were moved by
+// against the jitter, two floats: as `rain_drawn` below. And, for the log: the wires' passes, the pictures whose jitter was
+// foretold, those it was not, and the passes moved unlike their frame's first.
+static u64 wires_drawn, wires_since, wires_moved, wires_passes, wires_steady, wires_shifted, wires_mixed;
 
-struct wire_resolve_params { uint32_t size[2]; float gain, pad; float color[4]; };
+struct wire_resolve_params { uint32_t size[2]; float gain, k; float color[3]; uint32_t reversed; float shift[2], scale[2]; u64 depth; float look[2], dark, pad; };
+_Static_assert(sizeof(struct wire_resolve_params) == 72, "the kernel's struct P");
 
 static id<MTLComputePipelineState> wire_resolve_pipeline(int packed)
 {
@@ -8029,31 +8134,126 @@ static id<MTLComputePipelineState> wire_resolve_pipeline(int packed)
     return pipelines[packed ? 1 : 0];
 }
 
-// K_WIRE_RESOLVE's operands `o`: coverage texture, output texture, width | height << 32, gain | 0, red | green,
-// blue | 0 (float bits). Encoded on `compute`; 1 when dispatched.
-static int wire_resolve(id<MTLComputeCommandEncoder> compute, id<MTLTexture> cov, id<MTLTexture> dst, const u64 *o)
+// Encodes K_WIRE_RESOLVE's operands `o` on `compute`; 1 when dispatched.
+static int wire_resolve(id<MTLComputeCommandEncoder> compute, id<MTLTexture> cov, id<MTLTexture> wire, id<MTLTexture> dst, const u64 *o)
 {
-    if (!cov || !dst) return 0;
-    // The outputs it knows: RGB9E5 packed in R32Uint (the upscaler's with VICTORY_METAL_UPSCALER_PACK=bits), or a float format.
-    const MTLPixelFormat f = dst.pixelFormat;
-    // (Not RG11B10Float: the kernel opens the output read_write, which that format has no tier of.)
-    if (f != MTLPixelFormatR32Uint && f != MTLPixelFormatRGBA16Float && f != MTLPixelFormatRGBA32Float) {
-        static _Atomic int said;
-        if (!atomic_exchange(&said, 1)) fprintf(stderr, "victory_metal: wire overlay resolve: an output of format %lu is left as it is\n", (unsigned long)f);
-        return 0;
-    }
-    id<MTLComputePipelineState> pipeline = wire_resolve_pipeline(f == MTLPixelFormatR32Uint);
+    if (!cov || !wire || !dst) return 0;
+    // (The layer asks for it over R32Uint, RGBA16Float and RGBA32Float alone. Not RG11B10Float: the kernel opens the
+    // output read_write, which that format has no tier of.)
+    id<MTLComputePipelineState> pipeline = wire_resolve_pipeline(dst.pixelFormat == MTLPixelFormatR32Uint);
     if (!pipeline) return 0;
-    struct wire_resolve_params wp = {
-        { (uint32_t)(o[2] & 0xffffffffull), (uint32_t)(o[2] >> 32) },
-        wire_f32(o[3] & 0xffffffffull), 0.0f,
-        { wire_f32(o[4] & 0xffffffffull), wire_f32(o[4] >> 32), wire_f32(o[5] & 0xffffffffull), 0.0f },
-    };
+    struct wire_resolve_params wp = { .depth = o[9] };
+    memcpy(wp.size, &o[3], 8);
+    memcpy(&wp.gain, &o[4], 8);
+    memcpy(wp.color, &o[5], 16);
+    memcpy(wp.look, &o[7], 8);
+    memcpy(wp.scale, &o[8], 8);
+    memcpy(&wp.dark, &o[10], 4);
+    // The jitter the draws were not moved by is still in the coverage.
+    float moved[2];
+    memcpy(moved, &wires_moved, 8);
+    const float left[2] = { wp.look[0] - moved[0], wp.look[1] - moved[1] };
+    if (fabsf(left[0]) < 1e-3f && fabsf(left[1]) < 1e-3f) wires_steady++;
+    else { memcpy(wp.shift, left, 8); wires_shifted++; }
+    const u64 n = wires_steady + wires_shifted;
+    if (n == 1 || n % 600 == 0)
+        fprintf(stderr, "victory_metal: VICTORY_WIRE_OVERLAY: wires over %llu pictures so far, from %llu passes: the jitter foretold in %llu, "
+                "shifted between pixels in %llu; passes moved unlike their frame's first %llu\n", n, wires_passes, wires_steady, wires_shifted, wires_mixed);
     [compute setComputePipelineState:pipeline];
     [compute setTexture:cov atIndex:0];
     [compute setTexture:dst atIndex:1];
+    [compute setTexture:wire atIndex:2];
     [compute setBytes:&wp length:sizeof(wp) atIndex:0];
     [compute dispatchThreadgroups:MTLSizeMake((wp.size[0] + 7) / 8, (wp.size[1] + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [compute memoryBarrierWithScope:MTLBarrierScopeTextures];
+    return 1;
+}
+
+// VICTORY_RAIN_LAYER (victory-gpu `metal/rain_layer.rs`; from WinMac f59aed94 by 2vv22mchg6-star, GPL-3.0-or-later).
+// K_RAIN_RESOLVE: the layer of the raindrops (colour to add, and in the alpha how much of the picture they let through) over
+// the output. Output pixel p is at (p + 0.5) * scale + jitter in it, read between its pixels. The title makes splashes only up
+// to `edge` metres from the camera and stops there in a line; with edge > 0 what is nearer than that grows faint toward it
+// (reversed depth, metres = near_z / depth, the nearest of the 4 texels around).
+static const char *RAIN_RESOLVE_SOURCE =
+    "struct R { uint2 size; float2 jitter; float2 scale; float near_z; float edge; depth2d<float, access::read> depth; float2 look; };\n"
+    "static inline float4 rain_at(texture2d<half, access::sample> layer, constant R &a, uint2 p) {\n"
+    "    constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);\n"
+    "    float2 at = (float2(p) + 0.5f) * a.scale + a.jitter;\n"
+    "    float4 l = float4(layer.sample(s, at / float2(layer.get_width(), layer.get_height()), level(0.0f)));\n"
+    "    if (a.edge > 0.0f && any(l != float4(0.0f, 0.0f, 0.0f, 1.0f))) {\n"
+    "        int2 b = int2(floor(at - 0.5f)), hi = int2(int(a.depth.get_width()), int(a.depth.get_height())) - 1;\n"
+    "        float d = 0.0f;\n"
+    "        for (int i = 0; i < 4; i++) d = max(d, a.depth.read(uint2(clamp(b + int2(i & 1, i >> 1), int2(0), hi))));\n"
+    "        float m = d > 0.0f ? a.near_z / d : a.edge * 2.0f;\n"
+    "        float w = m < a.edge ? 1.0f - smoothstep(0.5f * a.edge, 0.97f * a.edge, m) : 1.0f;\n"
+    "        l = float4(l.rgb * w, mix(1.0f, l.a, w));\n"
+    "    }\n"
+    "    return l;\n"
+    "}\n"
+    // The picture v with the layer over it; what that makes brighter counts look.x, what it makes darker look.y.
+    "static inline float3 rain_over(float3 v, float4 l, float2 look) {\n"
+    "    float3 d = v * l.a + l.rgb - v;\n"
+    "    return max(v + max(d, 0.0f) * look.x + min(d, 0.0f) * look.y, 0.0f);\n"
+    "}\n"
+    "kernel void rain_resolve(texture2d<half, access::sample> layer [[texture(0)]],\n"
+    "    texture2d<float, access::read_write> dst [[texture(1)]], constant R &a [[buffer(0)]],\n"
+    "    uint2 p [[thread_position_in_grid]]) {\n"
+    "    if (any(p >= a.size)) return;\n"
+    "    float4 l = rain_at(layer, a, p);\n"
+    "    if (all(l == float4(0.0f, 0.0f, 0.0f, 1.0f))) return;\n"
+    "    float4 v = dst.read(p);\n"
+    "    v.rgb = rain_over(v.rgb, l, a.look);\n"
+    "    dst.write(v, p);\n"
+    "}\n"
+    "kernel void rain_resolve_rgb9e5(texture2d<half, access::sample> layer [[texture(0)]],\n"
+    "    texture2d<uint, access::read_write> dst [[texture(1)]], constant R &a [[buffer(0)]],\n"
+    "    uint2 p [[thread_position_in_grid]]) {\n"
+    "    if (any(p >= a.size)) return;\n"
+    "    float4 l = rain_at(layer, a, p);\n"
+    "    if (all(l == float4(0.0f, 0.0f, 0.0f, 1.0f))) return;\n"
+    "    dst.write(uint4(pack_rgb9e5(rain_over(unpack_rgb9e5(dst.read(p).r), l, a.look)), 0u, 0u, 0u), p);\n"
+    "}\n";
+
+// The layer (its handle) a pass of drops was encoded into since one was last put over a picture; 0: none. Another layer, of
+// another size, holds nothing yet. (Commands are encoded one after another, in the order the GPU runs them, as K_UPSCALE's own
+// state has it.)
+static u64 rain_drawn;
+static u64 rain_since; // the presents before its first pass: drops that no upscale took two frames long are not kept
+
+struct rain_resolve_params { uint32_t size[2]; float jitter[2], scale[2], near_z, edge; u64 depth; float look[2]; };
+_Static_assert(sizeof(struct rain_resolve_params) == 6 * sizeof(u64), "K_RAIN_RESOLVE's operands from the third on");
+
+static id<MTLComputePipelineState> rain_resolve_pipeline(int packed)
+{
+    static id<MTLComputePipelineState> pipelines[2];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSError *e = nil;
+        // (Behind the wires' source, whose packing of RGB9E5 it uses.)
+        id<MTLLibrary> lib = [device newLibraryWithSource:[@(WIRE_RESOLVE_SOURCE) stringByAppendingString:@(RAIN_RESOLVE_SOURCE)] options:nil error:&e];
+        NSString *names[2] = { @"rain_resolve", @"rain_resolve_rgb9e5" };
+        for (int i = 0; i < 2; i++) {
+            id<MTLFunction> f = [lib newFunctionWithName:names[i]];
+            if (f) pipelines[i] = [device newComputePipelineStateWithFunction:f error:&e];
+            if (!pipelines[i]) fprintf(stderr, "victory_metal: VICTORY_RAIN_LAYER: no kernel (%s), rain stays in the scene: %s\n", names[i].UTF8String, e.localizedDescription.UTF8String ?: "?");
+        }
+    });
+    return pipelines[packed ? 1 : 0];
+}
+
+// Encodes K_RAIN_RESOLVE's operands `o` on `compute`; 1 when dispatched.
+static int rain_resolve(id<MTLComputeCommandEncoder> compute, id<MTLTexture> layer, id<MTLTexture> dst, const u64 *o)
+{
+    if (!layer || !dst) return 0;
+    id<MTLComputePipelineState> pipeline = rain_resolve_pipeline(dst.pixelFormat == MTLPixelFormatR32Uint);
+    if (!pipeline) return 0;
+    struct rain_resolve_params rp;
+    memcpy(&rp, &o[2], sizeof rp);
+    [compute setComputePipelineState:pipeline];
+    [compute setTexture:layer atIndex:0];
+    [compute setTexture:dst atIndex:1];
+    [compute setBytes:&rp length:sizeof rp atIndex:0];
+    [compute dispatchThreadgroups:MTLSizeMake((rp.size[0] + 7) / 8, (rp.size[1] + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
     [compute memoryBarrierWithScope:MTLBarrierScopeTextures];
     return 1;
 }
@@ -8086,7 +8286,7 @@ static NTSTATUS make_graphics(void *p)
                 return 0;
             }
             if (a->kind == 2) three(json, "num_threads", a->threads);
-            id<MTLRenderPipelineState> wire_pipeline = wire_overlay_pipeline(first, a->kind == 2, a->topology, a->threads, a->colors[0], a->blend[0], a->err, sizeof(a->err));
+            id<MTLRenderPipelineState> wire_pipeline = wire_overlay_pipeline(first, a->kind == 2, a, a->err, sizeof(a->err));
             a->convert_us = (now_ns() - t) / 1000;
             if (!wire_pipeline) return 0;
             a->handle = hand_out(wire_pipeline);
@@ -8394,8 +8594,9 @@ enum {
                      // context's number, largest render w h, largest output w h; then, for what follows the
                      // upscaler, the camera's near and far planes, vertical field of view and the frame's time
                      // in ms as float bits: 20 dwords, of which the upscaling reads the first 16)
-    K_WIRE_RESOLVE = 30, // VICTORY_WIRE_OVERLAY (`wire_resolve` below): coverage texture, output texture,
-                     // width | height << 32, gain | 0, red | green, blue | 0 (float bits)
+    K_WIRE_RESOLVE = 30, // VICTORY_WIRE_OVERLAY (ABI 63; `wire_resolve` above), behind an upscale: the wires' coverage and their
+                     // depth, the output, width | height << 32, gain | depth bias, red | green, blue | reversed (1), the
+                     // jitter x y in output pixels, scale x y (float bits), the scene depth's resource id, dark | 0
     K_SMALL_PASS = 31, // VICTORY_METAL_SMALL_PASSES (ABI 55), a full-target pass of the title's as
                      // a kernel (SMALL_PASS_SOURCE): which (0 along x, 1 along y), resource heap, the pixel stage's static
                      // samplers (a GPU address), the program's user data word, target view (2D, one level),
@@ -8404,6 +8605,9 @@ enum {
                      // the samples of the draws after it are counted (mode: 0 not, 1 whether any, 2 how many), a buffer,
                      // the byte offsets in it of the 8 bytes the count goes to and of the 8 that are set to 1 where a
                      // draw is left out while it counts (LEFT_OUT: the count is not whole)
+    K_RAIN_RESOLVE = 33, // VICTORY_RAIN_LAYER (ABI 61; `rain_resolve` below), behind an upscale: the raindrops' layer (0: none
+                     // yet), the output, width | height << 32, jitter x y, scale x y, near plane | edge (float bits), the scene
+                     // depth's resource id, the look (brighter, darker)
 };
 
 // Hints in a K_BARRIER header (victory-gpu `Stream::BARRIER_*_BIT`; none: the barrier
@@ -8442,6 +8646,9 @@ static const u64 K_BARRIER_GEOMETRY_NAMED = 1ull << 43, K_BARRIER_GEOMETRY_WITHI
 static const u64 K_PASS_DEPTH_READ_ONLY = 1ull << 16; // in a K_PASS's depth actions (victory-gpu `Stream::pass_reads_depth`)
 static const u64 K_PASS_COUNTED = 1ull << 18; // there too: the pass has K_VISIBILITY commands (`Stream::visibility`)
 static const u64 K_PASS_APART = 1ull << 19; // there too: the pass does not go on in the encoder of the one before it (`Stream::pass_apart`)
+static const u64 K_PASS_RAIN = 1ull << 20; // there too: raindrops into their layer (`Stream::pass_of_rain`; `rain_drawn`)
+static const u64 K_PASS_WIRES = 1ull << 21; // there too, with no depth target: overhead wires into theirs (`Stream::pass_of_wires`;
+                                            // `wires_drawn`); the depth's clear word: what the draws were moved by
 static const u64 K_PASS_HALF_B = 1ull << 17; // there too, with a depth target or not: VICTORY_METAL_AB=clearpass, half B (`Stream::pass`)
 static _Atomic u64 mp_merged, mp_prep, mp_store, mp_state, mp_depth, mp_said_ns;
 static _Atomic u64 mp_over_barrier, mp_apart, bar_in_pass;
@@ -10367,6 +10574,8 @@ static id<MTLComputePipelineState> upscale_pipeline(MTLPixelFormat format, int p
 static int up_clamp_on(void);
 static int up_clamp_counts(void);
 static id<MTLComputePipelineState> up_clamp_pipeline(int count);
+static int up_calm_wanted(void);
+static id<MTLComputePipelineState> up_calm_pipeline(int i);
 // VICTORY_METAL_UPSCALE_WAIT=1 (off by default): while MetalFX's upscaler is being made, or where it was refused, the
 // picture is only enlarged, by a kernel in the open compute encoder; with the switch a barrier goes before it where
 // dispatches of that encoder have written since the last one: they may have written the picture it reads. (With an
@@ -10414,6 +10623,7 @@ static id<MTLFXTemporalScaler> upscale_scaler(id<MTLTexture> color, id<MTLTextur
     int content = up_content;
     on_queue(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         if (up_clamp_on() || up_clamp_counts()) up_clamp_pipeline(0); // (built here, not in the first upscaled frame)
+        if (up_calm_wanted()) up_calm_pipeline(0);
         uint64_t t0 = mach_absolute_time();
         id<MTLFXTemporalScaler> s = nil;
         id<MTLTexture> picture = nil;
@@ -10659,6 +10869,317 @@ static void up_clamp_say(id<MTLTexture> color, int done)
     else fprintf(stderr, "victory_metal: VICTORY_METAL_UPSCALER_CLAMP: not applied: the upscaler's colour is of format %lu, not RGBA16Float (115), or the pass did not build\n",
                  (unsigned long)color.pixelFormat);
 }
+
+// ---- calm: begin (tools/macos/tests/upscaler-calm.sh takes the text between these two lines)
+// VICTORY_METAL_CALM=<0 to 1> (off unless set): a step between MetalFX's temporal upscaler and the sharpening that calms
+// what blinks. A thing thinner than a rendered pixel (a railing, a wire, a far window) is hit in one frame and missed in the
+// next, and at small render sizes the upscaler lets part of that through. From WinMac 3dbf6934, d00c45a0, ef77e6b4 and
+// 7f5250f5 (tools/metal/bridge/mfx-calm.h, by 2vv22mchg6-star; GPL-3.0-or-later), where it runs on a Metal 4 queue and 0.8 is
+// what was looked at. The kernels are theirs; ours are the encoding, the textures' keeping (`retire`), and the build without
+// fast math, which may take a test for infinity or no number away.
+//
+// Two passes. The first, at half the output's size, keeps two small sums that follow the motion of the nearest thing
+// around: how large the last changes of the brightness were, and what they add up to with their sign. Where they are large
+// but add up to little, the brightness goes up and down and up again. The second, at the output's size, holds the pixels
+// there near what they were, by at most the switch's value; what only grows brighter or darker, moves in or was hidden
+// passes as it is. Three brakes against trails: the held value stays in the range of the upscaler's picture one rendered
+// pixel around, the hold ends when the changes stop, and changes too large for this kind of blinking are not held.
+//
+// The rest needs VICTORY_METAL_CALM, each off unless set:
+// VICTORY_METAL_CALM_EDGES=1: the last brake is loosened where the picture has an edge as strong as the changes and stands
+// (nearly) still: thin dark bars before a bright window.
+// VICTORY_METAL_CALM_RIM=<0 to 1>: the outlines of what moves come out of the upscaler in steps of a rendered pixel, as what
+// is uncovered there has no history; they are drawn smooth along the edge and not sharpened. The sharpening is then
+// `rim_finish`'s, of the same strength but another formula than `upscale_sharpen`'s.
+// VICTORY_METAL_CALM_SOFT_LIGHT=<0 to 1> (with _RIM): light that moves over what does not has no motion vectors, and the
+// upscaler frays it; there the picture is softened by about a rendered pixel and not sharpened.
+// VICTORY_METAL_CALM_UNCOVERED=<0 to 1> (with _RIM): what comes free behind something that moves trembles for some ten
+// frames; for 12 frames, fading, it is mixed with its own last pictures, as far as it trembles.
+static const char *UP_CALM_SOURCE =
+    "#include <metal_stdlib>\n"
+    "using namespace metal;\n"
+    "constant bool packs [[function_constant(0)]];\n"
+    "constant bool rims [[function_constant(1)]];\n"
+    "constant bool frees [[function_constant(2)]];\n"
+    "constant bool plains = !packs;\n"
+    "struct Calm { float2 out; float2 in; float2 mv; float amount; float keep; uint fresh; uint edges; float uncovered; };\n"
+    "static inline uint pack9(float3 v) { float3 c = clamp(select(float3(0.0f), v, isfinite(v)), 0.0f, 65408.0f);\n"
+    "    float m = max(c.r, max(c.g, c.b)); int e = max(-16, m > 0.0f ? int(floor(log2(m))) : -16) + 16;\n"
+    "    float d = exp2(float(e - 24));\n"
+    "    if (int(floor(m / d + 0.5f)) == 512) { d *= 2.0f; e++; } uint3 q = min(uint3(511u), uint3(floor(c / d + 0.5f))); return q.r | (q.g << 9u) | (q.b << 18u) | (uint(clamp(e, 0, 31)) << 27u); }\n"
+    "\n"
+    // 1. at half the output's size: where does the brightness go up and down? guide: xy the motion (in parts of the picture), z how much to hold
+    "kernel void calm_find(constant Calm &c [[buffer(0)]], texture2d<half> cur [[texture(0)]], depth2d<float> dep [[texture(1)]], texture2d<half> mot [[texture(2)]], texture2d<half> state [[texture(3)]],\n"
+    "    texture2d<half, access::write> state_dst [[texture(4)]], texture2d<half, access::write> guide [[texture(5)]], texture2d<half, access::write> rim [[texture(6), function_constant(rims)]],\n"
+    "    texture2d<half> guide_was [[texture(7), function_constant(frees)]], texture2d<half> rim_was [[texture(8), function_constant(frees)]], uint2 g [[thread_position_in_grid]]) {\n"
+    "    float2 size = float2(state_dst.get_width(), state_dst.get_height());\n"
+    "    if (any(float2(g) >= size)) return;\n"
+    "    constexpr sampler ls(coord::normalized, filter::linear, address::clamp_to_edge), ns(coord::normalized, filter::nearest, address::clamp_to_edge);\n"
+    "    const float2 px = 1.0f / c.in;\n"
+    "    float2 p = (float2(g) + 0.5f) / size, ip = floor(p * c.in) + 0.5f;\n"
+    "    float lc = max(dot(float3(cur.sample(ls, p).rgb), float3(0.25f, 0.6f, 0.15f)), 0.0f);\n"
+    "    float4 a = dep.gather(ns, (ip - 0.5f) * px), b = dep.gather(ns, (ip + 0.5f) * px);\n"
+    "    float z[10] = { a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w, dep.sample(ns, (ip + float2(1, -1)) * px), dep.sample(ns, (ip + float2(-1, 1)) * px) };\n"
+    "    const float2 o[10] = { float2(-1, 0), float2(0, 0), float2(0, -1), float2(-1, -1), float2(0, 1), float2(1, 1), float2(1, 0), float2(0, 0), float2(1, -1), float2(-1, 1) };\n"
+    "    float best = -1.0f, least = 1e9f;\n"
+    "    float2 at = ip, behind = ip;\n"
+    "    for (int i = 0; i < 10; i++) { if (z[i] > best) { best = z[i]; at = ip + o[i]; } if (z[i] < least) { least = z[i]; behind = ip + o[i]; } }\n"
+    "    float2 m = float2(mot.sample(ns, at * px).xy) * c.mv * px, was = p + m;\n"
+    "    float edge = 0.0f;\n"
+    "    if (rims) {\n"
+    "        float apart = length((m - float2(mot.sample(ns, behind * px).xy) * c.mv * px) * c.out);\n"
+    "        edge = best > least * 1.03f && isfinite(apart) ? smoothstep(0.6f, 2.0f, apart) : 0.0f;\n"
+    "        rim.write(half4(half(edge), 0.0h, 0.0h, 0.0h), g);\n"
+    "    }\n"
+    "    if (c.fresh || !all(isfinite(m)) || !all(was > 0.0f) || !all(was < 1.0f) || !isfinite(lc)) { state_dst.write(half4(0.0h, 0.0h, half(min(isfinite(lc) ? lc : 0.0f, 6e4f)), 0.0h), g);\n"
+    "    if (rims) rim.write(half4(half(edge), 0.0h, frees && c.fresh == 0u ? 1.0h : 0.0h, 0.0h), g);\n"
+    "    guide.write(0.0h, g); return; }\n"
+    // what stood here in the last frame moved otherwise: this place has just come free. A thing that only changes its speed has not
+    "    float young = 0.0f;\n"
+    "    if (frees && c.uncovered > 0.0f) {\n"
+    "        float2 then = float2(guide_was.sample(ns, was).xy);\n"
+    "        float free = smoothstep(1.0f, 2.0f, length((then - m) * c.out) - 0.5f * max(length(then * c.out), length(m * c.out)));\n"
+    "        young = max(free, float(rim_was.sample(ls, was).b) - 1.0f / 12.0f);\n"
+    "        if (free > 0.5f) {\n"
+    "            rim.write(half4(half(edge), 0.0h, 1.0h, 0.5h), g);\n"
+    "            state_dst.write(half4(0.0h, 0.0h, half(min(lc, 6e4f)), 0.0h), g); guide.write(half4(half2(m), 0.0h, 0.0h), g); return;\n"
+    "        }\n"
+    "    }\n"
+    "    float4 s = float4(state.sample(ls, was));\n"
+    "    float d = (lc - s.z) / (lc + s.z + 1e-6f);\n"
+    "    float2 S = s.xy * c.keep + float2(abs(d), d) * (1.0f - c.keep);\n"
+    "    float now = 0.5f * (s.w + abs(d));\n"
+    // the mean change since it came free: the sum over what a sum of ones would be by now
+    "    float restless = young > 0.0f ? young * smoothstep(0.008f, 0.03f, S.x / max(1.0f - pow(c.keep, 12.0f * (1.0f - young)), 1.0f - c.keep)) : 0.0f;\n"
+    "    float w = S.x > 1e-4f ? saturate(1.0f - 1.5f * abs(S.y) / S.x) : 0.0f;\n"
+    "    float brake = smoothstep(0.08f, 0.2f, S.x);\n"
+    "    if (c.edges != 0u && brake > 0.0f) {\n"
+    "        float lo = lc, hi = lc;\n"
+    "        for (int i = 0; i < 4; i++) {\n"
+    "            float v = max(dot(float3(cur.sample(ls, p + (i < 2 ? float2(i * 2 - 1, 0) : float2(0, i * 2 - 5)) * px).rgb), float3(0.25f, 0.6f, 0.15f)), 0.0f);\n"
+    "            lo = min(lo, v); hi = max(hi, v);\n"
+    "        }\n"
+    "        float loose = smoothstep(0.35f, 0.6f, (hi - lo) / (hi + lo + 1e-6f)) * (1.0f - smoothstep(0.3f, 1.2f, length(m * c.out)));\n"
+    "        brake = mix(brake, smoothstep(0.45f, 0.95f, S.x), loose);\n"
+    "    }\n"
+    "    w *= smoothstep(0.002f, 0.012f, S.x) * (1.0f - brake) * saturate(1.5f * now / (S.x + 1e-5f) - 0.15f);\n"
+    "    if (rims) rim.write(half4(half(edge), half(smoothstep(0.05f, 0.18f, now) * (1.0f - w)), half(young), half(restless)), g);\n"
+    "    state_dst.write(half4(half2(S), half(min(lc, 6e4f)), half(now)), g);\n"
+    "    guide.write(half4(half2(m), half(frees ? max(c.amount * w, 0.75f * c.uncovered * restless) : c.amount * w), half(S.x)), g); }\n"
+    // 2. at full size: only there, the last picture is mixed in
+    "kernel void calm_hold(constant Calm &c [[buffer(0)]], texture2d<half> cur [[texture(0)]], texture2d<half> guide [[texture(1)]], texture2d<half> hist [[texture(2)]], texture2d<half, access::write> dst [[texture(3)]], uint2 g [[thread_position_in_grid]]) {\n"
+    "    if (any(float2(g) >= c.out)) return;\n"
+    "    constexpr sampler ls(coord::normalized, filter::linear, address::clamp_to_edge), ns(coord::normalized, filter::nearest, address::clamp_to_edge);\n"
+    "    const float3 w3(0.25f, 0.6f, 0.15f);\n"
+    "    half3 C = cur.read(g).rgb;\n"
+    "    float2 p = (float2(g) + 0.5f) / c.out;\n"
+    "    float2 k = float2(guide.sample(ls, p).zw);\n"
+    "    float w = k.x;\n"
+    "    if (w > 0.004f && all(isfinite(C))) {\n"
+    "        float2 was = p + float2(guide.sample(ns, p).xy);\n"
+    "        float3 H = float3(hist.sample(ls, was).rgb);\n"
+    "        half3 lo = C, hi = C;\n"
+    "        const float2 ring[8] = { float2(1, 0), float2(0.7071f, 0.7071f), float2(0, 1), float2(-0.7071f, 0.7071f), float2(-1, 0), float2(-0.7071f, -0.7071f), float2(0, -1), float2(0.7071f, -0.7071f) };\n"
+    "        for (int i = 0; i < 8; i++) { half3 v = cur.read(uint2(clamp(int2(float2(g) + 0.5f + ring[i] * c.out.x / c.in.x), int2(0), int2(c.out) - 1))).rgb; lo = min(lo, v); hi = max(hi, v); }\n"
+    "        float lc = max(dot(float3(C), w3), 0.0f), lh = dot(H, w3);\n"
+    "        w *= saturate(2.0f - abs(lc - lh) / (lc + lh + 1e-6f) / (6.0f * k.y + 1e-4f));\n"
+    "        half3 slack = (hi - lo) * 0.25h;\n"
+    "        H = float3(clamp(half3(H), lo - slack, hi + slack));\n"
+    "        if (all(isfinite(H))) C = half3(mix(float3(C), H, w));\n"
+    "    }\n"
+    "    dst.write(half4(C, 1.0h), g); }\n"
+    // 3. instead of upscale_sharpen where outlines are smoothed: the same sharpening, less of it at an outline, and the outline along its edge
+    "struct Finish { uint w; uint h; float sharpness; float rim; float soft; float uncovered; };\n"
+    "static inline float luma9(float3 v) { return dot(max(v, 0.0f), float3(0.2126f, 0.7152f, 0.0722f)); }\n"
+    "static inline float3 seen(float3 v) { float3 c = max(select(float3(0.0f), v, isfinite(v)), 0.0f); return c / (1.0f + luma9(c)); }\n"
+    "static inline float3 unseen(float3 v) { return max(v / max(1.0f - luma9(v), 1e-4f), 0.0f); }\n"
+    "kernel void rim_finish(constant Finish &a [[buffer(0)]], texture2d<float> src [[texture(0)]], texture2d<float, access::write> plain [[texture(1), function_constant(plains)]], texture2d<uint, access::write> title [[texture(1), function_constant(packs)]],\n"
+    "    texture2d<float> rim [[texture(2)]], uint2 g [[thread_position_in_grid]]) {\n"
+    "    if (g.x >= a.w || g.y >= a.h) return;\n"
+    "    constexpr sampler lp(coord::pixel, filter::linear, address::clamp_to_edge), ln(coord::normalized, filter::linear, address::clamp_to_edge);\n"
+    "    const uint2 hi = uint2(a.w - 1u, a.h - 1u);\n"
+    "    float3 raw = src.read(g).rgb, C = seen(raw);\n"
+    "    float2 at = (float2(g) + 0.5f) / float2(a.w, a.h); float4 marks = rim.sample(ln, at);\n"
+    "    float e = a.rim * marks.x, soft = 0.0f, bare = 0.0f;\n"
+    "    if (a.soft > 0.0f) {\n"
+    // the mark of the spots around counts too: noise does not change every one of them in every frame
+    "        const float2 far = 3.0f / float2(rim.get_width(), rim.get_height());\n"
+    "        float around = marks.y + rim.sample(ln, at + float2(far.x, 0)).g + rim.sample(ln, at - float2(far.x, 0)).g + rim.sample(ln, at + float2(0, far.y)).g + rim.sample(ln, at - float2(0, far.y)).g;\n"
+    "        soft = a.soft * saturate(0.4f * around);\n"
+    "    }\n"
+    "    if (frees && marks.z > 0.0f) {\n"
+    "        const float2 far = 2.0f / float2(rim.get_width(), rim.get_height());\n"
+    "        float around = marks.w + rim.sample(ln, at + far).a + rim.sample(ln, at - far).a + rim.sample(ln, at + float2(far.x, -far.y)).a + rim.sample(ln, at + float2(-far.x, far.y)).a;\n"
+    "        bare = a.uncovered * smoothstep(0.1f, 0.5f, 0.2f * around);\n"
+    "        soft = max(soft, 0.3f * bare);\n"
+    "    }\n"
+    "    float sharp = clamp(a.sharpness, 0.0f, 1.0f) * (1.0f - max(e, max(soft, bare)));\n"
+    "    if (e > 0.01f) {\n"
+    "        const float2 p = float2(g) + 0.5f;\n"
+    "        float4 l = float4(luma9(seen(src.sample(lp, p + float2(-1, -1)).rgb)), luma9(seen(src.sample(lp, p + float2(1, -1)).rgb)), luma9(seen(src.sample(lp, p + float2(-1, 1)).rgb)), luma9(seen(src.sample(lp, p + float2(1, 1)).rgb)));\n"
+    "        float lm = luma9(C), mn = min(lm, min(min(l.x, l.y), min(l.z, l.w))), mx = max(lm, max(max(l.x, l.y), max(l.z, l.w)));\n"
+    "        float2 t = float2(l.z + l.w - l.x - l.y, l.x + l.z - l.y - l.w);\n"
+    "        t = clamp(t / (min(abs(t.x), abs(t.y)) + max((l.x + l.y + l.z + l.w) * 0.03125f, 0.0078f)), -6.0f, 6.0f);\n"
+    "        float3 A = 0.5f * (seen(src.sample(lp, p - t / 6.0f).rgb) + seen(src.sample(lp, p + t / 6.0f).rgb));\n"
+    "        float3 B = 0.5f * A + 0.25f * (seen(src.sample(lp, p - t * 0.5f).rgb) + seen(src.sample(lp, p + t * 0.5f).rgb));\n"
+    "        float lb = luma9(B);\n"
+    "        C = mix(C, lb < mn || lb > mx ? A : B, e);\n"
+    "    }\n"
+    "    if (soft > 0.01f) {\n"
+    "        const float2 p = float2(g) + 0.5f;\n"
+    "        float3 near = float3(0.0f), wide = float3(0.0f);\n"
+    "        const float2 ring[4] = { float2(1.33f, 0.55f), float2(-0.55f, 1.33f), float2(-1.33f, -0.55f), float2(0.55f, -1.33f) };\n"
+    "        for (int i = 0; i < 4; i++) { near += seen(src.sample(lp, p + ring[i]).rgb); wide += seen(src.sample(lp, p + 2.2f * float2(ring[i].y, -ring[i].x)).rgb); }\n"
+    "        C = mix(C, (C * 2.0f + near + 0.5f * wide) / 8.0f, soft);\n"
+    "    }\n"
+    "    float3 o = e > 0.01f || soft > 0.01f ? unseen(C) : raw;\n"
+    "    if (sharp > 0.001f) {\n"
+    "        float3 n = seen(src.read(uint2(g.x, g.y > 0u ? g.y - 1u : 0u)).rgb), s = seen(src.read(uint2(g.x, min(g.y + 1u, hi.y))).rgb);\n"
+    "        float3 w = seen(src.read(uint2(g.x > 0u ? g.x - 1u : 0u, g.y)).rgb), r = seen(src.read(uint2(min(g.x + 1u, hi.x), g.y)).rgb);\n"
+    "        float3 lo = min(C, min(min(n, s), min(w, r))), up = max(C, max(max(n, s), max(w, r)));\n"
+    "        float3 k = sqrt(clamp(min(lo, 1.0f - up) / max(up, 1e-5f), 0.0f, 1.0f)) * (-0.125f * sharp);\n"
+    "        o = unseen(clamp((C + (n + s + w + r) * k) / (1.0f + 4.0f * k), lo, up));\n"
+    "    }\n"
+    "    if (packs) title.write(uint4(pack9(o), 0u, 0u, 0u), g); else plain.write(float4(o, 1.0f), g); }\n";
+
+struct up_calm_args { float out[2], in[2], mv[2], amount, keep; uint32_t fresh, edges; float uncovered, pad; }; // (the kernels' `Calm`: 48 bytes)
+struct up_rim_args { uint32_t w, h; float sharpness, rim, soft, uncovered; };
+
+enum { CALM_AMOUNT, CALM_EDGES, CALM_RIM, CALM_SOFT_LIGHT, CALM_UNCOVERED, CALM_SWITCHES };
+static float up_calm_value(int which) // (0 to 1; 0 is off)
+{
+    static float value[CALM_SWITCHES];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        static const char *names[CALM_SWITCHES] = { "VICTORY_METAL_CALM", "VICTORY_METAL_CALM_EDGES", "VICTORY_METAL_CALM_RIM", "VICTORY_METAL_CALM_SOFT_LIGHT", "VICTORY_METAL_CALM_UNCOVERED" };
+        for (int i = 0; i < CALM_SWITCHES; i++) {
+            const char *e = getenv(names[i]);
+            const float v = e ? strtof(e, NULL) : 0.0f;
+            value[i] = v > 0.0f ? (v < 1.0f ? v : 1.0f) : 0.0f;
+            // (_RIM and _EDGES need the first; the last two need _RIM.)
+            if (value[i] > 0.0f && !(i == CALM_AMOUNT || (value[CALM_AMOUNT] > 0.0f && (i < CALM_SOFT_LIGHT || value[CALM_RIM] > 0.0f)))) {
+                fprintf(stderr, "victory_metal: %s does nothing without %s\n", names[i], value[CALM_AMOUNT] > 0.0f ? names[CALM_RIM] : names[CALM_AMOUNT]);
+                value[i] = 0.0f;
+            }
+        }
+    });
+    return value[which];
+}
+static int up_calm_wanted(void) { return up_calm_value(CALM_AMOUNT) > 0.0f; }
+
+// 0: the search; 1: the hold; 2 and 3: the finish that smooths outlines, into a float texture and into the title's packed
+// one. nil where one of them did not build: then none is used.
+static id<MTLComputePipelineState> up_calm_pipeline(int i)
+{
+    static id<MTLComputePipelineState> made[4];
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSError *e = nil;
+        MTLCompileOptions *options = [MTLCompileOptions new];
+        options.mathMode = MTLMathModeSafe;
+        id<MTLLibrary> lib = [device newLibraryWithSource:@(UP_CALM_SOURCE) options:options error:&e];
+        static NSString *names[4] = { @"calm_find", @"calm_hold", @"rim_finish", @"rim_finish" };
+        const int n = up_calm_value(CALM_RIM) > 0.0f ? 4 : 2;
+        int built = 0;
+        for (int k = 0; k < n; k++) {
+            const bool packs = k == 3, rims = k == 0 && n == 4, frees = up_calm_value(CALM_UNCOVERED) > 0.0f;
+            MTLFunctionConstantValues *v = [MTLFunctionConstantValues new];
+            [v setConstantValue:&packs type:MTLDataTypeBool atIndex:0];
+            [v setConstantValue:&rims type:MTLDataTypeBool atIndex:1];
+            [v setConstantValue:&frees type:MTLDataTypeBool atIndex:2];
+            id<MTLFunction> f = lib ? [lib newFunctionWithName:names[k] constantValues:v error:&e] : nil;
+            made[k] = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
+            if (made[k]) built++;
+            else fprintf(stderr, "victory_metal: VICTORY_METAL_CALM: the pass %s did not build: %s\n", names[k].UTF8String, e.localizedDescription.UTF8String ?: "?");
+        }
+        if (built != n) for (int k = 0; k < 4; k++) made[k] = nil;
+    });
+    return made[i];
+}
+
+// The last frame's picture and sums, this one's, what the search tells the hold and the finish, and what it told them in the
+// last frame. `*fresh` is set when there is no last frame's. 0 when they cannot be made. (The encoding of K_UPSCALE alone.)
+struct up_calm_tex { __unsafe_unretained id<MTLTexture> hist, dst, state, state_dst, guide, rim, guide_was, rim_was; };
+static u64 up_calm_ledger;
+static int up_calm_textures(NSUInteger w, NSUInteger h, struct up_calm_tex *t, int *fresh)
+{
+    static id<MTLTexture> tex[8];
+    static NSUInteger tw, th, no_w, no_h; // (their size; one there was no memory for, not asked for again)
+    static int now;
+    if (no_w == w && no_h == h) return 0;
+    const int n = up_calm_value(CALM_RIM) > 0.0f ? 8 : 6;
+    if (tw != w || th != h) {
+        tw = th = 0;
+        *fresh = 1;
+        if (up_calm_ledger) { atomic_fetch_sub(&lg_v[LG_UPSCALE], up_calm_ledger); up_calm_ledger = 0; }
+        u64 bytes = 0;
+        int have = 0;
+        for (int i = 0; i < 8; i++) { retire(tex[i]); tex[i] = nil; }
+        for (int i = 0; i < n; i++) {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor
+                texture2DDescriptorWithPixelFormat:i < 6 ? MTLPixelFormatRGBA16Float : up_calm_value(CALM_UNCOVERED) > 0.0f ? MTLPixelFormatRGBA8Unorm : MTLPixelFormatRG8Unorm
+                                             width:i < 2 ? w : (w + 1) / 2 height:i < 2 ? h : (h + 1) / 2 mipmapped:NO];
+            d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+            d.storageMode = MTLStorageModePrivate;
+            tex[i] = [device newTextureWithDescriptor:d];
+            if (tex[i]) { have++; bytes += tex[i].allocatedSize; }
+        }
+        if (lg_on()) { up_calm_ledger = bytes; atomic_fetch_add(&lg_v[LG_UPSCALE], bytes); }
+        if (have != n) {
+            no_w = w; no_h = h;
+            for (int i = 0; i < 8; i++) tex[i] = nil; // (none was used yet)
+            if (up_calm_ledger) { atomic_fetch_sub(&lg_v[LG_UPSCALE], up_calm_ledger); up_calm_ledger = 0; }
+            fprintf(stderr, "victory_metal: VICTORY_METAL_CALM: no memory for its textures; the step is left out\n");
+            return 0;
+        }
+        tw = w; th = h; no_w = no_h = 0;
+        fprintf(stderr, "victory_metal: VICTORY_METAL_CALM=%.2f: what blinks after the upscale to %lux%lu is held (edges %.0f, rim %.2f, soft light %.2f, uncovered %.2f; %.1f MiB)\n",
+                up_calm_value(CALM_AMOUNT), (unsigned long)w, (unsigned long)h, up_calm_value(CALM_EDGES), up_calm_value(CALM_RIM), up_calm_value(CALM_SOFT_LIGHT), up_calm_value(CALM_UNCOVERED), (double)bytes / 1048576.0);
+    }
+    const int last = now;
+    now ^= 1;
+    *t = (struct up_calm_tex){ tex[last], tex[now], tex[2 + last], tex[2 + now], tex[4 + now], tex[6 + now], tex[4 + last], tex[6 + last] };
+    return 1;
+}
+// Whether the step can run on these: the depth reversed, and colour, depth and motion of the size that is upscaled (its
+// kernels take places as parts of the whole texture). Said once for each answer.
+static int up_calm_fits(int reversed, u64 w, u64 h, id<MTLTexture> depth, id<MTLTexture> motion)
+{
+    const int fits = reversed && depth.width == w && depth.height == h && motion.width == w && motion.height == h
+        && (depth.usage & MTLTextureUsageShaderRead) && (motion.usage & MTLTextureUsageShaderRead);
+    static int said;
+    if (!fits && !said) {
+        said = 1;
+        fprintf(stderr, "victory_metal: VICTORY_METAL_CALM: not applied: render %llux%llu, depth %lux%lu%s, motion vectors %lux%lu\n", w, h,
+                (unsigned long)depth.width, (unsigned long)depth.height, reversed ? "" : " not reversed", (unsigned long)motion.width, (unsigned long)motion.height);
+    }
+    return fits;
+}
+// One of its passes (0 the search, 1 the hold), over the whole of what it writes; the caller puts the barrier behind it.
+static void up_calm_pass(id<MTLComputeCommandEncoder> e, int hold, const struct up_calm_args *a, const struct up_calm_tex *t,
+                         id<MTLTexture> picture, id<MTLTexture> depth, id<MTLTexture> motion)
+{
+    const int rim = up_calm_value(CALM_RIM) > 0.0f, free = up_calm_value(CALM_UNCOVERED) > 0.0f;
+    __unsafe_unretained id<MTLTexture> const use[2][9] = {
+        { picture, depth, motion, t->state, t->state_dst, t->guide, rim ? t->rim : nil, free ? t->guide_was : nil, free ? t->rim_was : nil },
+        { picture, t->guide, t->hist, t->dst } };
+    [e setComputePipelineState:up_calm_pipeline(hold)];
+    for (NSUInteger i = 0; i < 9; i++) if (use[hold][i]) [e setTexture:use[hold][i] atIndex:i];
+    [e setBytes:a length:sizeof *a atIndex:0];
+    __unsafe_unretained id<MTLTexture> const over = hold ? t->dst : t->guide;
+    [e dispatchThreadgroups:MTLSizeMake((over.width + 7) / 8, (over.height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+}
+// The finish with the outlines smoothed, from the held picture into the title's texture.
+static void up_rim_pass(id<MTLComputeCommandEncoder> e, const struct up_rim_args *a, id<MTLTexture> held, id<MTLTexture> rim, id<MTLTexture> out)
+{
+    [e setComputePipelineState:up_calm_pipeline(out.pixelFormat == MTLPixelFormatR32Uint ? 3 : 2)];
+    [e setTexture:held atIndex:0];
+    [e setTexture:out atIndex:1];
+    [e setTexture:rim atIndex:2];
+    [e setBytes:a length:sizeof *a atIndex:0];
+    [e dispatchThreadgroups:MTLSizeMake((a->w + 7) / 8, (a->h + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+}
+// ---- calm: end
 
 // up_clamp_test (tests; ABI 52): the pass over `w` x `h` half floats (4 a point) from `in`, its picture to `out`; by the
 // counting pass too, whose picture is compared (`differ`: bytes) and whose counts are given (`below`, `odd`, `lowest`).
@@ -10911,13 +11432,18 @@ static int n00_count(void)
 // one, and those the title gave none, which are in neither. The mesh pull line says them, and how much of all these
 // groups has no triangle to draw. That is of the groups counted, not of the line's "groups": draws merged, of a
 // program without a form that culls or with the word 0 are not counted. 0 off, 1 on, 2 on and counted.
+// VICTORY_METAL_PULL_CULL=groups (3; victory-shader `lower::pull_groups`): a form of its own that writes no vertices of a
+// thread group wholly beyond one side of the clip volume. It asks nothing of the bridge: the word stays 0. With
+// groups,count (4) it counts its groups in the last three of the cells, whatever the draw.
 static int pull_cull(void)
 {
     static int on = -1;
     if (on < 0) {
         const char *v = getenv("VICTORY_METAL_PULL_CULL");
-        on = !v ? 0 : strcmp(v, "1") == 0 ? 1 : strcmp(v, "count") == 0 ? 2 : 0;
-        if (on) fprintf(stderr, "victory_metal: VICTORY_METAL_PULL_CULL=%s: pulled draws' kernels leave out the triangles outside the clip "
+        on = !v ? 0 : strcmp(v, "1") == 0 ? 1 : strcmp(v, "count") == 0 ? 2 : strcmp(v, "groups") == 0 ? 3 : strcmp(v, "groups,count") == 0 ? 4 : 0;
+        if (on >= 3) fprintf(stderr, "victory_metal: VICTORY_METAL_PULL_CULL=%s: pulled draws' kernels write no vertices of thread groups wholly "
+                             "outside the clip volume%s\n", v, on == 4 ? "; the mesh pull line counts them" : "");
+        else if (on) fprintf(stderr, "victory_metal: VICTORY_METAL_PULL_CULL=%s: pulled draws' kernels leave out the triangles outside the clip "
                         "volume and those facing away%s\n", v, on == 2 ? "; the mesh pull line counts them" : "");
     }
     return on;
@@ -10984,6 +11510,154 @@ static u64 tile16_max(void)
     return (u64)v;
 }
 static _Atomic u64 tile16_passes; // in the mesh pull window
+// VICTORY_METAL_TILE_SURVEY=1 (off by default; an instrument, with VICTORY_METAL_GPU_TIMES=1): every render pass of one
+// sample a pixel takes the driver's tiles, 16x16 or 32x16 ones, by chance from frame to frame, and every 30 s a line for
+// each kind of pass says its GPU time with each: which kinds would gain from smaller tiles on this chip. The picture is the
+// same with every size; the frame's time is not, so no other time of such a run is to be compared with a run without it.
+// VICTORY_METAL_TILE16 stands back while it is on. The idea and the kinds are WinMac's (e94c844a, Rasmus,
+// GPL-3.0-or-later, WINMAC_METAL_TILE_SURVEY; its table is of an M3 Max). Ours: the size goes by chance and pass by pass
+// (theirs is one for all passes and turns every second), the driver's own size in place of 32x32, a time without the wait
+// between the stages, and sums in the lines, so that lines can be added up.
+// tile survey: begin (tools/macos/tests/tile-survey.sh takes it from here)
+#define TV_SIZES 3
+struct tv_row { u64 key; double ms[TV_SIZES], sq[TV_SIZES]; unsigned n[TV_SIZES]; };
+static struct tv_row tv[512];
+static u64 tv_said_ns, tv_left;
+static int tile_survey(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("VICTORY_METAL_TILE_SURVEY"); on = e && !strcmp(e, "1"); }
+    return on;
+}
+static unsigned tv_bits(u64 v) { unsigned n = 0; while (v) { n++; v >>= 1; } return n; }
+// The kind of the pass `o` whose commands are the words from `from`: width, height, colour targets, whether it has depth,
+// and the lengths in bits of its draws and its instances; never 0. (Its draws up to its end; a pass that goes on in the same
+// encoder is not looked at.)
+static u64 tv_kind(const u64 *o, const u64 *w, u64 from, u64 words)
+{
+    u64 draws = 0, instances = 0, colors = 0;
+    for (u64 i = from; i < words;) {
+        const u64 k = w[i] & 0xffff, l = w[i] >> 16 & 0xffff;
+        if (!l || l > words - i || k == K_END_PASS || k == K_PASS) break;
+        if (k == K_DRAW && l >= 6) { draws++; instances += w[i + 4]; }
+        else if (k == K_DRAW_INDEXED && l >= 9) { draws++; instances += w[i + 6]; }
+        else if (k == K_DRAW_MESH || k == K_DRAW_GEOMETRY || k == K_INDIRECT) draws++;
+        i += l;
+    }
+    for (int i = 0; i < 8; i++) colors += o[5 * i] != 0;
+    const unsigned d = tv_bits(draws), n = tv_bits(instances);
+    return (o[48] & 0xffff) | (o[49] & 0xffff) << 16 | colors << 32 | (u64)(o[40] != 0) << 36 | (u64)(d < 31 ? d : 31) << 37
+        | (u64)(n < 63 ? n : 63) << 42 | 1ull << 63;
+}
+// Which size this pass takes in frame `frame`: 1 the driver's, 2 16x16, 3 32x16; 0: it is left out of the survey. The tile
+// memory is 32 KiB: 128 bytes a pixel with 16x16, which any 8 targets fit, and 64 with 32x16, which they may not: a target
+// is counted as 8 bytes, one of four 32-bit numbers (`wide` of them) as 16, depth and stencil as 8.
+static uint32_t tv_side(u64 kind, u64 samples, unsigned wide, u64 frame)
+{
+    if (samples > 1) return 0;
+    u64 h = (kind ^ frame * 0x9E3779B97F4A7C15ull) * 0xBF58476D1CE4E5B9ull;
+    h = (h ^ h >> 31) * 0x94D049BB133111EBull;
+    h ^= h >> 29;
+    const u64 bytes = 8 * (kind >> 32 & 15) + 8 * wide + 8 * (kind >> 36 & 1);
+    return 1 + (uint32_t)((h >> 8) % (bytes <= 64 ? 3 : 2));
+}
+static void tv_add(u64 kind, uint32_t side, double ms)
+{
+    unsigned at = (unsigned)(kind * 0x9E3779B97F4A7C15ull >> 55), k = 0;
+    while (k < 512 && tv[at].key && tv[at].key != kind) { at = (at + 1) & 511; k++; }
+    if (k == 512) { tv_left++; return; }
+    tv[at].key = kind;
+    tv[at].ms[side - 1] += ms; tv[at].sq[side - 1] += ms * ms; tv[at].n[side - 1]++;
+}
+static void tv_say(void)
+{
+    unsigned kinds = 0;
+    for (int i = 0; i < 512; i++) {
+        const u64 k = tv[i].key;
+        if (!k) continue;
+        kinds++;
+        fprintf(stderr, "victory_metal: tile survey: %llux%llu colors %llu depth %llu drawbits %llu instbits %llu |", k & 0xffff, k >> 16 & 0xffff,
+                k >> 32 & 15, k >> 36 & 1, k >> 37 & 31, k >> 42 & 63);
+        for (int j = 0; j < TV_SIZES; j++)
+            fprintf(stderr, " %s %u %.4f %.6f%s", j == 0 ? "driver" : j == 1 ? "16x16" : "32x16", tv[i].n[j], tv[i].ms[j], tv[i].sq[j], j < 2 ? " |" : "\n");
+    }
+    fprintf(stderr, "victory_metal: tile survey end: %u kinds (30 s; for each size the passes, the sum of their vertex and fragment time in ms, "
+            "the sum of its squares), %llu passes found no place\n", kinds, tv_left);
+    memset(tv, 0, sizeof tv);
+    tv_left = 0;
+}
+// tile survey: end
+// VICTORY_METAL_TILE_KINDS=1 (off by default): a render pass of a kind the table names takes 16x16 tiles; every other pass
+// takes what it takes without the switch (VICTORY_METAL_TILE16 for a small one, else the driver's). The kinds: width,
+// height, colour targets, whether it has depth, one sample a pixel. The table: VICTORY_METAL_TILE_SURVEY in the title on an M1 Max,
+// 28 December 2026, drawn at 1280x720, 3,286 frames, counted by Zlata: the gain is in the passes' own times, of which some
+// run beside others: 0.9 ms a frame in all; the frame's own gain is less, and not measured. (Three more kinds gained 0.035
+// together and are not in it.) Drawn at another size nothing is of these kinds: =1,<width>x<height>:<colour targets>:<depth, 0 or 1>
+// with as many more as TK_ROWS has room for adds the kinds a survey at that size found; a value that is not so is said and
+// turns the whole switch off. Six targets and depth fit the tile memory with
+// 16x16 (`tv_side`). The picture is the same with every size. The idea is WinMac's (e94c844a, Rasmus, GPL-3.0-or-later,
+// TILE_KINDS).
+// tile kinds: begin (tools/macos/tests/tile-kinds.sh takes it from here)
+#define TK_ROWS 24
+#define TK_OWN 3
+static struct { uint16_t w, h; uint8_t colors, depth; } tk_rows[TK_ROWS] = {
+    {1280, 720, 6, 1}, // 0.595 +-0.054 ms a frame, 13.8 passes
+    {1280, 720, 1, 1}, // 0.155 +-0.021, 12.9
+    {1280, 720, 3, 1}, // 0.152 +-0.016, 3.5
+};
+static int tk_on, tk_count = TK_OWN; // written once, by tk_read
+// A number of digits alone, from `lo` to `hi`, and the character `end` behind it (0: the end or a comma, which stays).
+static int tk_number(const char **p, unsigned lo, unsigned hi, char end, unsigned *n)
+{
+    unsigned v = 0;
+    const char *c = *p;
+    for (; *c >= '0' && *c <= '9' && c - *p < 5; c++) v = 10 * v + (unsigned)(*c - '0');
+    if (c == *p || v < lo || v > hi || (end ? *c != end : *c && *c != ',')) return 0;
+    *p = end ? c + 1 : c;
+    *n = v;
+    return 1;
+}
+static void tk_read(void)
+{
+    const char *e = getenv("VICTORY_METAL_TILE_KINDS");
+    if (!e || e[0] != '1' || (e[1] && e[1] != ',')) return;
+    for (const char *p = e + 1; *p;) {
+        unsigned w, h, colors, depth;
+        p++; // the comma
+        if (tk_count == TK_ROWS || !tk_number(&p, 1, 16384, 'x', &w) || !tk_number(&p, 1, 16384, ':', &h) || !tk_number(&p, 0, 8, ':', &colors) ||
+            !tk_number(&p, 0, 1, 0, &depth)) {
+            fprintf(stderr, "victory_metal: VICTORY_METAL_TILE_KINDS=%s is not 1,<width>x<height>:<colour targets>:<depth, 0 or 1>,... with at most %d "
+                            "kinds: OFF\n", e, TK_ROWS - TK_OWN);
+            return;
+        }
+        tk_rows[tk_count].w = (uint16_t)w;
+        tk_rows[tk_count].h = (uint16_t)h;
+        tk_rows[tk_count].colors = (uint8_t)colors;
+        tk_rows[tk_count].depth = (uint8_t)depth;
+        tk_count++;
+    }
+    tk_on = 1;
+    fprintf(stderr, "victory_metal: VICTORY_METAL_TILE_KINDS=1: render passes of %d kinds take 16x16 tiles (the mesh pull line counts them, kind by "
+                    "kind)\n", tk_count);
+}
+static int tile_kinds(void)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, tk_read);
+    return tk_on;
+}
+// Which kind in the table the pass `o` is of; -1: none.
+static int tk_row(const u64 *o)
+{
+    if (o[50] > 1) return -1;
+    unsigned colors = 0;
+    for (int i = 0; i < 8; i++) colors += o[5 * i] != 0;
+    for (int i = 0; i < tk_count; i++)
+        if (tk_rows[i].w == o[48] && tk_rows[i].h == o[49] && tk_rows[i].colors == colors && tk_rows[i].depth == (o[40] != 0)) return i;
+    return -1;
+}
+// tile kinds: end
+static _Atomic u64 tk_passes[TK_ROWS]; // in the mesh pull window
 // VICTORY_METAL_AB=clearpass (with VICTORY_METAL_CLEAR_PAST_PASS=1) and =rects (with VICTORY_METAL_RECT_VERTEX=1), which
 // need VICTORY_METAL_GPU_TIMES: the halves are
 // victory-gpu's (`HALF_FRAMES`, 64 each), and not the mesh pull windows: every pass says its own (K_PASS_HALF_B), and a
@@ -12257,16 +12931,18 @@ static id<MTLCounterSet> gt_set;
 // `prep`: a render pass's jobs in the compute encoder just before it (indirect clamps, merged runs, rectangle
 // expansions); `first`: its first draw command (DK_*); `mesh_first`: its mesh draw commands before its first
 // vertex one; `vtx`: whether it has a vertex one.
-struct gt_rec { uint32_t kind, calls, w, h, gx, gy, gz, tx, ty, tz, cause, loads, stores, chain, how, ind, prep, first, mesh_first, vtx, cont, dcmds, pull, kern, kern_next, pchg, told, steps, start, rules, small, small_n, so; u64 pipe, ipipe, groups, root, lastp; double took; };
+struct gt_rec { uint32_t kind, calls, w, h, gx, gy, gz, tx, ty, tz, cause, loads, stores, chain, how, ind, prep, first, mesh_first, vtx, cont, dcmds, pull, kern, kern_next, pchg, told, steps, start, rules, picks, small, small_n, so, tv; u64 pipe, ipipe, groups, root, lastp, tv_kind; double took; };
 // `so`: a compute encoder that VICTORY_METAL_SHADOW_OVERLAP=check would have let go.
 // `small`, `small_n` (VICTORY_METAL_SMALL_PASSES): 1 a small pass left a pass, 2 an encoder with kernels in place of some; how many.
 // `took`: its GPU time in ms, which `gt_account` writes (0: not known).
+// `tv`, `tv_kind` (VICTORY_METAL_TILE_SURVEY): a render pass's tile size (`tv_side`; 0 not in the survey) and its kind.
 // `kern`: the mesh pull kernels in an encoder of the title's (VICTORY_METAL_PULL_IN_TITLE); `kern_next`: they could have
 // gone into it and are in the next encoder (the half without, VICTORY_METAL_AB2).
 // `told`, `steps`, `start` (VICTORY_METAL_FENCE_DEPS=causes, `fd_told`): a compute encoder's title dispatches: 1 all of
 // them say in their word what stands before them, 2 one does not (4: besides, one came right after a pass of clears put
 // off alone); the steps at which every one of them is let go; those at which one's series reaches its list's start.
-// `rules`: the rules of the "barrier journal" by which every one of them is let go (FD_RULE).
+// `rules`: the rules of the "barrier journal" by which every one of them is let go (FD_RULE); `picks`: those of the
+// "picking" line (FD_PICK).
 // `pchg`, `lastp`: the pipelines an encoder sets one after another (a change counts, the first too) and the last one:
 // how many pipelines share the time given to its first (`gpu by pipeline` lines), and so how sure that is.
 // The timestamps' own cost, every 5 s in the "gpu by pass" line (VICTORY_METAL_GPU_BY_PASS): CPU time making counter sample buffers and copying
@@ -12892,7 +13568,7 @@ static int fd_on(void)
 // Under gt_lock. `s0`, `d1`: a compute or blit encoder's start and duration, a pass's geometry's; `s2`, `d2`: a
 // pass's shading's; ms from the command buffer's first sample. `cs`, `ce`: where the walk at hand put a compute
 // encoder, or a pass's shading.
-static struct fd_enc { int kind, title, prep, there, let; uint32_t told, steps, start, rules; double s0, d1, s2, d2, lag1, lag2, cs, ce; } fd_e[GT_MAX];
+static struct fd_enc { int kind, title, prep, there, let; uint32_t told, steps, start, rules, picks; double s0, d1, s2, d2, lag1, lag2, cs, ce; } fd_e[GT_MAX];
 static struct { u64 cbs, used, over, absent, rel_n, d2_n, early_n, edge; double ms, used_ms, span[4], rel_ms, under[2], early_ms; } fd;
 static int fd_last_kind = -1;
 static u64 fd_presents_seen;
@@ -12907,10 +13583,12 @@ static double fd_lag(double start, double ready)
 // One walk over the command buffer's `n` encoders in the order they were encoded; gives its span (first start to
 // last end, ms). `measure`: the measured times by today's waits, keeping each encoder's lag. Else the times the
 // schedule `mode` gives (0 as now, 1 direction 1, 2 both directions, 3 direction 1 for the title compute encoders with
-// `let` alone), counting what it lets go.
+// `let` alone; 4 and 5 as 3, but such an encoder waits for the geometry of the passes before it too, and the pass right
+// behind it has its geometry wait for all the shading before, 4, or for compute and blit work alone, 5), counting what
+// it lets go.
 static double fd_walk(int n, int mode, int measure)
 {
-    double F = FD_NONE, G = FD_NONE, Gnt = FD_NONE, Gq = FD_NONE, lo = FD_NONE, hi = FD_NONE;
+    double F = FD_NONE, G = FD_NONE, Gnt = FD_NONE, Gq = FD_NONE, V = FD_NONE, lo = FD_NONE, hi = FD_NONE; // (V: the passes' geometry)
     int prev_kind = -1, prev_gonly = 0, prev_title = 0, prev_rel = 0, pass_since = 0;
     for (int i = 0; i < n; i++) {
         struct fd_enc *e = &fd_e[i];
@@ -12926,7 +13604,7 @@ static double fd_walk(int n, int mode, int measure)
         if (e->kind == 1) {
             // (`g`: the pass's geometry waits for `gfence`, its shading for `fence`.)
             const int g = prev_kind == 1 || prev_gonly || prev_rel;
-            const double rv = mode == 2 ? (g || prev_title ? Gnt : F) : (g ? G : F);
+            const double rv = mode == 2 ? (g || prev_title ? Gnt : F) : mode == 4 && prev_rel ? fd_max(F, G) : (g ? G : F);
             const double vs = measure || rv < 0 ? e->s0 : rv + e->lag1;
             if (measure) e->lag1 = fd_lag(vs, rv);
             const double ve = vs + e->d1, rf = fd_max(F, ve);
@@ -12935,15 +13613,16 @@ static double fd_walk(int n, int mode, int measure)
             start = vs; end = fs + e->d2;
             e->cs = fs; e->ce = end;
             F = fd_max(F, end);
+            V = fd_max(V, ve);
             if (!measure && mode == 2 && prev_title) fd.d2_n++;
             prev_kind = 1; prev_gonly = prev_title = prev_rel = 0; pass_since = 1;
         } else {
             const int blit = e->kind == 2, title = !blit && e->title;
             const int gonly = !blit && e->prep && prev_kind == 1;
-            const int rel = mode >= 1 && title && pass_since && (mode != 3 || e->let);
+            const int rel = mode >= 1 && title && pass_since && (mode < 3 || e->let);
             const int quiet = rel || (mode == 2 && title);
             // (In the ceiling a title compute encoder that is not let go still follows every compute and blit encoder before it.)
-            const double r = gonly ? (mode == 2 ? Gnt : G) : rel ? (G < 0 ? 0 : G) : fd_max(F, mode == 2 && title ? G : Gq);
+            const double r = gonly ? (mode == 2 ? Gnt : G) : rel ? fd_max(0, mode >= 4 ? fd_max(G, V) : G) : fd_max(F, mode == 2 && title ? G : Gq);
             start = measure || r < 0 ? e->s0 : r + e->lag1;
             if (measure) e->lag1 = fd_lag(start, r);
             end = start + e->d1;
@@ -13001,15 +13680,23 @@ static const char *const FD_RULE[FD_RULES] = {
     "only a barrier on a target holds", "everything but such a boundary and a wait", "everything but a wait" };
 enum { FD_RULE_COPY = 0x380 };
 static struct { double now, rule[FD_RULES], ms[FD_RULES]; u64 n[FD_RULES], before_n, cbs; double before_ms; } fr;
+// "picking" (=causes, log only): the same for the title's compute that only picks draws, by the rules of victory-gpu's
+// `metal/pick_waits.rs` (RULES, in this order), which knows those programs by their names. Such an encoder let go still
+// waits for the geometry before it (`fd_walk`, modes 4 and 5: a lower and an upper bound).
+#define FD_PICKS 3
+static const char *const FD_PICK[FD_PICKS] = {
+    "whatever barriers stand between", "no barrier says that pixels before used a buffer, or wrote a texture, that it may touch",
+    "that, and no program of the passes takes an unordered view" };
+static struct { double now, low[FD_PICKS], high[FD_PICKS], ms[FD_PICKS]; u64 n[FD_PICKS], cbs, bad; } fp;
 // A title dispatch goes into the encoder `r`: what its word says.
 static void fd_told(struct gt_rec *r, u64 header)
 {
     const uint32_t steps = (uint32_t)(header >> 34) & 63, start = (uint32_t)(header >> 40) & 63;
-    const uint32_t rules = (uint32_t)(header >> 46) & ((1u << FD_RULES) - 1);
+    const uint32_t rules = (uint32_t)(header >> 46) & ((1u << FD_RULES) - 1), picks = (uint32_t)(header >> 56) & ((1u << FD_PICKS) - 1);
     r->told &= ~(uint32_t)FD_TOLD_COPY; // (Its word has the copies before it.)
-    if (!(header >> 32 & 1)) { r->steps = r->rules = 0; r->told = (r->told & ~1u) | FD_TOLD_NOT; return; }
-    if (!(r->told & (FD_TOLD_ALL | FD_TOLD_NOT))) { r->told |= FD_TOLD_ALL; r->steps = steps; r->rules = rules; }
-    else { r->steps &= steps; r->rules &= rules; }
+    if (!(header >> 32 & 1)) { r->steps = r->rules = r->picks = 0; r->told = (r->told & ~1u) | FD_TOLD_NOT; return; }
+    if (!(r->told & (FD_TOLD_ALL | FD_TOLD_NOT))) { r->told |= FD_TOLD_ALL; r->steps = steps; r->rules = rules; r->picks = picks; }
+    else { r->steps &= steps; r->rules &= rules; r->picks &= picks; }
     r->start |= start;
     if (header >> 33 & 1) r->told |= FD_TOLD_CLEARS;
 }
@@ -13072,6 +13759,41 @@ static void fd_rules(int n, double now)
         }
         if (e->kind == 1) pass_since = 1; else if (e->there) pass_since = 0;
     }
+}
+// The same by the rules of FD_PICK. (An encoder with a copy of the title's behind its last dispatch waits.)
+static int fd_pick_goes(const struct fd_enc *e, int k) { return (e->picks >> k & 1) && !(e->told & FD_TOLD_COPY); }
+static void fd_picks(int n, double now)
+{
+    fp.cbs++; fp.now += now;
+    for (int i = 0; i < n; i++) fd_e[i].let = 0;
+    if (fabs(fd_walk(n, 4, 0) - now) > 1e-9 || fabs(fd_walk(n, 5, 0) - now) > 1e-9) fp.bad++; // (none let go: as now)
+    for (int k = 0; k < FD_PICKS; k++) {
+        for (int i = 0; i < n; i++) fd_e[i].let = fd_pick_goes(&fd_e[i], k);
+        fp.low[k] += fd_walk(n, 4, 0);
+        fp.high[k] += fd_walk(n, 5, 0);
+    }
+    for (int i = 0, pass_since = 0; i < n; i++) {
+        const struct fd_enc *e = &fd_e[i];
+        if (e->there && e->kind == 0 && e->title && pass_since)
+            for (int k = 0; k < FD_PICKS; k++) if (fd_pick_goes(e, k)) { fp.n[k]++; fp.ms[k] += e->d1; }
+        if (e->kind == 1) pass_since = 1; else if (e->there) pass_since = 0;
+    }
+}
+static void fd_picks_say(double f)
+{
+    char by[1000]; int m = 0;
+    for (int k = 0; k < FD_PICKS; k++) {
+        m += snprintf(by + m, sizeof by - (size_t)m, "%s%d %s: %.3f to %.3f (encoders %.1f, %.3f ms)", k ? "; " : "", k, FD_PICK[k],
+                      (fp.now - fp.low[k]) / f, (fp.now - fp.high[k]) / f, (double)fp.n[k] / f, fp.ms[k] / f);
+        if (m >= (int)sizeof by) m = (int)sizeof by - 1;
+    }
+    fprintf(stderr, "victory_metal: picking (VICTORY_METAL_FENCE_DEPS=causes, 5 s; log only, nothing is let go; by the model of \"fence deps\"): ms a frame the "
+            "command buffers' spans (as now %.3f) would be shorter if the title's compute that only picks draws waited for the geometry before it and "
+            "not for the shading, by rule: from (the pass behind it waits for that shading with its geometry too) to (with its pixels alone); in brackets "
+            "the encoders that go, and their own time, with the mesh pull kernels in them: %s. The model takes work beside other work to run as fast "
+            "as alone: an upper bound; command buffers %llu, of them with a self-check that failed %llu (none let go as now; it must be 0)\n",
+            fp.now / f, by, fp.cbs, fp.bad);
+    memset(&fp, 0, sizeof fp);
 }
 static void fd_rules_say(double f)
 {
@@ -13161,7 +13883,7 @@ static void fd_note(const uint64_t *t, const struct gt_rec *rec, int n, int gt_q
         e->kind = (int)rec[i].kind;
         e->title = rec[i].kind == 0 && rec[i].cause == ENC_TITLE;
         e->prep = rec[i].kind == 0 && (rec[i].cause == ENC_PASS_PREP || rec[i].cause == ENC_MESH_PULL);
-        e->told = rec[i].told; e->steps = rec[i].steps; e->start = rec[i].start; e->rules = rec[i].rules;
+        e->told = rec[i].told; e->steps = rec[i].steps; e->start = rec[i].start; e->rules = rec[i].rules; e->picks = rec[i].picks;
         const int whole = FD_OK(a) && FD_OK(b) && b >= a;
         if (e->kind != 1) {
             if (whole) { e->there = 1; e->s0 = FD_MS(a); e->d1 = FD_MS(b) - e->s0; }
@@ -13188,7 +13910,7 @@ static void fd_note(const uint64_t *t, const struct gt_rec *rec, int n, int gt_q
     fd.under[0] += fd_under(n);
     fd.span[3] += fd_walk(n, 2, 0);
     fd.under[1] += fd_under(n);
-    if (fd_on() == 2) { fd_causes(n, now, all); fd_rules(n, now); }
+    if (fd_on() == 2) { fd_causes(n, now, all); fd_rules(n, now); fd_picks(n, now); }
 }
 // The line, every 5 s (before `bp_say`, which takes the window's presents when VICTORY_METAL_GPU_BY_PASS is on).
 static void fd_say(void)
@@ -13210,7 +13932,7 @@ static void fd_say(void)
             (double)fd.rel_n / f, fd.rel_ms / f, (double)fd.d2_n / f, fd.under[0] / f, fd.under[1] / f, fd.early_n, fd.early_ms / f,
             (double)fd.edge / f);
     memset(&fd, 0, sizeof fd);
-    if (fd_on() == 2) { fd_causes_say(f); fd_rules_say(f); }
+    if (fd_on() == 2) { fd_causes_say(f); fd_rules_say(f); fd_picks_say(f); }
 }
 // VICTORY_METAL_PULL_IN_TITLE: the title's encoders with mesh pull kernels in them, by their first program: their time is
 // the title's and the kernels' together (nothing tells them apart inside an encoder), so it is in none of the lines by
@@ -13328,6 +14050,7 @@ static void gt_account(id<MTLCounterSampleBuffer> sb, struct gt_rec *rec, int n,
                     wms = fs > ve ? (double)(fs - ve) * gt.ns_per_tick / 1e6 : 0;
                     fms = (double)(b - fs) * gt.ns_per_tick / 1e6;
                     const int fk = rec[i].first < DK_KINDS ? (int)rec[i].first : DK_NONE, dc = dc_class(rec[i].dcmds);
+                    if (rec[i].tv) tv_add(rec[i].tv_kind, rec[i].tv, vms + fms);
                     gt.st_first_ms[fk][0] += vms; gt.st_first_ms[fk][1] += wms; gt.st_first_ms[fk][2] += fms; gt.st_first_n[fk]++;
                     gt.st_dc_ms[dc][0] += vms; gt.st_dc_ms[dc][1] += wms; gt.st_dc_ms[dc][2] += fms; gt.st_dc_n[dc]++;
                 } else gt.st_none++;
@@ -13500,6 +14223,10 @@ static void gt_account(id<MTLCounterSampleBuffer> sb, struct gt_rec *rec, int n,
     if (gt_q != 4) gt.two_only++;
     gt.submits++;
     u64 now = now_ns();
+    if (tile_survey()) {
+        if (!tv_said_ns) tv_said_ns = now;
+        if (now - tv_said_ns > 30000000000ull) { tv_say(); tv_said_ns = now; }
+    }
     if (now - gt.last_ns > 5000000000ull) {
         if (gt.last_ns) {
             fprintf(stderr, "victory_metal: gpu times (5 s, %llu submits): compute %.0f ms in %llu encoders (%llu dispatches), render %.0f ms in %llu passes (%llu draws), blit %.0f ms in %llu encoders (%llu commands)\n",
@@ -13976,7 +14703,7 @@ static void pull_say(void)
                     PULL_RING_BYTES >> 20);
     }
     double mib = (double)d[PH_UNITS] * 64.0 / 1048576.0;
-    char line[2800];
+    char line[3600];
     int n = snprintf(line, sizeof line, "victory_metal: mesh pull (5 s, %llu presents): pull draws %u, groups %u, overflows %u (draws left out: "
                      "their pass past the room of the %llu MiB scratch ring), draws with no group %u (and %llu direct ones left out when encoding); "
                      "scratch taken %.0f MiB (%.1f MiB a present), max MiB a pass %.1f, ring wraps %u; encoded: draw commands %llu in "
@@ -14009,6 +14736,12 @@ static void pull_say(void)
                       d[PH_CULL_WITH] ? 100.0 * d[PH_CULL_GONE] / d[PH_CULL_WITH] : 0.0, d[PH_CULL_WITHOUT],
                       d[PH_CULL_WITH] + d[PH_CULL_WITHOUT]
                           ? 100.0 * ((double)d[PH_CULL_GONE] + d[PH_CULL_WITHOUT]) / ((double)d[PH_CULL_WITH] + d[PH_CULL_WITHOUT]) : 0.0);
+    if (n > (int)sizeof line - 1) n = (int)sizeof line - 1;
+    if (pull_cull() == 4)
+        n += snprintf(line + n, sizeof line - n, "; VICTORY_METAL_PULL_CULL=groups,count: thread groups with a triangle %u (%.0f a present), of them "
+                      "wholly outside the clip volume, whose vertices were not written, %u (%.1f%%); groups the title gave none %u", d[PH_CULL_WITH],
+                      presents ? (double)d[PH_CULL_WITH] / (double)presents : 0.0, d[PH_CULL_GONE],
+                      d[PH_CULL_WITH] ? 100.0 * d[PH_CULL_GONE] / d[PH_CULL_WITH] : 0.0, d[PH_CULL_WITHOUT]);
     if (n > (int)sizeof line - 1) n = (int)sizeof line - 1;
     if (atomic_load(&skip_n))
         n += snprintf(line + n, sizeof line - n, "; dispatches left out (VICTORY_METAL_SKIP_DISPATCH) %llu", atomic_exchange(&skip_done, 0));
@@ -14044,6 +14777,13 @@ static void pull_say(void)
         const u64 t16 = atomic_exchange(&tile16_passes, 0);
         n += snprintf(line + n, sizeof line - n, "; VICTORY_METAL_TILE16 %llu: passes with 16x16 tiles %llu (%.0f a present)",
                       tile16_max(), t16, presents ? (double)t16 / (double)presents : 0.0);
+    }
+    if (n > (int)sizeof line - 1) n = (int)sizeof line - 1;
+    if (tile_kinds()) {
+        n += snprintf(line + n, sizeof line - n, "; VICTORY_METAL_TILE_KINDS 1: passes with 16x16 tiles a present");
+        for (int i = 0; i < tk_count && n < (int)sizeof line - 1; i++)
+            n += snprintf(line + n, sizeof line - n, "%s %ux%u colors %u depth %u: %.1f", i ? "," : "", tk_rows[i].w, tk_rows[i].h, tk_rows[i].colors,
+                          tk_rows[i].depth, (double)atomic_exchange(&tk_passes[i], 0) / (double)(presents ? presents : 1));
     }
     if (n > (int)sizeof line - 1) n = (int)sizeof line - 1;
     if (pull_merge_on()) {
@@ -14531,7 +15271,7 @@ static NTSTATUS submit(void *p)
             if (!bpx_open && kind != K_PASS && kind != K_END_PASS)
                 bpx_between |= kind == K_BARRIER ? 1u
                              : kind == K_DISPATCH || kind == K_SYNC_DEPTH || kind == K_AMBIENT || kind == K_CLEAR_UAV || kind == K_UPSCALE
-                               || kind == K_WIRE_RESOLVE || (kind == K_SMALL_PASS && len != 2)
+                               || kind == K_WIRE_RESOLVE || kind == K_RAIN_RESOLVE || (kind == K_SMALL_PASS && len != 2)
                                || (kind == K_INDIRECT && len == 17 && o[0] == 2) ? 2u
                              : kind == K_COPY || kind == K_FILL || kind == K_UPLOAD || kind == K_DOWNLOAD || kind == K_COPY_TEXTURE ? 4u : 8u;
             if (gt_cur && gt_cur->kind == 1 && render
@@ -14602,7 +15342,7 @@ static NTSTATUS submit(void *p)
             if (pr_on) {
                 // VICTORY_METAL_PULL_REPEATS: what may change the data of pulled draws after it.
                 if (kind == K_DISPATCH ? !SKIPPED(o[0]) : kind == K_INDIRECT ? len == 17 && o[0] == 2 && o[4] && !SKIPPED(o[8])
-                    : kind == K_SYNC_DEPTH || kind == K_AMBIENT || kind == K_UPSCALE || kind == K_WIRE_RESOLVE
+                    : kind == K_SYNC_DEPTH || kind == K_AMBIENT || kind == K_UPSCALE || kind == K_WIRE_RESOLVE || kind == K_RAIN_RESOLVE
                          || (kind == K_SMALL_PASS && len != 2)) pr_epoch[PR_COMPUTE]++;
                 else if (kind == K_COPY || kind == K_COPY_TEXTURE || kind == K_DOWNLOAD) pr_epoch[PR_COPIES]++;
                 else if (kind == K_FILL || kind == K_CLEAR_UAV) pr_epoch[PR_CLEARS]++;
@@ -15422,7 +16162,7 @@ static NTSTATUS submit(void *p)
                     // VICTORY_METAL_PULL_CULL: the pass's K_RASTER and K_VIEWPORTS before the draw at hand (the pass
                     // is encoded after this, so they are read here as the scan meets them), in this half.
                     const u64 *cull_raster = NULL, *cull_viewports = NULL;
-                    const int cull_on = pull_cull() && AB_ON("cull");
+                    const int cull_on = pull_cull() && pull_cull() < 3 && AB_ON("cull");
                     u64 pr_draws = 0; // the draw commands of the pass (VICTORY_METAL_PULL_REPEATS), those of no group left out
                     #define PULL_TAKE(role, gpu, n_groups) do { \
                         u64 plen = pp[1], o_off = (scratch_used + 15) & ~15ull; \
@@ -15547,7 +16287,7 @@ static NTSTATUS submit(void *p)
                             }
                         }
                         // VICTORY_METAL_PULL_CULL=count: the ring's last 64 bytes are the counting cells.
-                        const int cull_cells = pull_cull() == 2;
+                        const int cull_cells = pull_cull() == 2 || pull_cull() == 4;
                         struct pull_params prm = { (uint32_t)pulled, (uint32_t)(PULL_RING_BYTES - (cull_cells ? 64 : 0)), (uint32_t)pull_ahead(),
                                                    (uint32_t)(n00_count() | cull_cells << 1) };
                         compute_cause = ENC_PASS_PREP;
@@ -15898,6 +16638,23 @@ static NTSTATUS submit(void *p)
                     d.storeAction = stores[(c[2] >> 8 & 0xff) % 2];
                     d.clearColor = MTLClearColorMake(as_float(c[3]), as_float(c[3] >> 32), as_float(c[4]), as_float(c[4] >> 32));
                 }
+                // VICTORY_RAIN_LAYER: the first drops since the layer was put over a picture clear it, the others are added.
+                if (o[42] & K_PASS_RAIN) {
+                    const u64 now = atomic_load(&present_no);
+                    if (rain_drawn == o[0] && now - rain_since <= 2) pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+                    else rain_since = now;
+                    rain_drawn = o[0];
+                }
+                // VICTORY_WIRE_OVERLAY: so do the first wires.
+                if (o[42] & K_PASS_WIRES) {
+                    const u64 now = atomic_load(&present_no);
+                    if (wires_drawn == o[0] && now - wires_since <= 2) {
+                        for (int i = 0; i < 2; i++) pass.colorAttachments[i].loadAction = MTLLoadActionLoad;
+                        if (wires_moved != o[43]) wires_mixed++;
+                    } else { wires_since = now; wires_moved = o[43]; }
+                    wires_drawn = o[0];
+                    wires_passes++;
+                }
                 const u64 *dp = o + 40, *st = o + 44;
                 if (dp[0]) {
                     __unsafe_unretained MTLRenderPassDepthAttachmentDescriptor *da = pass.depthAttachment;
@@ -15923,7 +16680,25 @@ static NTSTATUS submit(void *p)
                 pass.renderTargetHeight = o[49];
                 pass.defaultRasterSampleCount = o[50] ? o[50] : 1;
                 // VICTORY_METAL_TILE16: a small pass's tiles.
-                if (tile16_max() && o[48] * o[49] <= tile16_max() && ab_for("tile16")) {
+                // VICTORY_METAL_TILE_SURVEY: a size by chance in its place.
+                // VICTORY_METAL_TILE_KINDS: a large one's, by its kind; not beside the survey.
+                u64 tv_k = 0; uint32_t tv_s = 0;
+                const int tk = tile_kinds() && !tile_survey() && ab_for("tilekinds") ? tk_row(o) : -1;
+                if (tk >= 0) {
+                    pass.tileWidth = 16;
+                    pass.tileHeight = 16;
+                    atomic_fetch_add(&tk_passes[tk], 1);
+                } else if (tile_survey()) {
+                    unsigned wide = 0;
+                    for (int i = 0; i < 8; i++) {
+                        if (!o[5 * i]) continue;
+                        const MTLPixelFormat f = pass.colorAttachments[i].texture.pixelFormat;
+                        wide += f == MTLPixelFormatRGBA32Float || f == MTLPixelFormatRGBA32Uint || f == MTLPixelFormatRGBA32Sint;
+                    }
+                    tv_k = tv_kind(o, w, at + len, a->words);
+                    tv_s = tv_side(tv_k, o[50], wide, atomic_load(&present_no));
+                    if (tv_s > 1) { pass.tileWidth = tv_s == 2 ? 16 : 32; pass.tileHeight = 16; }
+                } else if (tile16_max() && o[48] * o[49] <= tile16_max() && ab_for("tile16")) {
                     pass.tileWidth = 16;
                     pass.tileHeight = 16;
                     atomic_fetch_add(&tile16_passes, 1);
@@ -15945,6 +16720,7 @@ static NTSTATUS submit(void *p)
                     }
                     gt_cur = &gt_rec[gt_n++]; memset(gt_cur, 0, sizeof *gt_cur);
                     gt_cur->kind = 1; gt_cur->w = (uint32_t)o[48]; gt_cur->h = (uint32_t)o[49];
+                    gt_cur->tv = tv_s; gt_cur->tv_kind = tv_k;
                     gt_cur->prep = (uint32_t)(prep_jobs < 0xffffffffull ? prep_jobs : 0xffffffffull);
                     gt_cur->cont = bpx_cont ? (prep_jobs ? 2 : 1) : 0;
                     // Attachments loaded (load code 0, Load) and stored (store code 0, Store): 8 colours, depth, stencil.
@@ -16294,14 +17070,29 @@ static NTSTATUS submit(void *p)
                 break;
             }
             case K_WIRE_RESOLVE: {
-                // VICTORY_WIRE_OVERLAY: the upscaled output darkened by the wires' coverage.
-                if (len != 7) { ok = 0; break; }
-                if (!o[0] || !o[1]) break;
+                // VICTORY_WIRE_OVERLAY: the upscaled output darkened by the wires, if any were drawn since the last.
+                if (len != 12) { ok = 0; break; }
+                if (!o[0] || !o[1] || !o[2] || wires_drawn != o[0]) break;
+                if (atomic_load(&present_no) - wires_since > 2) { wires_drawn = 0; break; }
                 compute_cause = ENC_CLEAR_UAV;
                 COMPUTE
                 if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
                 RESET_COMPUTE_CACHE();
-                if (wire_resolve(compute, TOBJ(o[0]), TOBJ(o[1]), o)) compute_dirty = 0;
+                if (wire_resolve(compute, TOBJ(o[0]), TOBJ(o[1]), TOBJ(o[2]), o)) compute_dirty = 0;
+                wires_drawn = 0;
+                break;
+            }
+            case K_RAIN_RESOLVE: {
+                // VICTORY_RAIN_LAYER: the layer of the raindrops over the upscaled output, if any were drawn since the last.
+                if (len != 9) { ok = 0; break; }
+                if (!o[0] || !o[1] || rain_drawn != o[0]) break;
+                if (atomic_load(&present_no) - rain_since > 2) { rain_drawn = 0; break; }
+                compute_cause = ENC_CLEAR_UAV;
+                COMPUTE
+                if (compute_dirty) [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+                RESET_COMPUTE_CACHE();
+                if (rain_resolve(compute, TOBJ(o[0]), TOBJ(o[1]), o)) compute_dirty = 0;
+                rain_drawn = 0;
                 break;
             }
             case K_SMALL_PASS: {
@@ -16562,13 +17353,39 @@ static NTSTATUS submit(void *p)
                     atomic_fetch_add(&up_waited, 1);
                     atomic_fetch_add(&up_waited_said, 1);
                 }
+                // VICTORY_METAL_CALM: what blinks is held, then the rest goes on as before, from the held picture.
+                static u64 calm_at, calm_last; // (upscales; the last one it ran behind)
+                __unsafe_unretained id<MTLTexture> held = nil, rims = nil;
+                if (us) calm_at++;
+                if (us && up_calm_wanted() && up_calm_pipeline(0) && ucolor.width == uc[0] && ucolor.height == uc[1]
+                    && up_calm_fits((uc[8] & 2) != 0, uc[0], uc[1], udepth, umotion)) {
+                    struct up_calm_tex ct;
+                    int fresh = us.reset || calm_last + 1 != calm_at;
+                    if (up_calm_textures(uscratch.width, uscratch.height, &ct, &fresh)) {
+                        const struct up_calm_args ca = { { uscratch.width, uscratch.height }, { uc[0], uc[1] }, { uf[6].f, uf[7].f },
+                                                         up_calm_value(CALM_AMOUNT), 0.85f, (uint32_t)fresh, up_calm_value(CALM_EDGES) > 0.0f, up_calm_value(CALM_UNCOVERED) };
+                        for (int k = 0; k < 2; k++) {
+                            up_calm_pass(compute, k, &ca, &ct, uscratch, udepth, umotion);
+                            BR_BAR(BR_BY_UPSCALE, [compute memoryBarrierWithScope:MTLBarrierScopeTextures]);
+                        }
+                        calm_last = calm_at;
+                        held = ct.dst;
+                        if (up_calm_value(CALM_RIM) > 0.0f) rims = ct.rim;
+                    }
+                }
+                if (rims) {
+                    const struct up_rim_args ra = { uc[2], uc[3], uf[10].f, up_calm_value(CALM_RIM), up_calm_value(CALM_SOFT_LIGHT), up_calm_value(CALM_UNCOVERED) };
+                    up_rim_pass(compute, &ra, held, rims, uout);
+                    RESET_COMPUTE_CACHE();
+                } else {
                 [compute setComputePipelineState:up];
                 RESET_COMPUTE_CACHE();
                 [compute setBytes:&uk length:sizeof uk atIndex:0];
-                [compute setTexture:us ? uscratch : ucolor atIndex:0];
+                [compute setTexture:held ? held : us ? uscratch : ucolor atIndex:0];
                 [compute setTexture:uout atIndex:1];
                 [compute dispatchThreadgroups:MTLSizeMake((uc[2] + 7) / 8, (uc[3] + 7) / 8, 1)
                         threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+                }
                 BR_BAR(BR_BY_UPSCALE, [compute memoryBarrierWithScope:MTLBarrierScopeTextures]);
                 compute_dirty = 0;
                 // VICTORY_FRAMEGEN=mvfg: the frame's depth and motion vectors, kept for the frame generated at its present
@@ -17824,6 +18641,17 @@ static NTSTATUS small_pass_ready(void *p)
     return 0;
 }
 
+// 48 (VICTORY_RAIN_LAYER, ABI 62; VICTORY_WIRE_OVERLAY, ABI 63): makes the kernels of K_RAIN_RESOLVE (*p 0) or
+// K_WIRE_RESOLVE (1) now, on the calling thread; *p: whether both are there.
+static NTSTATUS rain_ready(void *p)
+{
+    @autoreleasepool {
+        *(u64 *)p = device && (*(u64 *)p == 1 ? wire_resolve_pipeline(0) != nil && wire_resolve_pipeline(1) != nil
+                                              : rain_resolve_pipeline(0) != nil && rain_resolve_pipeline(1) != nil);
+    }
+    return 0;
+}
+
 // 47 (tests alone, the title's run never calls it; ABI 60): `op` 0: whether the copy `q` must come after `e`, before it
 // (buffer, offset, buffer, offset, bytes; copies_meet: 0 no, 1 by the buffer, 2 by the memory under two). 1: the barriers
 // of VICTORY_METAL_UPSCALE_WAIT so far. 2: what buffer q[0] counted (`order_notes.n`), into the ON_N words at q[1]; `out`:
@@ -17926,7 +18754,8 @@ static NTSTATUS entry_gone(void *p) { (void)p; return 0; }
     X(poll_mouse) \
     X(release_many) \
     X(compile_max) \
-    X(order_test)
+    X(order_test) \
+    X(rain_ready)
 ENTRIES(ENTRY_FN)
 __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     ENTRIES(ENTRY_AT)

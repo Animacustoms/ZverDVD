@@ -118,6 +118,9 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 // while `VICTORY_RENDER_SIZE_LOG` is off).
                 #[cfg(windows)]
                 crate::render_size::note_program(stage, &full.to_hex()[..16], bytes);
+                // mac (`VICTORY_METAL_FENCE_DEPS=causes`, log only): the programs that pick draws.
+                #[cfg(windows)]
+                crate::metal::pick_waits::note_program(stage, &full.to_hex()[..16], bytes);
                 Arc::new(Shader::with_hash(stage, bytes, full))
             })
             .clone()
@@ -307,6 +310,8 @@ impl Shader {
         // is part of every translation's key: a line more there, and all of
         // them are made anew, with the switch or without.
         options.decided_selects |= crate::mac_switches::decided_selects_for(&self.hash);
+        // The same of `VICTORY_HALVES_LDS_ORDER` with a list.
+        options.lds_order |= crate::mac_switches::lds_order_for(&self.hash);
         crate::shader_cache::first_options(self.stage == "compute", &self.hash, options)
     }
 
@@ -323,6 +328,24 @@ impl Shader {
         let made = crate::shader_cache::host_shader_with(&container, victory_shader::emit::Options { rect_vertices: true, ..options }).0?;
         let first = self.translated().ok_or("it has no first translation")?;
         Ok((made.dxil != first.host.dxil).then_some(made))
+    }
+
+    /// mac (`VICTORY_MODEL_FADE`): pixel program `self` translated to discard
+    /// the pixels of each quad its draw's mask leaves out
+    /// (`victory_shader::emit::Options::quad_mask`), as a program of its own.
+    pub(crate) fn translate_faded(&self) -> Result<Arc<Shader>, String> {
+        let container = self.console_container();
+        if container.is_empty() {
+            return Err("its container is gone".into());
+        }
+        let first = self.translated().ok_or("it has no first translation")?;
+        let options = victory_shader::emit::Options { quad_mask: true, ..self.options() };
+        let host = crate::shader_cache::host_shader_with(&container, options).0?;
+        let code = victory_shader::native::RootType::Other(victory_shader::emit::USER_QUAD_MASK);
+        if !host.user_data.iter().any(|u| u.root == code) {
+            return Err("its translation reads no mask".into());
+        }
+        Ok(self.with_translation(Translated { host, used: first.used.clone(), format: first.format, tables: Default::default() }))
     }
 
     /// The translation, made on first use (or taken from the cache); a
@@ -365,9 +388,14 @@ impl Shader {
                         || (self.stage == "compute" && crate::mac_switches::ab_second().is_some() && done.0.is_ok())
                         // mac: and a vertex shader's, which may be one of
                         // rectangle lists ([`Shader::translate_rectangles`]).
-                        || (self.stage == "vertex" && crate::mac_switches::rect_vertex() && done.0.is_ok());
+                        || (self.stage == "vertex" && crate::mac_switches::rect_vertex() && done.0.is_ok())
+                        // mac: and a pixel shader's, whose draws may come
+                        // under a mask ([`Shader::translate_faded`]).
+                        || (self.stage == "pixel" && crate::model_fade::on() && done.0.is_ok());
                     if !keep {
                         *container = Vec::new();
+                    } else if self.stage == "pixel" && crate::model_fade::on() {
+                        crate::model_fade::kept(container.len());
                     }
                     done
                 };
@@ -781,6 +809,11 @@ struct Pipeline {
     /// after ([`alpha_light`]; always false while it is off).
     #[cfg(windows)]
     alpha_light: bool,
+    /// mac: which of the sun's shadow programs that do every other pixel its
+    /// program is (`crate::sun_every_pixel`); 0: none (always while
+    /// `VICTORY_SUN_EVERY_PIXEL` is off).
+    #[cfg(windows)]
+    half_sun: u8,
 }
 const _: () = assert!(offset_of!(Pipeline, packet) == 0x10);
 
@@ -860,6 +893,7 @@ pub(crate) fn pipeline_for_test(stage: &'static str, bytes: &[u8], topology: Opt
         ambient: 0,
         ray_pass: 0,
         alpha_light: false,
+        half_sun: 0,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });
@@ -1058,13 +1092,20 @@ pub(crate) fn pull_more() -> (bool, bool) {
 /// halves run one set of programs. `count`: the forms also count what they
 /// leave out (programs of their own; a measure). The forms for runs
 /// ([`pull_merge`]) are as without it. 0 off, 1 on, 2 on and counted.
+///
+/// `groups` (3) is another form: a thread group (a meshlet) whose every vertex
+/// is beyond one side of the clip volume, or that has no primitive, writes no
+/// vertices to the ring. Nothing is asked of a triangle, and nothing of how
+/// the draw culls. `groups,count` (4) also counts the groups.
 #[cfg(windows)]
 pub(crate) fn pull_cull() -> u8 {
     static ON: OnceLock<u8> = OnceLock::new();
     *ON.get_or_init(|| {
         let level = pull_cull_rule(std::env::var("VICTORY_METAL_PULL_CULL").ok().as_deref());
         let on = if mesh_pull() { level } else { 0 };
-        if on != 0 {
+        if on >= 3 {
+            tracing::info!(counted = on == 4, "VICTORY_METAL_PULL_CULL=groups: pull variants' compute forms write no vertices of thread groups wholly outside the clip volume");
+        } else if on != 0 {
             tracing::info!(counted = on == 2, "VICTORY_METAL_PULL_CULL: pull variants' compute forms leave out the triangles outside the clip volume and those facing away");
         } else if level != 0 {
             tracing::warn!("VICTORY_METAL_PULL_CULL changes nothing without VICTORY_METAL_MESH_PULL=1");
@@ -1136,13 +1177,16 @@ fn take_own_checks(mesh: &str, dxil: &mut Vec<u8>) -> bool {
     own.is_ok()
 }
 
-/// [`pull_cull`]'s rule: `1` on, `count` on and counted, anything else off
+/// [`pull_cull`]'s rule: `1` on, `count` on and counted, `groups` by thread
+/// group, `groups,count` that and counted, anything else off
 /// (as the bridge reads it).
 #[cfg(windows)]
 fn pull_cull_rule(value: Option<&str>) -> u8 {
     match value {
         Some("1") => 1,
         Some("count") => 2,
+        Some("groups") => 3,
+        Some("groups,count") => 4,
         _ => 0,
     }
 }
@@ -1201,6 +1245,42 @@ pub(crate) fn metal_pull<'a>(this: This) -> Option<&'a metal::PullPipeline> {
         return None;
     }
     make::ready_pull(&pipeline(this).host)
+}
+
+/// mac (`VICTORY_MODEL_FADE`): the form of a title pipeline for the draw about
+/// to be recorded under a mask over a quad of pixels; `None` where that draw is
+/// whole (`crate::model_fade`). Its first call has the form made.
+#[cfg(windows)]
+pub(crate) fn metal_fade<'a>(this: This) -> Option<&'a metal::FadePipeline> {
+    if this.is_null() {
+        return None;
+    }
+    make::ready_fade(&pipeline(this).host)
+}
+
+/// mac (`VICTORY_MODEL_FADE`): the pixel program for a pipeline without one
+/// (`victory_shader::emit::quad_mask_program`).
+#[cfg(windows)]
+fn fade_program() -> Arc<Shader> {
+    static PROGRAM: OnceLock<Arc<Shader>> = OnceLock::new();
+    PROGRAM
+        .get_or_init(|| {
+            let host = victory_shader::emit::quad_mask_program();
+            let full_hash = *blake3::hash(&host.dxil).as_bytes();
+            let translated = OnceLock::new();
+            let _ = translated.set(Some(Translated { host, used: Vec::new(), format: false, tables: Default::default() }));
+            Arc::new(Shader {
+                stage: "pixel",
+                hash: "fade000000000000".to_owned(),
+                full_hash,
+                size: 0,
+                container: Mutex::new(Vec::new()),
+                spilled: OnceLock::new(),
+                translated,
+                options: None,
+            })
+        })
+        .clone()
 }
 
 /// `VICTORY_METAL_MESH_PULL`: a mesh shader's compute form
@@ -1778,6 +1858,12 @@ fn hand_out(
     };
     #[cfg(windows)]
     let alpha_light = crate::alpha_light::follows(shaders.iter().map(|s| s.hash.as_str()));
+    // mac (`VICTORY_SUN_EVERY_PIXEL`; nothing without it).
+    #[cfg(windows)]
+    let (half_sun, sun) = match &shaders[..] {
+        [s] if s.stage == "compute" && crate::sun_every_pixel::on() => (crate::sun_every_pixel::tag(&s.hash), Some(s.hash.clone())),
+        _ => (0, None),
+    };
     let pipeline = Box::new(Pipeline {
         object: Object::new(&FUNCTIONS),
         packet: [0; 8],
@@ -1793,10 +1879,39 @@ fn hand_out(
         ray_pass,
         #[cfg(windows)]
         alpha_light,
+        #[cfg(windows)]
+        half_sun,
         shaders,
         bound: std::sync::atomic::AtomicBool::new(false),
     });
-    object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out)
+    let result = object::hand_out(PIPELINE, pipeline, iid, &PIPELINE_IIDS, out);
+    #[cfg(windows)]
+    if let Some(hash) = sun
+        && result >= 0
+        && !out.is_null()
+    {
+        // SAFETY: handed out there just now.
+        let made = unsafe { *out };
+        if crate::sun_every_pixel::note(&hash, made as usize) {
+            object::add_ref(made);
+            self::make::begin(&self::pipeline(made).host);
+        }
+    }
+    result
+}
+
+/// mac (`VICTORY_SUN_EVERY_PIXEL`): the title's pipeline that works the sun's
+/// shadow out at every pixel, for a dispatch of `this`, which does every other
+/// one, once that can run without a wait; else `this` ([`crate::sun_every_pixel`]).
+#[cfg(windows)]
+pub(crate) fn whole_sun(this: This) -> This {
+    if this.is_null() {
+        return this;
+    }
+    match pipeline(this).half_sun {
+        0 => this,
+        tag => crate::sun_every_pixel::instead(tag, |p| make::state(&pipeline(p as This).host) == Some(true)).map_or(this, |p| p as This),
+    }
 }
 
 /// Device method.

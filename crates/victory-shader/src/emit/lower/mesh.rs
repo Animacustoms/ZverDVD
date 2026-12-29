@@ -754,6 +754,18 @@ fn fitted_order(start: u32, slots: &[Option<Vec<u8>>], free: &[Vec<u8>]) -> Vec<
     order
 }
 
+/// Sets the counts of a group of `threads` and gives the primitives'. With
+/// `fit` (`Mac::mesh_count_fit`; after WinMac 27d09fe5) no more primitives
+/// than threads: each thread culls, and may then write, the one of its
+/// number, and the host drew those past the threads with whatever indices
+/// they had. The declared maxima stay in the signature.
+fn set_counts(s: &mut Shader, mesh: Mesh, threads: u32, fit: bool) -> V {
+    let primitives = if fit { mesh.max_primitives.min(threads) } else { mesh.max_primitives };
+    let (v, p) = (s.m.i32(mesh.max_vertices), s.m.i32(primitives));
+    s.op(s.entry, "setMeshOutputCounts", Attr::NoUnwind, s.t.void, 168, &[v, p]);
+    p
+}
+
 impl Lower<'_> {
     /// Pixel: the discard that stands in for the clipper where the pair's
     /// clip distances are an ordinary element ([`soften_clip`]): first
@@ -815,6 +827,11 @@ impl Lower<'_> {
             if let Some(why) = pull_refused(&self.s.outputs, &self.s.prims, self.x.mac.mesh_pull_clip) {
                 return Err(why);
             }
+            if self.x.mac.mesh_pull_cull >= 3 {
+                // Mac: the thread keeps what it exports; the program's end
+                // writes the ring, if the group can show (`pull_groups`).
+                return self.pull_groups_begin();
+            }
             if self.x.mac.mesh_pull_cull != 0 {
                 // Mac (`Mac::mesh_pull_cull`): the primitive starts culled
                 // in the group's memory; the program's end writes the ring.
@@ -833,12 +850,7 @@ impl Lower<'_> {
         }
         let e = self.s.entry;
         let void = self.s.t.void;
-        let (v, p) = (
-            self.s.m.i32(mesh.max_vertices),
-            self.s.m.i32(mesh.max_primitives),
-        );
-        self.s
-            .op(e, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+        let p = set_counts(&mut self.s, mesh, threads, self.x.mac.mesh_count_fit);
         let flat = self.mesh_thread();
         let guard = (threads > mesh.max_primitives).then(|| self.s.m.cmp(e, pred::IULT, flat, p));
         let at = self.begin_guarded(guard);
@@ -1311,6 +1323,21 @@ impl Lower<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With the switch the primitives counted are the ones a thread can
+    /// write; without it, the declared ones.
+    #[test]
+    fn fitted_counts_hold_only_primitives_a_thread_writes() {
+        for (threads, max_primitives, fitted) in [(32, 128, 32), (32, 32, 32), (32, 17, 17)] {
+            for (fit, want) in [(true, fitted), (false, max_primitives)] {
+                let mut s = Shader::new(false);
+                set_counts(&mut s, Mesh { max_vertices: 128, max_primitives, topology: 2 }, threads, fit);
+                s.m.terminate(s.entry, Term::Ret);
+                let count = |k| s.m.constant_call_args("dx.op.setMeshOutputCounts", k);
+                assert_eq!((count(1), count(2)), (vec![Some(128)], vec![Some(want)]), "{threads}, {max_primitives}, {fit}");
+            }
+        }
+    }
 
     fn element(name: &str, index: u32, kind: u8, comp: u8, row: u32, col: u8, cols: u8) -> SigElement {
         SigElement {

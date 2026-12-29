@@ -133,7 +133,7 @@ enum Snapshot {
         if let exe { model.settings.exePath = exe }
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         try? await Task.sleep(for: .milliseconds(400))
-        // "Recommended" first, with its command (compare-play-now.sh); then "Quality".
+        // "Balanced" first, with its command (compare-play-now.sh); then "Quality", "Speed" and, at the end, "Ultra".
         for lang in Lang.allCases {
             model.settings.language = lang.rawValue
             render(MainView(model: model) {}, to: dir + "/main_\(lang.rawValue)_play.png")
@@ -142,13 +142,17 @@ enum Snapshot {
         try? (model.command + "\n").write(toFile: dir + "/command-play.txt", atomically: true, encoding: .utf8)
         let states = [Lang.ru, .uk].flatMap { Self.states(model: model, in: $0, into: dir) }
         model.mode = .max
-        // What "Copy the command" gives for the default (Recommended) settings, to check against a dry run.
+        // What "Copy the command" gives in "Quality" with nothing set, to check against a dry run.
         try? (model.command + "\n").write(toFile: dir + "/command.txt", atomically: true, encoding: .utf8)
         var written = Lang.allCases.flatMap { ["main_\($0.rawValue)_play", "folders_\($0.rawValue)"] } + states
         for lang in Lang.allCases {
             model.settings.language = lang.rawValue
             let tag = lang.rawValue
             render(MainView(model: model) {}, to: dir + "/main_\(tag).png")
+            model.showsNew = true
+            render(MainView(model: model) {}, to: dir + "/main_\(tag)_new.png")
+            model.showsNew = false
+            written.append("main_\(tag)_new")
             render(AdvancedView(model: model) {}.frame(width: 1080), to: dir + "/advanced_\(tag).png")
             render(TimeStepHelp(model: model), to: dir + "/time-help_\(tag).png")
             render(FlagsView(model: model).frame(width: 1060, height: 1500), to: dir + "/extra-flags_\(tag).png")
@@ -164,18 +168,10 @@ enum Snapshot {
         model.set("VICTORY_METAL_BUDGET_GB", "14,4")
         render(AdvancedView(model: model) {}.frame(width: 1080), to: dir + "/advanced_ru_step-0.1_series-x.png")
         written.append("advanced_ru_step-0.1_series-x")
-        // The second profile chosen, with what Copy the command gives for it.
+        // The other modes, with what Copy the command gives for each.
         var plain = ZverCore.Settings()
         plain.repoRoot = model.settings.repoRoot
         model.settings = plain
-        model.mode = .pro
-        for lang in Lang.allCases {
-            model.settings.language = lang.rawValue
-            render(MainView(model: model) {}, to: dir + "/main_\(lang.rawValue)_pro.png")
-            written.append("main_\(lang.rawValue)_pro")
-        }
-        model.settings.language = Lang.ru.rawValue
-        try? (model.command + "\n").write(toFile: dir + "/command-pro.txt", atomically: true, encoding: .utf8)
         model.mode = .speed
         for lang in Lang.allCases {
             model.settings.language = lang.rawValue
@@ -184,15 +180,23 @@ enum Snapshot {
         }
         model.settings.language = Lang.ru.rawValue
         try? (model.command + "\n").write(toFile: dir + "/command-speed.txt", atomically: true, encoding: .utf8)
-        model.settings.profile = ScriptProfile.name
+        model.mode = .ultra
+        for lang in Lang.allCases {
+            model.settings.language = lang.rawValue
+            render(MainView(model: model) {}, to: dir + "/main_\(lang.rawValue)_ultra.png")
+            written.append("main_\(lang.rawValue)_ultra")
+        }
+        model.settings.language = Lang.ru.rawValue
+        try? (model.command + "\n").write(toFile: dir + "/command-ultra.txt", atomically: true, encoding: .utf8)
+        model.mode = .max
         written += benchmark(model: model, into: dir)
         written += setup(model: model, into: dir)
         print("snapshot: wrote \(written.count) pictures to \(dir)")
         NSApp.terminate(nil)
     }
 
-    /// The first mode, in Russian, in the states a person can meet: ready, the game running, a file missing, a run that
-    /// ended with an error, HDR turned off, a screen without HDR, each level of Mac; and Advanced as that mode locks it. Made up, all of
+    /// "Balanced", in Russian, in the states a person can meet: ready, the game running, a file missing, a run that
+    /// ended with an error, HDR and generated frames turned on, a screen without HDR, each level of Mac; and Advanced as that mode locks it. Made up, all of
     /// it: nothing is started, and the model is as it was afterwards.
     @MainActor
     static func states(model: LauncherModel, in lang: Lang, into dir: String) -> [String] {
@@ -206,7 +210,7 @@ enum Snapshot {
             (model.settings, model.running, model.lastExit, model.failed) = (settings, false, nil, false)
             model.settings.language = lang.rawValue
             model.settings.playNow = true
-            (model.settings.playHDR, model.settings.playFrameGen) = (true, true)
+            (model.settings.playHDR, model.settings.playFrameGen) = (false, false)
             model.asMac = MacLevel(chip: "Apple M1 Max", gpuCores: 32, memory: 64 << 30)
             model.asRoom = nil
             model.screens = [HDRScreen(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), potential: 16)]
@@ -227,13 +231,13 @@ enum Snapshot {
         (model.lastExit, model.failed) = (model.t("run.exit", 1), true)
         draw("failed", MainView(model: model) {})
         reset()
-        model.settings.playHDR = false
-        draw("hdr-off", MainView(model: model) {})
+        model.settings.playHDR = true
+        draw("hdr-on", MainView(model: model) {})
         reset()
-        model.settings.playFrameGen = false
-        draw("framegen-off", MainView(model: model) {})
+        model.settings.playFrameGen = true
+        draw("framegen-on", MainView(model: model) {})
         model.asMac = MacLevel(chip: "Apple M2", gpuCores: 10, memory: 16 << 30)
-        draw("framegen-off-base", MainView(model: model) {})
+        draw("framegen-on-base", MainView(model: model) {})
         reset()
         model.screens = [HDRScreen(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080), potential: 1)]
         draw("no-hdr-screen", MainView(model: model) {})
@@ -343,7 +347,7 @@ enum Snapshot {
             draw("no-save")
             run.pretend(.running(model.t("bench.now.running", 64, 150)), ready: ready)
             draw("running")
-            run.show(.failure(.notStarted))
+            run.show(.failure(.notStarted("did not arm in 300 s from the interpreter's first pass: for the world to load")))
             draw("not-started")
             guard var r = log.result else { continue }
             run.show(.success(r))

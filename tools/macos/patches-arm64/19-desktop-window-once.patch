@@ -1,0 +1,162 @@
+win32u: a process that has no desktop window says why, asks again for up to a second, and does not end itself over it.
+
+What happened to a player (issue 20 of the port, M1 Max, macOS 27.3; three reports of one evening, "Trying to recursively lock an
+os_once_t"): get_desktop_window got no window and registered the builtin classes all the same; the cursor of the first of them
+loaded the display driver, which wants the desktop window, and came to the same pthread_once in the same thread. macOS kills
+a process for that. Wine 12.0-rc3 has the same code. With this change the thread gets its desktop and the desktop's class again if
+they are missing, and the window is asked for 20 times, 50 ms apart; if there is none then, the process goes on with the driver
+that shows nothing, as Wine means it to, and neither starts explorer nor waits again at its later calls. Why the window was missing is not known: the line to stderr says what the server answered.
+With the desktop window there, nothing is done otherwise.
+
+Source:  ours. Licence: LGPL-2.1-or-later, like Wine.
+NOT BUILT YET, NOT RUN YET.
+
+Author:   ZverDVD
+Licence:  LGPL-2.1-or-later, as Wine
+---
+diff --git a/dlls/win32u/class.c b/dlls/win32u/class.c
+index 3ebef66c411434b740f0d29fc41d029cf5db885a..bc53db70f3ad3383db57e5958fc907533b7ec157 100644
+--- a/dlls/win32u/class.c
++++ b/dlls/win32u/class.c
+@@ -1093,6 +1093,9 @@ static void register_builtin( enum ntuser_client_procs proc )
+     if (class.hCursor) NtUserDestroyCursor( class.hCursor, 0 );
+ }
+ 
++/* the thread that is registering the builtin classes, 0 before and after */
++static LONG registering_builtins;
++
+ static void register_builtins(void)
+ {
+     struct builtin_class_descr *edit_class = builtin_classes + NTUSER_WNDPROC_EDIT;
+@@ -1103,8 +1106,10 @@ static void register_builtins(void)
+      * bytes size. Civilization II depends on the size being 6, so we use that even in wow64. */
+     if (sizeof(void *) == 4 || NtCurrentTeb()->WowTebOffset) edit_class->extra = 6;
+ 
++    InterlockedExchange( &registering_builtins, GetCurrentThreadId() );
+     for (i = 0; i < ARRAY_SIZE(builtin_classes); i++) if (builtin_classes[i].name) register_builtin( i );
+     KeUserModeCallback( NtUserInitBuiltinClasses, NULL, 0, &ret_ptr, &ret_len );
++    InterlockedExchange( &registering_builtins, 0 );
+ }
+ 
+ /***********************************************************************
+@@ -1113,6 +1118,11 @@ static void register_builtins(void)
+ void register_builtin_classes(void)
+ {
+     static pthread_once_t init_once = PTHREAD_ONCE_INIT;
++
++    /* zverdvd: without a desktop window the display driver is not loaded yet; the
++     * classes' cursors then load it, which asks for the desktop window and comes
++     * here again. macOS kills a process that enters its own pthread_once twice. */
++    if (ReadNoFence( &registering_builtins ) == GetCurrentThreadId()) return;
+     pthread_once( &init_once, register_builtins );
+ }
+ 
+diff --git a/dlls/win32u/winstation.c b/dlls/win32u/winstation.c
+index 3c55a80c5e1b18de126c67003355ff534797e928..2ae82ba2e1a455e5eeeb5dfbf518f14640e13b82 100644
+--- a/dlls/win32u/winstation.c
++++ b/dlls/win32u/winstation.c
+@@ -25,8 +25,10 @@
+ #include <assert.h>
+ #include <stdarg.h>
+ #include <stddef.h>
++#include <stdio.h>
+ 
+ #include <pthread.h>
++#include <unistd.h>
+ 
+ #include "ntstatus.h"
+ #include "windef.h"
+@@ -771,6 +773,19 @@ BOOL WINAPI NtUserGetObjectInformation( HANDLE handle, INT index, void *info,
+     }
+ }
+ 
++/* zverdvd: to stderr with WINEDEBUG=-all as well, which a player's start has */
++static void __attribute__((format (printf, 1, 2))) say( const char *format, ... )
++{
++    char buffer[256];
++    va_list args;
++    int len;
++
++    va_start( args, format );
++    len = vsnprintf( buffer, sizeof(buffer), format, args );
++    va_end( args );
++    if (len > 0) write( 2, buffer, min( len, (int)sizeof(buffer) - 1 ));
++}
++
+ /***********************************************************************
+  *           NtUserSetObjectInformation   (win32u.@)
+  */
+@@ -804,6 +819,7 @@ static inline TEB64 *NtCurrentTeb64(void) { return (TEB64 *)NtCurrentTeb()->GdiB
+ 
+ HWND get_desktop_window(void)
+ {
++    static LONG gave_up;  /* zverdvd: no window after all the tries below: once a process, not at each of the many calls */
+     struct user_thread_info *thread_info = get_user_thread_info();
+     BOOL is_service;
+ 
+@@ -814,7 +830,7 @@ HWND get_desktop_window(void)
+ 
+     SERVER_START_REQ( get_desktop_window )
+     {
+-        req->force = is_service;
++        req->force = is_service || ReadNoFence( &gave_up );
+         if (!wine_server_call( req ))
+         {
+             thread_info->top_window = wine_server_ptr_handle( reply->top_window );
+@@ -823,7 +839,7 @@ HWND get_desktop_window(void)
+     }
+     SERVER_END_REQ;
+ 
+-    if (!thread_info->top_window)
++    if (!thread_info->top_window && !ReadNoFence( &gave_up ))
+     {
+         static const WCHAR appnameW[] = {'\\','?','?','\\','C',':','\\','w','i','n','d','o','w','s',
+             '\\','s','y','s','t','e','m','3','2','\\','e','x','p','l','o','r','e','r','.','e','x','e',0};
+@@ -840,7 +856,7 @@ HWND get_desktop_window(void)
+         WCHAR desktop[MAX_PATH];
+         PEB *peb = RtlGetCurrentPeb();
+         HANDLE process = 0, thread;
+-        unsigned int status;
++        unsigned int status, tries;
+ 
+         SERVER_START_REQ( set_user_object_info )
+         {
+@@ -900,16 +916,32 @@ HWND get_desktop_window(void)
+         }
+         else ERR_(win)( "failed to start explorer %x\n", status );
+ 
+-        SERVER_START_REQ( get_desktop_window )
++        /* zverdvd: without a desktop window the process gets the driver that shows
++         * nothing, for good. Say why there is none, give the thread its desktop and
++         * the class again if they are missing, and ask for up to a second. */
++        for (tries = 0; tries < 20; tries++)
+         {
+-            req->force = 1;
+-            if (!wine_server_call( req ))
++            SERVER_START_REQ( get_desktop_window )
+             {
+-                thread_info->top_window = wine_server_ptr_handle( reply->top_window );
+-                thread_info->msg_window = wine_server_ptr_handle( reply->msg_window );
++                req->force = 1;
++                if (!(status = wine_server_call( req )))
++                {
++                    thread_info->top_window = wine_server_ptr_handle( reply->top_window );
++                    thread_info->msg_window = wine_server_ptr_handle( reply->msg_window );
++                }
+             }
++            SERVER_END_REQ;
++
++            if (thread_info->top_window) break;
++            if (!tries) say( "wine: no desktop window (status %x, window station %p, desktop %p), pid %d: trying again\n", status,
++                             NtUserGetProcessWindowStation(), NtUserGetThreadDesktop( GetCurrentThreadId() ), getpid() );
++            if (!NtUserGetThreadDesktop( GetCurrentThreadId() )) winstation_init();
++            register_desktop_class();
++            usleep( 50000 );
+         }
+-        SERVER_END_REQ;
++        if (!thread_info->top_window) InterlockedExchange( &gave_up, 1 );
++        if (tries) say( "wine: %s the desktop window after %u tries, pid %d\n", thread_info->top_window ? "got" : "did not get",
++                        min( tries + 1, 20 ), getpid() );
+     }
+     if (!thread_info->top_window) ERR_(win)( "failed to create desktop window\n" );
+     else user_driver->pSetDesktopWindow( thread_info->top_window );

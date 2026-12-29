@@ -52,7 +52,7 @@ pub(crate) fn on() -> bool {
         }
         use crate::list::{chain_places, frame_seam, light_sets};
         if light_sets::on() || chain_places::on() || frame_seam::on() || super::hole_lists::on() {
-            tracing::warn!("{SWITCH}=1 does nothing beside VICTORY_LIGHT_SETS, VICTORY_CHAIN_PLACES, VICTORY_FRAME_SEAM or VICTORY_HOLE_LISTS");
+            tracing::warn!("{SWITCH}=1 does nothing beside VICTORY_LIGHT_SETS, VICTORY_CHAIN_PLACES, VICTORY_FRAME_SEAM, VICTORY_COMPUTE_MOVES or VICTORY_HOLE_LISTS");
             return false;
         }
         tracing::info!("{SWITCH}=1: the heap sync and the rest of a submission run on a thread of their own, in the calls' order");

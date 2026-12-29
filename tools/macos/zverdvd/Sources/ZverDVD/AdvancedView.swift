@@ -2,7 +2,7 @@ import ZverCore
 import SwiftUI
 
 /// Everything, on every Mac, whatever the main window offers there: the four modes; and for all but the first the pad, the
-/// console, the sizes, the folders of the caches and of Wine, the presets and the profile's list. "Recommended" takes none of
+/// console, the sizes, the folders of the caches and of Wine, the presets and the profile's list. "Balanced" takes none of
 /// these, and they are then locked.
 struct AdvancedView: View {
     @Bindable var model: LauncherModel
@@ -26,8 +26,8 @@ struct AdvancedView: View {
                 Choice(options: PlayMode.allCases.filter(model.has).map { ($0, $0.title) }, chosen: model.mode) { model.chooseByHand($0) }
                     .disabled(model.running)
                     .accessibilityElement(children: .contain).accessibilityLabel(t("main.mode"))
-                // (Of "Quality" alone: every Mac is offered the others.)
-                if model.mode == .max, !model.level.offer.modes.contains(.max) { Text(t("advanced.more")).foregroundStyle(Look.soft) }
+                // (Of "Ultra" and "Quality" alone: every Mac is offered the others.)
+                if [.ultra, .max].contains(model.mode), !model.level.offer.modes.contains(.max) { Text(t("advanced.more")).foregroundStyle(Look.soft) }
                 Spacer(minLength: 0)
                 if !model.level.offer.parts.contains(.benchmark) { Button(t("main.benchmark")) { benchmarkOpen = true }.disabled(model.running) }
             }
@@ -62,7 +62,7 @@ struct AdvancedView: View {
             VStack(alignment: .leading, spacing: 12) {
                 pathsBox(t).disabled(model.settings.playNow)
                 presetBox(t).disabled(model.settings.playNow)
-                // (Only to be read, so in the first mode too.)
+                // (Only to be read, so in "Balanced" too.)
                 profileBox(t, height: list)
             }
         }
@@ -99,17 +99,20 @@ struct AdvancedView: View {
     // MARK: Console
 
     private func consoleBox(_ t: Loc) -> some View {
-        GroupBox(t("console.title")) {
+        // (In "Speed" the choice does nothing: what the game is told is shown, and the choice stays for the other modes.)
+        let (told, speed) = (model.settings.consoleTold, model.mode == .speed)
+        return GroupBox(t("console.title")) {
             VStack(alignment: .leading, spacing: 6) {
-                Picker("", selection: $model.settings.console) {
+                Picker("", selection: speed ? .constant(told) : $model.settings.console) {
                     Text("Xbox Series S").tag("series-s")
                     Text("Xbox Series X").tag("series-x")
                 }
                 .pickerStyle(.radioGroup)
                 .horizontalRadioGroupLayout()
                 .labelsHidden()
-                Text(t(model.settings.console == "series-x" ? "console.note.x" : "console.note.s"))
-                    .font(.caption).foregroundStyle(model.settings.console == "series-x" ? Look.amber : Look.dim)
+                .disabled(speed)
+                Text(speed ? t("console.note.speed", PlayMode.speed.title) : t(told == "series-x" ? "console.note.x" : "console.note.s"))
+                    .font(.caption).foregroundStyle(told == "series-x" ? Look.amber : Look.dim)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -145,12 +148,12 @@ struct AdvancedView: View {
                         Text(model.ecoRender.map { t("graphics.output.script", $0) } ?? t("graphics.render.title_default")).tag("")
                         ForEach(model.renderOptions, id: \.self) { Text($0).tag($0) }
                     }
-                    .labelsHidden()
+                    .labelsHidden().disabled(model.drawsWhole)
                     .help(t("graphics.render.help"))
                 }
                 GridRow {
                     Color.clear.frame(width: 1, height: 1)
-                    Text(t("graphics.render.experimental"))
+                    Text(t(model.drawsWhole ? "graphics.render.series_x" : "graphics.render.experimental"))
                         .font(.caption).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
                 }
                 GridRow {

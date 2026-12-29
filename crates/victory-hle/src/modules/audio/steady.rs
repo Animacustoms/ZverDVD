@@ -15,24 +15,32 @@
 //! A line every 10 s while something changed: streams opened, the calls
 //! that met a full buffer, those a retry got through and those that still
 //! failed (handed to the title), the longest wait.
+//!
+//! `VICTORY_AUDIO_DRAIN=1` (off by default): a buffer that stays full is let
+//! down by one period ([`drain`]).
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::E_POINTER;
+use windows::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, E_POINTER, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     AUDCLNT_E_BUFFER_TOO_LARGE, AudioObjectType, DEVICE_STATE, EDataFlow, ERole, IAudioFormatEnumerator, IMMDevice,
     IMMDevice_Impl, IMMDeviceCollection, IMMDeviceCollection_Impl, IMMDeviceEnumerator, IMMDeviceEnumerator_Impl, IMMNotificationClient,
-    ISpatialAudioClient, ISpatialAudioClient_Impl, ISpatialAudioObject, ISpatialAudioObjectRenderStream,
+    ISpatialAudioClient, ISpatialAudioClient_Impl, ISpatialAudioObject, ISpatialAudioObject_Impl, ISpatialAudioObjectBase_Impl,
+    ISpatialAudioObjectRenderStream,
     ISpatialAudioObjectRenderStream_Impl, ISpatialAudioObjectRenderStreamBase, ISpatialAudioObjectRenderStreamBase_Impl,
-    WAVEFORMATEX,
+    SpatialAudioObjectRenderStreamActivationParams, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{CLSCTX, STGM};
+use windows::Win32::System::Threading::{GetCurrentProcess, WaitForSingleObject};
+use windows::Win32::System::Variant::VT_BLOB;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::core::{GUID, Interface, PCWSTR, PWSTR, Ref, Result, implement};
+use windows::core::{BOOL, GUID, Interface, PCWSTR, PWSTR, Ref, Result, implement};
+
+mod drain;
 
 /// How long a full buffer is waited out before the title is told.
 const RETRY_FOR: Duration = Duration::from_millis(40);
@@ -62,6 +70,9 @@ fn mode() -> Mode {
         if mode != Mode::Off {
             tracing::info!(?mode, "VICTORY_AUDIO_STEADY: the host's spatial audio streams wrapped");
         }
+        if mode != Mode::Retry && std::env::var("VICTORY_AUDIO_DRAIN").is_ok_and(|v| !matches!(v.trim(), "" | "0")) {
+            tracing::warn!("VICTORY_AUDIO_DRAIN does nothing without VICTORY_AUDIO_STEADY=1");
+        }
         mode
     })
 }
@@ -69,6 +80,138 @@ fn mode() -> Mode {
 /// Whether the host's enumerator is wrapped ([`wrap`]).
 pub(super) fn on() -> bool {
     mode() != Mode::Off
+}
+
+/// `VICTORY_AUDIO_DRAIN` gave way for good ([`drain::GaveWay::Off`]): a stream opened later goes without it too.
+static DRAIN_OFF: AtomicBool = AtomicBool::new(false);
+
+/// The threshold of `VICTORY_AUDIO_DRAIN`, read and said once; none without the switch.
+fn drain_threshold() -> Option<Duration> {
+    static ASKED: OnceLock<Option<Duration>> = OnceLock::new();
+    *ASKED.get_or_init(|| {
+        if mode() != Mode::Retry {
+            return None;
+        }
+        let text = std::env::var("VICTORY_AUDIO_DRAIN").ok();
+        match drain::parse(text.as_deref()) {
+            Ok(None) => None,
+            Ok(Some(threshold)) => {
+                tracing::info!(
+                    threshold_ms = threshold.as_millis() as u64,
+                    "VICTORY_AUDIO_DRAIN: a spatial buffer whose updates keep waiting for room that long is let down by one period"
+                );
+                Some(threshold)
+            }
+            Err(()) => {
+                tracing::warn!("VICTORY_AUDIO_DRAIN={:?} is not 1 to 9: off", text.unwrap_or_default());
+                None
+            }
+        }
+    })
+}
+
+/// What `VICTORY_AUDIO_DRAIN` keeps for a stream.
+struct StreamDrain {
+    state: Mutex<drain::Drain>,
+    /// Our handle on the title's event, which the host sets for each period.
+    tick: HANDLE,
+}
+
+impl StreamDrain {
+    /// For a stream activated with `params`; none without the switch, or where the title gave no event (said).
+    ///
+    /// # Safety
+    /// `params` is null or what the title activated a stream with, live for the call.
+    unsafe fn of(params: *const PROPVARIANT) -> Option<StreamDrain> {
+        let threshold = drain_threshold()?;
+        if DRAIN_OFF.load(Relaxed) {
+            return None;
+        }
+        // SAFETY: the caller's.
+        let tick = unsafe { own_event(params) };
+        if tick.is_none() {
+            tracing::warn!("VICTORY_AUDIO_DRAIN: this spatial stream's event cannot be had, it goes without");
+        }
+        Some(StreamDrain { state: Mutex::new(drain::Drain::new(threshold)), tick: tick? })
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, drain::Drain> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// An update given `frames` went through after waiting for `waited`.
+    fn began(&self, waited: Option<Duration>, frames: u32) {
+        let now = Instant::now();
+        let mut state = self.state();
+        let gave_way = state.began(now, waited, period_of(frames));
+        let line = state.line(now);
+        drop(state);
+        match gave_way {
+            Some(drain::GaveWay::Paused) => {
+                tracing::warn!("VICTORY_AUDIO_DRAIN: the buffer ran dry 10 times in 10 s for what was taken: paused for a minute");
+            }
+            Some(drain::GaveWay::Off) => {
+                DRAIN_OFF.store(true, Relaxed);
+                tracing::warn!("VICTORY_AUDIO_DRAIN: the buffer ran dry again after two pauses: off until the title ends");
+            }
+            None => {}
+        }
+        if let Some(line) = line {
+            tracing::info!("{line}");
+        }
+    }
+
+    /// The update of `frames` was written: takes the title's next tick where that is due.
+    fn ended(&self, frames: u32) {
+        if !self.state().ended(Instant::now(), period_of(frames)) {
+            return;
+        }
+        // SAFETY: our own handle, open as long as this is. (No lock is held over the wait.)
+        let got = unsafe { WaitForSingleObject(self.tick, drain::TAKE_FOR.as_millis() as u32) } == WAIT_OBJECT_0;
+        self.state().took(got);
+    }
+}
+
+impl Drop for StreamDrain {
+    fn drop(&mut self) {
+        // SAFETY: our own handle, closed once.
+        let _ = unsafe { CloseHandle(self.tick) };
+    }
+}
+
+/// How long `frames` of a spatial stream last.
+fn period_of(frames: u32) -> Duration {
+    Duration::from_nanos(u64::from(frames) * 1_000_000_000 / SPATIAL_RATE)
+}
+
+/// A handle of our own on the event in a stream's activation parameters.
+///
+/// # Safety
+/// `params` is null or a live `PROPVARIANT`; a blob in it is live too.
+unsafe fn own_event(params: *const PROPVARIANT) -> Option<HANDLE> {
+    if params.is_null() {
+        return None;
+    }
+    // SAFETY: the caller's; the blob is read only when the type says it is one and is the parameters' size.
+    unsafe {
+        let value = &(*params).Anonymous.Anonymous;
+        if value.vt != VT_BLOB {
+            return None;
+        }
+        let blob = value.Anonymous.blob;
+        if blob.pBlobData.is_null() || (blob.cbSize as usize) < size_of::<SpatialAudioObjectRenderStreamActivationParams>() {
+            return None;
+        }
+        let asked = blob.pBlobData.cast::<SpatialAudioObjectRenderStreamActivationParams>();
+        let event = (&raw const (*asked).EventHandle).read_unaligned();
+        if event.is_invalid() {
+            return None;
+        }
+        let mut own = HANDLE::default();
+        let process = GetCurrentProcess();
+        DuplicateHandle(process, event, process, &mut own, 0, false, DUPLICATE_SAME_ACCESS).ok()?;
+        Some(own)
+    }
 }
 
 /// Streams opened; calls that met a full buffer; of them those a retry got
@@ -240,7 +383,10 @@ impl ISpatialAudioClient_Impl for SteadyClient_Impl {
             *out = std::ptr::null_mut();
             let stream: ISpatialAudioObjectRenderStream = self.host.ActivateSpatialAudioStream(params)?;
             STREAMS.fetch_add(1, Relaxed);
-            let wrapped: ISpatialAudioObjectRenderStream = SteadyStream { host: stream, updated: Mutex::new(None) }.into();
+            // mac (`VICTORY_AUDIO_DRAIN`; none without it).
+            let drain = StreamDrain::of(params);
+            let wrapped: ISpatialAudioObjectRenderStream =
+                SteadyStream { host: stream, updated: Mutex::new(None), drain, frames: AtomicU32::new(0), written: Written::default() }.into();
             *out = wrapped.into_raw();
             Ok(())
         }
@@ -253,6 +399,115 @@ struct SteadyStream {
     /// When the title last began an update of it that went through (none
     /// since it was stopped or reset): for [`Updates`].
     updated: Mutex<Option<Instant>>,
+    /// `VICTORY_AUDIO_DRAIN`; none without the switch.
+    drain: Option<StreamDrain>,
+    /// With `drain`: the frames of the update under way (0: none).
+    frames: AtomicU32,
+    /// `VICTORY_AUDIO_COUNT`: empty without the switch.
+    written: Written,
+}
+
+/// `VICTORY_AUDIO_COUNT`: the buffers the title has taken in the update under way, by the object they are of: the
+/// buffer's address and its bytes.
+type Written = Arc<Mutex<Vec<(usize, usize, u32)>>>;
+
+fn lock_written(written: &Written) -> std::sync::MutexGuard<'_, Vec<(usize, usize, u32)>> {
+    written.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// `VICTORY_AUDIO_COUNT` only: a channel of the title's stream, which tells the stream where the title writes.
+#[implement(ISpatialAudioObject)]
+struct CountedObject {
+    host: ISpatialAudioObject,
+    written: Written,
+}
+
+impl CountedObject {
+    fn key(&self) -> usize {
+        Interface::as_raw(&self.host) as usize
+    }
+}
+
+impl Drop for CountedObject {
+    fn drop(&mut self) {
+        // Its buffer goes with the host's object, which is let go after this; whoever reads one holds the lock.
+        let key = self.key();
+        lock_written(&self.written).retain(|&(of, ..)| of != key);
+    }
+}
+
+impl ISpatialAudioObjectBase_Impl for CountedObject_Impl {
+    fn GetBuffer(&self, buffer: *mut *mut u8, bytes: *mut u32) -> Result<()> {
+        // SAFETY: the title's out pointers, passed to the host's live object.
+        unsafe { self.host.GetBuffer(buffer, bytes) }?;
+        // SAFETY: written by the call that went through.
+        let (at, len) = unsafe { (buffer.read_unaligned() as usize, bytes.read_unaligned()) };
+        let key = self.key();
+        let mut written = lock_written(&self.written);
+        written.retain(|&(of, ..)| of != key);
+        written.push((key, at, len));
+        Ok(())
+    }
+    fn SetEndOfStream(&self, frames: u32) -> Result<()> {
+        // SAFETY: a plain call on the host's live object.
+        unsafe { self.host.SetEndOfStream(frames) }
+    }
+    fn IsActive(&self) -> Result<BOOL> {
+        // SAFETY: as above.
+        unsafe { self.host.IsActive() }
+    }
+    fn GetAudioObjectType(&self) -> Result<AudioObjectType> {
+        // SAFETY: as above.
+        unsafe { self.host.GetAudioObjectType() }
+    }
+}
+
+impl ISpatialAudioObject_Impl for CountedObject_Impl {
+    fn SetPosition(&self, x: f32, y: f32, z: f32) -> Result<()> {
+        // SAFETY: as above.
+        unsafe { self.host.SetPosition(x, y, z) }
+    }
+    fn SetVolume(&self, volume: f32) -> Result<()> {
+        // SAFETY: as above.
+        let result = unsafe { self.host.SetVolume(volume) };
+        // Wine has no volume of an object: a title that sets one is heard louder or quieter than it asked.
+        static SAID: AtomicU32 = AtomicU32::new(0);
+        if SAID.fetch_add(1, Relaxed) < 8 {
+            tracing::info!(volume, ok = result.is_ok(), "VICTORY_AUDIO_COUNT: the title set a volume for a channel of its stream");
+        }
+        result
+    }
+}
+
+/// Counts what the title wrote in the update that is about to end.
+fn count_written(written: &Written) {
+    use super::count;
+    let mut written = lock_written(written);
+    for &(_, at, bytes) in written.iter() {
+        // SAFETY: the host's buffer of a live object (a released one has taken itself off the list, which is locked),
+        // good until the update ends; Wine takes only streams of floats, and an object is one channel.
+        let samples = unsafe { std::slice::from_raw_parts(at as *const [u8; 4], bytes as usize / 4) };
+        count::levels(count::Place::Out, samples.iter().map(|&b| f32::from_le_bytes(b)), 1);
+    }
+    written.clear();
+}
+
+impl SteadyStream {
+    /// `VICTORY_AUDIO_COUNT`: buffers of an update that was never ended are not read in a later one.
+    fn forget_written(&self) {
+        if super::count::on() {
+            lock_written(&self.written).clear();
+        }
+    }
+
+    /// The stream was stopped or reset.
+    fn forget(&self) {
+        *self.updated.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.forget_written();
+        if let Some(drain) = &self.drain {
+            drain.state().forget();
+        }
+    }
 }
 
 /// mac (log only): the title's updates of its spatial streams by when they
@@ -279,7 +534,7 @@ impl Updates {
         self.n += 1;
         self.frames = frames;
         let Some(gap) = gap else { return };
-        let period = Duration::from_nanos(u64::from(frames) * 1_000_000_000 / SPATIAL_RATE);
+        let period = period_of(frames);
         self.longest = self.longest.max(gap);
         if !period.is_zero() {
             self.late += u64::from(gap > period.mul_f64(1.5));
@@ -334,12 +589,12 @@ impl ISpatialAudioObjectRenderStreamBase_Impl for SteadyStream_Impl {
         unsafe { self.host.Start() }
     }
     fn Stop(&self) -> Result<()> {
-        *self.updated.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.forget();
         // SAFETY: as above.
         unsafe { self.host.Stop() }
     }
     fn Reset(&self) -> Result<()> {
-        *self.updated.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.forget();
         // SAFETY: as above.
         unsafe { self.host.Reset() }
     }
@@ -347,27 +602,57 @@ impl ISpatialAudioObjectRenderStreamBase_Impl for SteadyStream_Impl {
         // mac (`VICTORY_SLEEP_DIRECT`; one load without it): the thread that writes the stream's periods.
         super::super::sleep_direct::mark_audio_thread();
         maybe_report();
+        // (`VICTORY_AUDIO_DRAIN`: when the first try was, and how many there were.)
+        let (since, mut tries) = (self.drain.is_some().then(Instant::now), 0u32);
         let result = retry_full(mode() == Mode::Retry, RETRY_FOR, || {
+            tries += 1;
             // SAFETY: the title's output pointers stay live for the synchronous call.
             unsafe { self.host.BeginUpdatingAudioObjects(available, frames) }
         });
+        if result.is_ok() {
+            self.forget_written();
+        }
         // mac (log only): the updates by when they came.
         if result.is_ok() && !frames.is_null() {
             // SAFETY: the title's pointer, written by the call that went through.
-            update_line(&self.updated, unsafe { frames.read_unaligned() });
+            let given = unsafe { frames.read_unaligned() };
+            update_line(&self.updated, given);
+            if let (Some(drain), Some(since)) = (&self.drain, since)
+                && given > 0
+            {
+                self.frames.store(given, Relaxed);
+                drain.began((tries > 1).then(|| since.elapsed()), given);
+            }
         }
         result
     }
     fn EndUpdatingAudioObjects(&self) -> Result<()> {
+        // mac (`VICTORY_AUDIO_COUNT`, log only): while the title's buffers are still good.
+        if super::count::on() {
+            count_written(&self.written);
+        }
         // SAFETY: a plain call on the host's live stream.
-        unsafe { self.host.EndUpdatingAudioObjects() }
+        let result = unsafe { self.host.EndUpdatingAudioObjects() };
+        // mac (`VICTORY_AUDIO_DRAIN`; nothing but this look without it).
+        if let Some(drain) = &self.drain {
+            let frames = self.frames.swap(0, Relaxed);
+            if result.is_ok() && frames > 0 {
+                drain.ended(frames);
+            }
+        }
+        result
     }
 }
 
 impl ISpatialAudioObjectRenderStream_Impl for SteadyStream_Impl {
     fn ActivateSpatialAudioObject(&self, kind: AudioObjectType) -> Result<ISpatialAudioObject> {
         // SAFETY: a plain call on the host's live stream.
-        unsafe { self.host.ActivateSpatialAudioObject(kind) }
+        let object = unsafe { self.host.ActivateSpatialAudioObject(kind) }?;
+        // mac (`VICTORY_AUDIO_COUNT`; the host's own without it).
+        if super::count::on() {
+            return Ok(CountedObject { host: object, written: self.written.clone() }.into());
+        }
+        Ok(object)
     }
 }
 
@@ -401,6 +686,45 @@ fn retry_full(enabled: bool, budget: Duration, mut begin: impl FnMut() -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent};
+
+    /// The parameters as a title gives them: a blob, its event at an odd place.
+    fn activation(params: &mut SpatialAudioObjectRenderStreamActivationParams, size: usize) -> std::mem::ManuallyDrop<PROPVARIANT> {
+        let mut value = std::mem::ManuallyDrop::new(PROPVARIANT::default());
+        // SAFETY: a zeroed variant made into a blob of `params`; never dropped, so the blob is not freed.
+        unsafe {
+            let inner = &mut *value.Anonymous.Anonymous;
+            inner.vt = VT_BLOB;
+            inner.Anonymous.blob.cbSize = size as u32;
+            inner.Anonymous.blob.pBlobData = (&raw mut *params).cast();
+        }
+        value
+    }
+
+    #[test]
+    fn the_titles_event_is_found_and_its_tick_taken_once() {
+        const SIZE: usize = size_of::<SpatialAudioObjectRenderStreamActivationParams>();
+        // SAFETY: an event of this test's own (it resets itself), parameters that live to its end.
+        unsafe {
+            let event = HANDLE(CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()));
+            assert!(!event.is_invalid());
+            let mut params = SpatialAudioObjectRenderStreamActivationParams { EventHandle: event, ..Default::default() };
+            let own = own_event(&*activation(&mut params, SIZE)).expect("the event");
+            assert_ne!(own, event);
+            assert_ne!(SetEvent(event.0), 0);
+            assert_eq!(WaitForSingleObject(own, 0), WAIT_OBJECT_0);
+            // Taken: the title's own wait finds none.
+            assert_ne!(WaitForSingleObject(event, 0), WAIT_OBJECT_0);
+            CloseHandle(own).unwrap();
+            // No parameters, none that are whole, no event.
+            assert!(own_event(std::ptr::null()).is_none());
+            assert!(own_event(&*activation(&mut params, SIZE - 1)).is_none());
+            assert!(own_event(&PROPVARIANT::default()).is_none());
+            params.EventHandle = HANDLE::default();
+            assert!(own_event(&*activation(&mut params, SIZE)).is_none());
+            CloseHandle(event).unwrap();
+        }
+    }
 
     #[test]
     fn the_switch_is_read() {

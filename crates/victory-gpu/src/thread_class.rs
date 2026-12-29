@@ -11,7 +11,9 @@
 //! `1` is [`BUILT_IN`]; a list such as `submit=49,xma=45` sets the kinds it names, by macOS's numbers, and leaves the
 //! others where the other switches put them. The kinds: `submit` (`victory metal submit`: encodes and commits every
 //! command buffer), `completion` (`victory metal completion`: tells the title what the GPU has finished) and `xma` (`victory
-//! XMA decoder`: the title's compressed sound). They run briefly and sleep in between. Streaming's workers and the title's
+//! XMA decoder`: the title's compressed sound) and `apu` (`victory APU decoder`: the threads that decode Opus with
+//! `VICTORY_APU_THREADS`; not among those `1` sets, and at 45 where the list does not name it). They run briefly and
+//! sleep in between. Streaming's workers and the title's
 //! own threads are not among them. Each thread is set once, as it starts, after the other two switches, and a line says
 //! what it had and what it has.
 //!
@@ -31,9 +33,11 @@ pub enum OwnThread {
     Submit,
     Completion,
     Xma,
+    Apu,
 }
 
-const NAMES: [(&str, OwnThread); 3] = [("submit", OwnThread::Submit), ("completion", OwnThread::Completion), ("xma", OwnThread::Xma)];
+const NAMES: [(&str, OwnThread); 4] =
+    [("submit", OwnThread::Submit), ("completion", OwnThread::Completion), ("xma", OwnThread::Xma), ("apu", OwnThread::Apu)];
 
 /// What `1` sets: above the recording threads (41).
 const BUILT_IN: &str = "submit=49,completion=49,xma=49";
@@ -82,6 +86,23 @@ fn plan() -> Option<&'static Plan> {
         plan
     })
     .as_ref()
+}
+
+/// [`enter`], for a kind of thread that has a priority of its own where the switch names none for it: macOS's `without`
+/// (one of Wine's fifteen; else nothing is set).
+pub fn enter_or(kind: OwnThread, without: u8) {
+    match plan().and_then(|plan| plan[kind as usize]) {
+        Some(_) => enter(kind),
+        None => {
+            let Some(nt) = (1..=15).find(|&nt| mac(nt) == without) else { return };
+            let (before, status, after) = set(nt);
+            if status >= 0 && after == Some(nt) {
+                tracing::info!(?kind, before = ?before.map(mac), now = mac(nt), "thread set to its own priority ({SWITCH} names none for it)");
+            } else {
+                tracing::warn!(?kind, before = ?before.map(mac), after = ?after.map(mac), status, "thread not set to its own priority");
+            }
+        }
+    }
 }
 
 /// To be called by a thread of `kind` as it starts, after what else sets its priority: gives it the switch's. Nothing
@@ -164,10 +185,11 @@ mod tests {
 
     #[test]
     fn a_list_sets_what_it_names_and_the_rest_is_said() {
-        assert_eq!(plan_of("1"), (Some([Some(12); 3]), vec![]));
-        assert_eq!(plan_of(" submit = 63, xma=45 ,"), (Some([Some(15), None, Some(11)]), vec![]));
+        assert_eq!(plan_of("1"), (Some([Some(12), Some(12), Some(12), None]), vec![]));
+        assert_eq!(plan_of(" submit = 63, xma=45 ,"), (Some([Some(15), None, Some(11), None]), vec![]));
+        assert_eq!(plan_of("apu=45"), (Some([None, None, None, Some(11)]), vec![]));
         let (plan, bad) = plan_of("submit=47,completion,job=31,xma=x,completion=54");
-        assert_eq!(plan, Some([None, Some(13), None]));
+        assert_eq!(plan, Some([None, Some(13), None, None]));
         assert_eq!(bad, ["submit=47", "completion", "job=31", "xma=x"]);
         assert_eq!(plan_of("on").0, None);
         for (at, (_, kind)) in NAMES.iter().enumerate() {

@@ -301,6 +301,7 @@ fn with<T>(f: impl FnOnce(&mut Parts) -> T) -> T {
 pub(crate) struct InExecute(Instant);
 
 pub(crate) fn execute() -> InExecute {
+    crate::silence::over();
     let now = Instant::now();
     with(|p| p.execute_entered(now));
     InExecute(now)
@@ -348,6 +349,7 @@ impl Drop for PresentX {
         IN_PRESENT_X.set(false);
         let left = Instant::now();
         with(|p| p.presented_by_title(self.0, left));
+        crate::silence::returned();
     }
 }
 

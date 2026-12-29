@@ -47,8 +47,8 @@
 //! every 5 s the line "rush: waiting: …" says what the scenario waits for,
 //! as its side left it (`victory_loader::rush::wait`: what the last
 //! readiness check lacked, or that the title's scripts do not run, with
-//! where the interpreter's entries ended), and 90 s after the interpreter's
-//! first pass the scenario is given up ("rush: failed did not arm in 90 s
+//! where the interpreter's entries ended), and 300 s after the interpreter's
+//! first pass the scenario is given up ("rush: failed did not arm in 300 s
 //! …: <what it waited for>"), which ends like any failed scenario (below).
 //! It is said from here because the input is polled whether the title's
 //! scripts run or not.
@@ -397,7 +397,7 @@ impl Rush {
     /// 5 s a line with what it waits for, as the scenario's side left it
     /// (`victory_loader::rush::wait`; `seen` is asked only when a line is
     /// due: other polls cost one comparison), and at the limit on the wait,
-    /// 90 s from the interpreter's first pass, the scenario is given up. The
+    /// 300 s from the interpreter's first pass, the scenario is given up. The
     /// first line comes 5 s after the first poll; the last check falls on
     /// the limit itself. Before the interpreter's first pass there is no
     /// limit here (the launch script's own watch is for that).
@@ -534,14 +534,14 @@ mod tests {
         assert_eq!(rush.waiting(19 * s, never), Wait::Quiet);
         assert_eq!(
             rush.waiting(20 * s, seen("for the world to load", Some(3.0))),
-            Wait::Say("for the world to load (3 s of the 90 s it may wait from the interpreter's first pass)".into())
+            Wait::Say("for the world to load (3 s of the 300 s it may wait from the interpreter's first pass)".into())
         );
-        // (88 s waited: the next check is 2 s on, at the limit, not 5 s on.)
-        assert!(matches!(rush.waiting(105 * s, seen("for the gameplay camera", Some(88.0))), Wait::Say(_)));
+        // (298 s waited: the next check is 2 s on, at the limit, not 5 s on.)
+        assert!(matches!(rush.waiting(105 * s, seen("for the gameplay camera", Some(298.0))), Wait::Say(_)));
         assert_eq!(rush.waiting(106 * s, never), Wait::Quiet);
         assert_eq!(
-            rush.waiting(107 * s, seen("for the gameplay camera", Some(90.0))),
-            Wait::GiveUp("did not arm in 90 s from the interpreter's first pass: for the gameplay camera".into())
+            rush.waiting(107 * s, seen("for the gameplay camera", Some(300.0))),
+            Wait::GiveUp("did not arm in 300 s from the interpreter's first pass: for the gameplay camera".into())
         );
         // (Not installed, or begun meanwhile: nothing.)
         assert_eq!(rush.waiting(200 * s, || None), Wait::Quiet);

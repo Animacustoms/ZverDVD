@@ -47,6 +47,8 @@ pub(crate) mod plan;
 mod reach;
 pub(crate) mod slot_run;
 pub(crate) mod small_passes;
+/// mac (`VICTORY_DEPTH_TWIN_GROUPS`): depth textures brought up to date by enhanced barrier calls.
+mod twin_groups;
 /// mac (`VICTORY_METAL_OCCLUSION_QUERIES`): the title's visibility queries.
 mod visibility;
 /// mac: `VICTORY_RECORD_PASS`.
@@ -209,11 +211,6 @@ pub(crate) struct Segment {
     pub(crate) move_epoch: u64,
     /// mac (`VICTORY_SLOT_LATE=close`): `memory::wrap_epoch()` then.
     pub(crate) added_epoch: u64,
-    /// mac (`VICTORY_WIRE_OVERLAY`, `crate::metal::wire_overlay`): the wire draws it recorded, drawn again
-    /// after the next upscale in submission order (`metal::queue`).
-    pub(crate) wire_captures: Vec<Arc<crate::metal::wire_overlay::Capture>>,
-    /// mac (`VICTORY_WIRE_OVERLAY`): it ends with an upscale; the wires kept so far are drawn over its output.
-    pub(crate) wire_replay: Option<crate::metal::wire_overlay::Target>,
     /// mac (`VICTORY_METAL_FENCE_DEPS=causes`, log only; empty without it): what it recorded, for
     /// `crate::metal::barrier_journal`, and the `ExecuteCommandLists` and queue that submit it.
     pub(crate) journal: Vec<crate::metal::barrier_journal::Event>,
@@ -434,6 +431,9 @@ pub(crate) struct Recording {
     stands: draw_lean::Stands,
     /// Thread counts of the dispatch being bound (`DispatchX` counted in threads).
     thread_counts: [u32; 3],
+    /// mac (`VICTORY_MODEL_FADE`): the pixels of each quad the draws write (`crate::model_fade::quad`); 0: all
+    /// (always without the switch).
+    quad_mask: u8,
     /// The title's vertex buffers by slot (pipelines with input layouts).
     vertex: [Option<VertexView>; 16],
     /// Depth/stencil textures used in the current segment (keyed by `Arc::as_ptr`).
@@ -449,6 +449,12 @@ pub(crate) struct Recording {
     pending_clears: Vec<PendingClear>,
     /// Render state already emitted in the open pass (reset when a pass opens/ends).
     pass_rpipe: Option<(Handle, Handle)>,
+    /// mac (`VICTORY_RAIN_LAYER`, `crate::metal::rain_layer`): the open pass, and its draws of raindrops, drawn into
+    /// their layer when it ends.
+    pass_shape: crate::metal::rain_layer::Shape,
+    pass_drops: Vec<crate::metal::rain_layer::Drops>,
+    /// mac (`VICTORY_WIRE_OVERLAY`, `crate::metal::wire_overlay`): its draws of overhead wires, drawn again when it ends.
+    pass_wires: Vec<crate::metal::wire_overlay::Capture>,
     pass_raster: Option<(u64, u64, u64, [u32; 3], u64)>,
     pass_vp_dirty: bool,
     pass_sc_dirty: bool,
@@ -483,6 +489,8 @@ pub(crate) struct Recording {
     light: super::light_sets::Chain,
     /// mac (`VICTORY_CHAIN_PLACES`, log only): the list's dispatches, place by place, in a frame that is read.
     chain_places: super::chain_places::Places,
+    /// mac (`VICTORY_WIND_STEPS`): where the list is in a row of the wind's steps.
+    wind_row: crate::wind_steps::Row,
     /// mac (`VICTORY_ARGS_LEAN`): a call's constants and its root views' places, kept between calls
     /// (taken for the call and given back); and a draw's heap handles while the heaps bound are the same.
     lean_values: Vec<u32>,
@@ -503,6 +511,9 @@ pub(crate) struct Recording {
     /// mac (`VICTORY_METAL_BARRIER_FILTER=2`): the hints of the title's
     /// barrier recorded next ([`Recording::barrier_recorded`]; 0: none).
     barrier_hints: u64,
+    /// Copies between depth textures and their twins recorded in this list
+    /// (`VICTORY_DEPTH_TWIN_GROUPS` counts those of its own).
+    twin_copies: u64,
     /// mac (`VICTORY_METAL_CLEAR_PAST_PASS=1`): whether this list's clears
     /// wait past other passes, the same from its first command to its last
     /// ([`Recording::clears_past_passes`]).
@@ -867,14 +878,6 @@ pub(crate) fn upscale(this: This, asked: &Upscale) -> Result<[[u64; 3]; 5], &'st
     }
     let mut done = Err("the list has no recording");
     with(this, |r| done = r.upscale(asked));
-    // mac (`VICTORY_WIRE_OVERLAY`): a segment that ends with an upscale the wires are drawn after is closed
-    // here, outside `with`: that has put what the segment pinned back into it by now (closed inside, the
-    // segment would go without its pins, which would then lie in the next one).
-    with_state(this, |r| {
-        if r.current.wire_replay.is_some() {
-            r.close_with(Vec::new());
-        }
-    });
     done
 }
 
@@ -927,24 +930,30 @@ impl Recording {
         // mac (`VICTORY_FRAME_SEAM`, log only; one load without it): the frame's end begins here.
         self.light.seam.upscaled(&[asked.color, asked.depth, asked.motion, asked.exposure].map(|t| t as usize as u64), asked.output as usize as u64);
         self.current.stream.upscale(handles, &bytes);
-        // mac (`VICTORY_WIRE_OVERLAY`): the wires kept so far are drawn over the output right after this
-        // upscale, in submission order (`metal::queue`), so before any pass recorded after it in this
-        // list: the segment ends here (closed by the caller, once this call's pins are back in it). Only
-        // with a plain 2D depth texture a shader may read and an output a shader may read and write.
-        let wire_replay = crate::metal::wire_overlay::on()
-            && textures[1].as_ref().is_some_and(|d| d.kind == kind::TWO && d.usage & 1 != 0 && d.resource_id != 0)
-            && textures[4].as_ref().is_some_and(|o| o.usage & 3 == 3);
-        if wire_replay && let Some(d) = &textures[1] {
+        // mac (`VICTORY_WIRE_OVERLAY`, `VICTORY_RAIN_LAYER`; one load each without them): the frame's wires over the
+        // output, and its raindrops over both.
+        if let (Some(d), Some(o)) = (&textures[1], &textures[4]) {
             let c = &asked.constants;
-            self.current.wire_replay = Some(crate::metal::wire_overlay::Target {
-                dst: handles[4],
-                depth_resource_id: d.resource_id,
+            let wires = crate::metal::wire_overlay::Upscale {
+                view: crate::metal::wire_overlay::View {
+                    input: [c[0], c[1]],
+                    output: [c[2], c[3]],
+                    reversed: c[8] & 2 != 0,
+                    near: f32::from_bits(c[16]),
+                },
+                jitter: [f32::from_bits(c[4]), f32::from_bits(c[5])],
+                depth_resource_id: if d.kind == kind::TWO && d.usage & 1 != 0 { d.resource_id } else { 0 },
+            };
+            crate::metal::wire_overlay::over(&mut self.current.stream, handles[4], o.format, o.usage & 3 == 3, &wires);
+            let seen = c[8] & 2 != 0 && d.kind == kind::TWO && d.usage & 1 != 0;
+            let upscale = crate::metal::rain_layer::Upscale {
                 input: [c[0], c[1]],
                 output: [c[2], c[3]],
                 jitter: [f32::from_bits(c[4]), f32::from_bits(c[5])],
-                reversed: c[8] & 2 != 0,
+                depth_resource_id: if seen { d.resource_id } else { 0 },
                 near: f32::from_bits(c[16]),
-            });
+            };
+            crate::metal::rain_layer::over(&mut self.current.stream, handles[4], o.format, o.usage & 3 == 3, &upscale);
         }
         self.current.keep.extend(textures.into_iter().flatten());
         Ok(said)
@@ -1353,6 +1362,16 @@ impl Recording {
         if self.pass.take().is_some() {
             self.current.stream.end_pass();
             self.reset_pass_state();
+            // mac (`VICTORY_RAIN_LAYER`).
+            if !self.pass_drops.is_empty() {
+                let drops = std::mem::take(&mut self.pass_drops);
+                crate::metal::rain_layer::draw(&mut self.current.stream, &drops, &self.pass_shape);
+            }
+            // mac (`VICTORY_WIRE_OVERLAY`): while what their draws read is still theirs.
+            if !self.pass_wires.is_empty() {
+                let wires = std::mem::take(&mut self.pass_wires);
+                crate::metal::wire_overlay::cover(&mut self.current.stream, &wires);
+            }
         }
     }
 
@@ -1655,6 +1674,9 @@ impl Recording {
             let target = (resource as usize, fence_place(resource as usize));
             self.fence_causes.clear(target);
             self.current.journal.push(crate::metal::barrier_journal::Event::Drawn(vec![target]));
+            if fence_apart(resource) {
+                self.current.journal.push(crate::metal::barrier_journal::Event::Apart);
+            }
         }
     }
 
@@ -1665,6 +1687,9 @@ impl Recording {
         if crate::metal::fence_causes::on() {
             let bits = self.fence_causes.dispatch();
             self.current.stream.run_bits(bits);
+            if p.stages.first().is_some_and(|(shader, _)| crate::metal::pick_waits::is_picking(&shader.hash)) {
+                self.current.journal.push(crate::metal::barrier_journal::Event::Picks);
+            }
             self.current.journal.push(crate::metal::barrier_journal::Event::Dispatch { writes: fence_writes_buffers(p) });
         }
     }
@@ -1884,6 +1909,7 @@ impl Recording {
             }
             self.end_pass();
             if t.record_twin_sync(to_depth, &mut self.current.stream) {
+                self.twin_copies += 1;
                 self.current.keep.push(t.clone());
             }
         }
@@ -2548,6 +2574,11 @@ impl Recording {
             (_, RootType::Other(victory_shader::emit::USER_DISPATCH_THREADS)) => {
                 self.thread_counts.get(dword as usize).copied().unwrap_or(0)
             }
+            // mac (`VICTORY_MODEL_FADE`): the pixels of each quad the draw writes.
+            (_, RootType::Other(victory_shader::emit::USER_QUAD_MASK)) => match self.quad_mask {
+                0 => 0xF,
+                pixels => u32::from(pixels),
+            },
             // mac: the host's frame time, as f32 bits (`crate::exposure_rate`).
             (_, RootType::Other(victory_shader::emit::USER_FRAME_SECONDS)) => crate::exposure_rate::step_bits(),
             // A root view the shader reads through the heap
@@ -2599,6 +2630,7 @@ impl Recording {
                 let buffers: Vec<(u64, u64, Access)> =
                     vertex.chain(self.index.map(|(va, size, _)| (va, u64::from(size)))).filter(|&(va, size)| va != 0 && size != 0).map(|(va, size)| (va, size, Access::Read)).collect();
                 self.light.seam.wrote("draw buffers", &[], &buffers);
+                self.light.seam.drawn();
             }
         }
     }
@@ -2837,7 +2869,11 @@ impl Recording {
             let targets = self.colors.iter().flatten().map(|c| c.resource).chain(self.depth.map(|d| d.resource));
             let targets: Vec<(usize, crate::metal::fence_deps::Place)> = targets.map(|res| (res as usize, fence_place(res as usize))).collect();
             self.fence_causes.pass(targets.iter().copied());
+            let apart = targets.iter().any(|&(res, _)| fence_apart(res as This));
             self.current.journal.push(crate::metal::barrier_journal::Event::Drawn(targets));
+            if apart {
+                self.current.journal.push(crate::metal::barrier_journal::Event::Apart);
+            }
             for c in self.colors.iter().flatten() {
                 if let Some(t) = crate::metal::texture::texture(c.resource) {
                     crate::metal::barrier_journal::colour_drawn(&t);
@@ -2882,6 +2918,13 @@ impl Recording {
             self.current.stream.pass_apart();
         }
         self.pass = Some(key);
+        // mac (`VICTORY_RAIN_LAYER`, `VICTORY_WIRE_OVERLAY`): what it leaves is loaded by the layer's pass, not cleared again.
+        self.pass_shape = crate::metal::rain_layer::Shape {
+            size: [size.0, size.1],
+            layers,
+            depth: depth.as_ref().map(|&(d, ..)| Attachment { load: 0, ..d }),
+            stencil: depth.as_ref().and_then(|&(_, _, s)| s).map(|(s, _)| Attachment { load: 0, ..s }),
+        };
         self.reset_pass_state();
         // mac (`VICTORY_METAL_OCCLUSION_QUERIES`; no query is open here without it).
         self.start_counting();
@@ -2893,15 +2936,15 @@ impl Recording {
         self.bind_draw_rects(None)
     }
 
-    /// mac (`VICTORY_WIRE_OVERLAY`, one load of the pipeline's flag without it; from WinMac 0e60f97): keeps
-    /// a wire draw of `p` (its non-fragment arguments as just bound, and the draw `emit` records) on this
-    /// segment, to be drawn again after the upscale. The draw itself stays in the G-buffer. Call right
-    /// after the draw was bound (`stage_args` hold its arguments) and only for a draw that is not pulled.
-    /// The title addresses in the copy are resolved again at its replay, and what they name is pinned
-    /// then, as for any recorded command (the list's own pins hold them until the segment has run).
-    fn capture_wire(&mut self, p: &'static crate::pipeline::metal::MetalPipeline, emit: &dyn Fn(&mut crate::metal::Stream)) {
-        let Some(overlay) = p.wire.clone() else {
-            return;
+    /// mac (`VICTORY_WIRE_OVERLAY`, one look at the pipeline without it; from WinMac 0e60f97, d58509e1 and af8e61b8,
+    /// GPL-3.0-or-later): keeps a draw of overhead wires of `p` (its non-fragment arguments as just bound, and the draw
+    /// `emit` records) until the open pass ends. Whether the caller is to leave the draw itself out of the scene. Call
+    /// right after the draw was bound and only for one that is not pulled. What it names is this segment's: a segment
+    /// is closed with no pass open.
+    fn keep_wire(&mut self, p: &crate::pipeline::metal::MetalPipeline, indirect: bool, emit: &dyn Fn(&mut crate::metal::Stream)) -> bool {
+        let Some(overlay) = &p.wire else { return false };
+        let Some(view) = crate::metal::wire_overlay::takes(&self.viewports, &self.pass_shape, self.pass_wires.len(), indirect) else {
+            return false;
         };
         let heaps = self.heap_handles();
         let mut s = crate::metal::Stream::default();
@@ -2912,7 +2955,22 @@ impl Recording {
             }
         }
         emit(&mut s);
-        self.current.wire_captures.push(Arc::new(crate::metal::wire_overlay::Capture { overlay, raster: p.raster, viewports: self.viewports.clone(), stream: s }));
+        self.pass_wires.push(crate::metal::wire_overlay::Capture { view, pipeline: overlay.handle, raster: p.raster, viewports: self.viewports.clone(), stream: s });
+        crate::metal::wire_overlay::once()
+    }
+
+    /// mac (`VICTORY_RAIN_LAYER`; from WinMac f59aed94, GPL-3.0-or-later): keeps a draw of raindrops of `p` (its
+    /// arguments as just bound, and the draw `emit` records) until the open pass ends, for the pipeline `layer`. What
+    /// it names is this segment's: a segment is closed with no pass open.
+    fn keep_drops(&mut self, p: &crate::pipeline::metal::MetalPipeline, layer: Handle, emit: impl Fn(&mut crate::metal::Stream)) {
+        let heaps = self.heap_handles();
+        let mut s = crate::metal::Stream::default();
+        for (stage, args, fixes) in &self.stage_args[..p.stages.len().min(self.stage_args.len())] {
+            s.args(*stage, heaps, args);
+            s.fix_bytes(fixes);
+        }
+        emit(&mut s);
+        self.pass_drops.push(crate::metal::rain_layer::Drops { pipeline: layer, depth: p.depth, raster: p.raster, viewports: self.viewports.clone(), stencil: self.stencil, stream: s });
     }
 
     /// [`Recording::bind_draw`] for a mesh draw; `pullable`: the draw has a
@@ -2922,14 +2980,7 @@ impl Recording {
     /// render pipeline is the one set, and the draw has the compute form's
     /// arguments (`Stream::pull_args`) in place of the mesh stage's.
     fn bind_mesh(&mut self, pullable: bool) -> Option<(&'static crate::pipeline::metal::MetalPipeline, bool)> {
-        self.bind_draw_with(None, pullable, false)
-    }
-
-    /// [`Recording::bind_mesh`] for a direct draw (`DispatchMesh`), the kind [`Recording::capture_wire`]
-    /// keeps. mac (`VICTORY_WIRE_OVERLAY=1`): a pipeline with an overlay variant is not pulled then
-    /// ([`may_pull`]), so its draw has the mesh stage's own arguments and is kept.
-    fn bind_mesh_direct(&mut self, pullable: bool) -> Option<(&'static crate::pipeline::metal::MetalPipeline, bool)> {
-        self.bind_draw_with(None, pullable, true)
+        self.bind_draw_with(None, pullable)
     }
 
     /// `VICTORY_METAL_MESH_PULL`: the bound mesh pipeline's pull variant, if
@@ -2937,11 +2988,15 @@ impl Recording {
     /// and compute programs give the same positions, else only a depth
     /// target no pass with a colour target draws to
     /// (`crate::pipeline::pull_invariant`, `MetalTexture::depth_alone`).
-    fn pull_variant(&mut self) -> Option<&'static crate::pipeline::metal::PullPipeline> {
+    /// Of `fade`, the pipeline's form for draws under a mask, if this draw takes that.
+    fn pull_variant(&mut self, fade: Option<&'static crate::pipeline::metal::FadePipeline>) -> Option<&'static crate::pipeline::metal::PullPipeline> {
         if !crate::pipeline::mesh_pull() {
             return None;
         }
-        let pull = crate::pipeline::metal_pull(self.pipeline as This)?;
+        let pull = match fade {
+            Some(fade) => fade.pull.as_ref()?,
+            None => crate::pipeline::metal_pull(self.pipeline as This)?,
+        };
         let colours = self.colors.iter().any(Option::is_some);
         // VICTORY_METAL_MESH_PULL_SCOPE (a diagnostic): depth-only passes, or passes with a colour target.
         match crate::pipeline::pull_scope() {
@@ -2967,22 +3022,24 @@ impl Recording {
     /// expands per-vertex input-layout rectangle buffers (`p.rect_inputs`) into shared
     /// Metal staging buffers for a triangle-list draw of `rects * 6` vertices from 0.
     fn bind_draw_rects(&mut self, expand: Option<(u32, u32)>) -> Option<&'static crate::pipeline::metal::MetalPipeline> {
-        self.bind_draw_with(expand, false, false).map(|(p, _)| p)
+        self.bind_draw_with(expand, false).map(|(p, _)| p)
     }
 
-    /// `direct`: a direct mesh draw ([`Recording::bind_mesh_direct`]).
     fn bind_draw_with(
         &mut self,
         expand: Option<(u32, u32)>,
         pullable: bool,
-        direct: bool,
     ) -> Option<(&'static crate::pipeline::metal::MetalPipeline, bool)> {
         let Some(p) = crate::pipeline::metal_pipeline(self.pipeline as This).filter(|p| !p.compute) else {
             // mac: counted for the frame line (`skipped_unmade`, `skipped_refused`).
             crate::pipeline::note_left_out(self.pipeline as This);
             return None;
         };
-        let pull = if may_pull(pullable, p.mesh, direct, p.wire.is_some()) { self.pull_variant() } else { None };
+        // mac (`VICTORY_MODEL_FADE`; one look at the list without it): a draw under a mask runs the pipeline's form
+        // that discards the pixels left out, once there is one.
+        let fade = if self.quad_mask != 0 { crate::pipeline::metal_fade(self.pipeline as This) } else { None };
+        let p = fade.map_or(p, |fade| &fade.plain);
+        let pull = if may_pull(pullable, p.mesh, p.wire.is_some()) { self.pull_variant(fade) } else { None };
         self.pending_twin_uses.clear();
         let heaps = self.heap_handles_lean();
         // (Tests: what is kept is what would be found.)
@@ -3171,6 +3228,12 @@ impl Recording {
                 _ => s.args(*stage, heaps, args),
             }
             s.fix_bytes(fixes);
+            // mac (`VICTORY_MODEL_FADE`): the mask of a draw into colour targets is asked again at the submission.
+            if *stage == RenderStage::Fragment
+                && let Some(byte) = fade.and_then(|fade| fade.mask_at)
+            {
+                s.masked(byte);
+            }
         }
         self.stage_args = stages;
         if crate::ambient_estimate::on()
@@ -3178,6 +3241,10 @@ impl Recording {
             && let Some(Some(sky)) = self.colors.first()
         {
             crate::ambient_estimate::metal_sky_drawn(sky.resource);
+        }
+        // mac (`VICTORY_COMPUTE_MOVES`, log only; one load without it): a pulled draw's kernel runs before its pass.
+        if pull.is_some() && super::frame_seam::on() {
+            self.light.seam.drawn_more(true);
         }
         Some((p, pull.is_some()))
     }
@@ -3597,6 +3664,11 @@ extern "system" fn set_pipeline(this: This, pipeline: This) {
     }
 }
 
+/// mac (`VICTORY_MODEL_FADE`): list `this`'s draws from here on write `pixels` of each quad (0: all).
+pub(crate) fn quad_mask(this: This, pixels: u8) {
+    with_state(this, |r| r.quad_mask = pixels);
+}
+
 extern "system" fn topology(this: This, topology: u32) {
     with_state(this, |r| r.topology = topology);
 }
@@ -3861,15 +3933,17 @@ impl Recording {
             match geometry {
                 Some(sizes) => self.current.stream.draw_geometry(sizes, None, vertices, instances, first, 0, first_instance),
                 None => {
+                    // mac (`VICTORY_WIRE_OVERLAY`).
+                    if let Some(p) = bound_pipeline
+                        && self.keep_wire(p, false, &|s| s.draw(kind, first, vertices, instances, first_instance))
+                    {
+                        return;
+                    }
                     self.current.stream.draw(kind, first, vertices, instances, first_instance);
                     if small == small_passes::Small::Pass {
                         self.current.stream.small_pass_left();
                     }
                     self.repeat_at_parts(|s| s.draw(kind, first, vertices, instances, first_instance));
-                    // mac (`VICTORY_WIRE_OVERLAY`): a wire's draw is kept for after the upscale.
-                    if let Some(p) = bound_pipeline {
-                        self.capture_wire(p, &|s: &mut crate::metal::Stream| s.draw(kind, first, vertices, instances, first_instance));
-                    }
                 }
             }
         }
@@ -3900,14 +3974,13 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
 }
 
 /// Whether a draw may run as its pipeline's pull variant (`VICTORY_METAL_MESH_PULL`): a mesh draw of
-/// the shape the pull takes (`pullable`). mac (`VICTORY_WIRE_OVERLAY=1`): but for a direct draw of a
-/// pipeline that has an overlay variant (`wire`: only with that switch): pulled, its arguments would be
-/// the compute form's and its vertices would live in the scratch ring for its own pass alone, so it
-/// could not be kept and drawn again after the upscale (an owner's run of 22 December: the title's wires
-/// are 218 to 278 direct mesh draws a frame of one pipeline, all pulled, none kept). An indirect draw is
-/// pulled as ever: none is kept.
-fn may_pull(pullable: bool, mesh: bool, direct: bool, wire: bool) -> bool {
-    pullable && mesh && !(direct && wire)
+/// the shape the pull takes (`pullable`). mac (`VICTORY_WIRE_OVERLAY=1`): but for one of a pipeline that
+/// has an overlay variant (`wire`: only with that switch): pulled, its arguments would be the compute
+/// form's and its vertices would live in the scratch ring for its own pass alone, so it could not be drawn
+/// again behind it (an owner's run of 22 December: the title's wires are 218 to 278 direct mesh draws a
+/// frame of one pipeline, all pulled, none kept).
+fn may_pull(pullable: bool, mesh: bool, wire: bool) -> bool {
+    pullable && mesh && !wire
 }
 
 /// Where in a pixel the draws of `VICTORY_METAL_LIGHT_TILES` are repeated: the
@@ -3961,10 +4034,12 @@ impl Recording {
                         s.draw_indexed(kind, indices, wide, (place.handle, offset), instances, base, first_instance);
                         s.fix_place(3, 4, address + skip, u64::from(size).saturating_sub(skip).max(1));
                     };
+                    // mac (`VICTORY_WIRE_OVERLAY`).
+                    if r.keep_wire(bound_pipeline, false, &draw) {
+                        return;
+                    }
                     draw(&mut r.current.stream);
                     r.repeat_at_parts(draw);
-                    // mac (`VICTORY_WIRE_OVERLAY`): a wire's draw is kept for after the upscale.
-                    r.capture_wire(bound_pipeline, &draw);
                 }
             }
         }
@@ -3984,7 +4059,11 @@ impl Recording {
     /// DispatchMesh.
     fn draw_mesh(&mut self, [x, y, z]: [u32; 3]) {
         let r = self;
-        if let Some((p, pulled)) = r.bind_mesh_direct(y == 1 && z == 1 && x <= 65535).filter(|(p, _)| p.mesh) {
+        if let Some((p, pulled)) = r.bind_mesh(y == 1 && z == 1 && x <= 65535).filter(|(p, _)| p.mesh) {
+            // mac (`VICTORY_WIRE_OVERLAY`; a wire's draw is not pulled with it, `may_pull`).
+            if !pulled && r.keep_wire(p, false, &|s| s.draw_mesh([x, y, z], p.threads)) {
+                return;
+            }
             // mac: a direct draw gets its merged arguments too, so the bridge
             // can run a run of them as one draw (`merge_direct`). Groups in x
             // alone: the merged grid is one-dimensional.
@@ -3994,14 +4073,6 @@ impl Recording {
                 r.merge_args();
             }
             r.current.stream.draw_mesh([x, y, z], p.threads);
-            // mac (`VICTORY_WIRE_OVERLAY`): a wire's mesh draw is kept for after the upscale (not a pulled
-            // one: its arguments are its pull variant's; a wire pipeline's direct draw is not pulled,
-            // `may_pull`, so the count of those stays 0).
-            if !pulled {
-                r.capture_wire(p, &|s: &mut crate::metal::Stream| s.draw_mesh([x, y, z], p.threads));
-            } else if p.wire.is_some() {
-                crate::metal::wire_overlay::pulled();
-            }
         }
     }
 }
@@ -4046,6 +4117,10 @@ impl Recording {
     /// A dispatch, its size in threads where `flags` has 0x20.
     fn dispatch(&mut self, asked: [u32; 3], flags: u32) {
         let r = self;
+        // mac (`VICTORY_SUN_EVERY_PIXEL`; one load without it). Not where threads are counted: they are the smaller group's.
+        if flags & 0x20 == 0 {
+            r.pipeline = crate::pipeline::whole_sun(r.pipeline as This) as usize;
+        }
         if held_back(r.pipeline as This) {
             return;
         }
@@ -4073,6 +4148,12 @@ impl Recording {
             crate::pipeline::note_left_out(r.pipeline as This);
             return;
         };
+        // mac (`VICTORY_WIND_STEPS`): the wind's pressure takes fewer steps.
+        if let Some(keep) = crate::wind_steps::keep()
+            && r.wind_row.leaves_out(p.stages.first().is_some_and(|(s, _)| s.hash == crate::wind_steps::PROGRAM), keep)
+        {
+            return;
+        }
         // mac (log only): a dispatch of no groups is recorded as any other; counted, and whether a
         // pass was open that it ends ([`take_empty_dispatches`]).
         if groups.contains(&0) {
@@ -4168,15 +4249,17 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
 }
 
 extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barrier) -> u32 {
-    barrier_for(this, count, barriers, false)
+    barrier_for(this, count, barriers, None)
 }
 
 /// [`barrier`]; `groups`: for the enhanced call ([`barrier_groups`]), which
-/// gives no list. `why` (log only, `crate::metal::barrier_stats`): the
+/// gives no list, but the depth twins its groups hand on ([`twin_groups`];
+/// none without its switch). `why` (log only, `crate::metal::barrier_stats`): the
 /// reasons the barrier recorded is one for no resource.
-fn barrier_for(this: This, count: u32, barriers: *const super::Barrier, groups: bool) -> u32 {
+fn barrier_for(this: This, count: u32, barriers: *const super::Barrier, groups: Option<Vec<(Arc<MetalTexture>, bool)>>) -> u32 {
     use crate::metal::barrier_stats::why as reason;
-    let mut syncs: Vec<(Arc<MetalTexture>, bool)> = Vec::new();
+    let (groups, mut syncs) = (groups.is_some(), groups.unwrap_or_default());
+    let handed_on = syncs.len();
     let mut touched: Vec<This> = Vec::new();
     let mut global_barrier = count == 0 || barriers.is_null();
     let mut why = match (global_barrier, groups) {
@@ -4184,6 +4267,9 @@ fn barrier_for(this: This, count: u32, barriers: *const super::Barrier, groups: 
         (true, false) => reason::COUNT_ZERO,
         (true, true) => reason::BARRIER_GROUPS,
     };
+    if handed_on != 0 {
+        why |= reason::DEPTH_TWIN;
+    }
     let mut need_barrier = global_barrier;
     // mac (`VICTORY_METAL_GEOMETRY_WAIT`): what its states say of the geometry after it.
     let mut geometry = crate::metal::geometry_wait::Says::Nothing;
@@ -4282,7 +4368,15 @@ fn barrier_for(this: This, count: u32, barriers: *const super::Barrier, groups: 
                 r.journal_barrier(named.iter().copied().chain(general).map(|resource| crate::barrier_classes::Raw { resource, ..Default::default() }));
             }
         }
-        r.barrier_recorded(global_barrier, need_barrier, &touched, syncs)
+        if handed_on != 0 {
+            // mac (`VICTORY_DEPTH_TWIN_GROUPS`): the copies wait for the writes, whatever the call's records say of passes.
+            r.barrier_hints = 0;
+        }
+        let copies = r.twin_copies;
+        r.barrier_recorded(global_barrier, need_barrier, &touched, syncs);
+        if handed_on != 0 {
+            twin_groups::note(handed_on, r.twin_copies - copies);
+        }
     });
     0
 }
@@ -4297,6 +4391,14 @@ fn barrier_for(this: This, count: u32, barriers: *const super::Barrier, groups: 
 /// goes with the barrier as its class. What is recorded is the same one
 /// barrier.
 extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
+    // mac (`VICTORY_DISCARD_FLAGS=count`, log only): and for what they throw away.
+    if crate::discard_flags::on() {
+        // SAFETY: the title passes `count` groups.
+        unsafe { crate::discard_flags::note(count, groups) };
+    }
+    // mac (`VICTORY_DEPTH_TWIN_GROUPS`): the depth textures it hands on, written through their twins.
+    // SAFETY: the title passes `count` groups; the textures they name are live.
+    let twins = unsafe { twin_groups::syncs(count, groups) };
     // mac (`VICTORY_METAL_FENCE_DEPS=check`, log only): the groups are read for it too.
     let by_runs = crate::metal::fence_deps::check();
     let causes = crate::metal::fence_causes::on();
@@ -4350,7 +4452,8 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
                     }
                 }
             });
-            if left {
+            // (Nothing to order, but a copy to record: the second of a texture's two records.)
+            if left && twins.is_empty() {
                 return;
             }
         }
@@ -4367,7 +4470,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
             r.journal_barrier([crate::barrier_classes::Raw::default()].into_iter());
         });
     }
-    barrier_for(this, 0, std::ptr::null(), true);
+    barrier_for(this, 0, std::ptr::null(), Some(twins));
 }
 
 /// `VICTORY_METAL_FENCE_DEPS=check` (log only): where the title's resource
@@ -4378,6 +4481,13 @@ extern "system" fn barrier_groups(this: This, count: u32, groups: *const u8) {
 fn fence_place(res: usize) -> crate::metal::fence_deps::Place {
     crate::metal::texture::texture(res as This)
         .map_or_else(Default::default, |t| crate::metal::fence_deps::Place { texture: t.handle, memory: t.memory_range(), pooled: t.in_pool() })
+}
+
+/// `VICTORY_METAL_FENCE_DEPS=causes` (`crate::metal::pick_waits`): whether
+/// target `res` has several levels or samples, or is not known. What the
+/// title picks its draws by is a pyramid of depth, so no target of one level.
+fn fence_apart(res: This) -> bool {
+    crate::metal::texture::texture(res).is_none_or(|t| t.mips > 1 || t.samples > 1)
 }
 
 /// `VICTORY_METAL_FENCE_DEPS` (log only): another command of the title's
@@ -4470,6 +4580,10 @@ extern "system" fn clear_dsv(this: This, handle: u64, flags: u32, depth: f32, st
     let Some(record) = crate::descriptor::dsv_record(handle) else { return };
     // SAFETY: `count` rects when non-null.
     let rects = if count > 0 && !rects.is_null() { unsafe { std::slice::from_raw_parts(rects, count as usize) } } else { &[] };
+    // mac (`VICTORY_MASK_COUNT=1`, log only): D3D12_CLEAR_FLAG_STENCIL.
+    if flags & 2 != 0 && crate::mask_count::on() {
+        crate::mask_count::stencil_cleared(this);
+    }
     with_state(this, |r| {
         // mac (`VICTORY_LIGHT_SETS`, log only): W's clears of targets out of a pass, written (N-560).
         if super::light_sets::on() {
@@ -4614,6 +4728,10 @@ impl Recording {
                 None => return why(3, "count outside wrap"),
             },
         };
+        // mac (`VICTORY_SUN_EVERY_PIXEL`; one load without it).
+        if kind == 2 {
+            self.pipeline = crate::pipeline::whole_sun(self.pipeline as This) as usize;
+        }
         // mac (`VICTORY_METAL_INDIRECT_GONE=1`, log only): what it runs and reads, for its submission.
         let note = crate::metal::indirect_gone::on().then(|| crate::metal::indirect_gone::Note {
             programs: crate::pipeline::metal_pipeline(self.pipeline as This)
@@ -4781,6 +4899,10 @@ impl Recording {
                 if let Some((_, _, _, _, idx_va, idx_len)) = rect_index {
                     self.current.stream.fix_place(10, 11, idx_va, idx_len);
                 }
+                // mac (`VICTORY_COMPUTE_MOVES`, log only; one load without it): as below.
+                if super::frame_seam::on() {
+                    self.light.seam.drawn_indirect(&[(records_va, len), (count_va.unwrap_or(0), 4)][..1 + usize::from(count_va.is_some())]);
+                }
                 return true;
             }
         }
@@ -4807,12 +4929,8 @@ impl Recording {
         let bound = self.bind_mesh(kind == 3 && count.is_null() && max == 1);
         let rects = std::mem::take(&mut self.rect_draw);
         let Some((p, pulled)) = bound else { return true };
-        // mac (`VICTORY_WIRE_OVERLAY=1`; no pipeline has an overlay variant without it): an indirect draw
-        // of a wire pipeline is not kept, only counted for the line.
-        if p.wire.is_some() {
-            crate::metal::wire_overlay::indirect(kind == 3 && p.mesh);
-        }
-        if kind == 3 && p.mesh && count.is_null() && max == 1 && !pulled && crate::pipeline::merge_draws() {
+        // (mac, `VICTORY_WIRE_OVERLAY`: not for a wire's draw, which may leave the scene below without them.)
+        if kind == 3 && p.mesh && count.is_null() && max == 1 && !pulled && p.wire.is_none() && crate::pipeline::merge_draws() {
             self.merge_args();
         }
         let what = match (kind, geometry, primitive, index) {
@@ -4828,24 +4946,50 @@ impl Recording {
             (3, _, _, _) if p.mesh => Indirect::Mesh { threads: p.threads },
             _ => return why(7, "topology or non-mesh mismatch"),
         };
-        self.current.stream.indirect(what, at, stride, max, counted, widest);
-        fix_indirect(&mut self.current.stream);
-        // An indexed one's index buffer: operands 10 and 11 (plain) or operand 12 (geometry GPU address).
-        if let Some((_, _, _, _, va, len)) = index {
-            if geometry.is_some() {
-                self.current.stream.fix_gpu(12, va, len);
-            } else {
-                self.current.stream.fix_place(10, 11, va, len);
-            }
+        // mac (`VICTORY_COMPUTE_MOVES`, log only; one load without it): its records are clamped by a kernel before
+        // its pass, which it reads itself too (and what a merged pipeline's stages were read for just now is this draw's).
+        if super::frame_seam::on() {
+            self.light.seam.drawn_indirect(&[(records_va, len), (count_va.unwrap_or(0), 4)][..1 + usize::from(count_va.is_some())]);
         }
-        if matches!(what, Indirect::Draw { .. } | Indirect::Indexed { .. }) {
-            self.repeat_at_parts(|s| {
-                s.indirect(what, at, stride, max, counted, widest);
-                fix_indirect(s);
-                if let Some((_, _, _, _, va, len)) = index {
+        let emit = |s: &mut crate::metal::Stream| {
+            s.indirect(what, at, stride, max, counted, widest);
+            fix_indirect(s);
+            // An indexed one's index buffer: operands 10 and 11 (plain) or operand 12 (geometry GPU address).
+            if let Some((_, _, _, _, va, len)) = index {
+                if geometry.is_some() {
+                    s.fix_gpu(12, va, len);
+                } else {
                     s.fix_place(10, 11, va, len);
                 }
-            });
+            }
+        };
+        let plain = matches!(what, Indirect::Draw { .. } | Indirect::Indexed { .. });
+        // mac (`VICTORY_RAIN_LAYER`; no pipeline has one into the layer without it): raindrops go into their layer when
+        // the pass ends, not into the scene.
+        if plain
+            && let Some(layer) = p.drops
+            && crate::metal::rain_layer::takes(&self.viewports, &self.pass_shape)
+        {
+            self.keep_drops(p, layer, emit);
+            return true;
+        }
+        // mac (`VICTORY_WIRE_OVERLAY`).
+        if (plain || matches!(what, Indirect::Mesh { .. })) && !pulled && self.keep_wire(p, true, &emit) {
+            return true;
+        }
+        emit(&mut self.current.stream);
+        if plain {
+            self.repeat_at_parts(emit);
+            // mac (`VICTORY_RAIN_SPREAD`): the drops' depth at parts of a pixel, as the layer's draws are.
+            if crate::metal::rain_layer::repeated(p.stages.iter().map(|(s, _)| s.hash.as_str()))
+                && crate::metal::rain_layer::takes(&self.viewports, &self.pass_shape)
+            {
+                for &by in crate::metal::rain_layer::repeats() {
+                    self.current.stream.viewports(&crate::metal::rain_layer::moved(&self.viewports, by));
+                    emit(&mut self.current.stream);
+                }
+                self.current.stream.viewports(&self.viewports);
+            }
         }
         true
     }
@@ -4858,6 +5002,10 @@ impl Recording {
     /// the bridge can merge a run of such draws; nothing without a merged
     /// pipeline or where a stage's arguments cannot be made.
     fn merge_args(&mut self) {
+        // (A draw under a mask runs another pipeline, and no merged form of it is made.)
+        if self.quad_mask != 0 {
+            return;
+        }
         let Some(m) = crate::pipeline::metal_merged(self.pipeline as This) else { return };
         let heaps = self.heap_handles();
         let mut made = Vec::with_capacity(m.stages.len());
@@ -4884,7 +5032,7 @@ impl Recording {
 /// Where stage `stage`'s root arguments for pipeline `p` hold its user data
 /// (byte offset, dwords) and its draw table's address (byte offset,
 /// `u64::MAX` for none), as `Recording::arguments_into` lays them out.
-fn merged_layout(p: &crate::pipeline::metal::MetalPipeline, stage: usize) -> (u64, u64, u64) {
+pub(crate) fn merged_layout(p: &crate::pipeline::metal::MetalPipeline, stage: usize) -> (u64, u64, u64) {
     let (_, visibility) = &p.stages[stage];
     let binding = &p.layout.stages[stage];
     let seen = |v: Visibility| v == *visibility || v == Visibility::All;
@@ -5952,18 +6100,14 @@ mod tests {
         assert_eq!(Recording::default().blend, [0.0; 4], "without the switch, as before");
     }
 
-    /// `VICTORY_WIRE_OVERLAY=1`: a direct mesh draw of a pipeline with an overlay variant is not pulled
-    /// (it is kept instead); without a variant (so without the switch) every draw is pulled as before,
-    /// and an indirect one is with it too.
+    /// `VICTORY_WIRE_OVERLAY=1`: a mesh draw of a pipeline with an overlay variant is not pulled (it is
+    /// kept instead); without a variant (so without the switch) every draw is pulled as before.
     #[test]
-    fn a_wire_pipelines_direct_mesh_draw_is_not_pulled() {
-        for direct in [false, true] {
-            assert!(may_pull(true, true, direct, false), "no overlay variant: as before");
-            assert!(!may_pull(false, true, direct, false) && !may_pull(true, false, direct, false), "as before");
-            assert!(!may_pull(false, true, direct, true) && !may_pull(true, false, direct, true));
-        }
-        assert!(!may_pull(true, true, true, true), "a wire pipeline's direct draw");
-        assert!(may_pull(true, true, false, true), "its indirect draw: not kept, so pulled as ever");
+    fn a_wire_pipelines_mesh_draw_is_not_pulled() {
+        assert!(may_pull(true, true, false), "no overlay variant: as before");
+        assert!(!may_pull(false, true, false) && !may_pull(true, false, false), "as before");
+        assert!(!may_pull(true, true, true), "a wire pipeline's");
+        assert!(!may_pull(false, true, true) && !may_pull(true, false, true));
     }
 
     /// Texture copies as the recorder records them, run on the GPU (under
@@ -6753,6 +6897,65 @@ mod tests {
         assert!(r.pending_clears.is_empty());
     }
 
+    /// `VICTORY_DEPTH_TWIN_GROUPS=1`: a depth texture written through its twin
+    /// is copied from it behind the enhanced call that hands it on, in one
+    /// record or in two, once; one never written so gets no twin for being
+    /// named, a colour texture has none, and without the switch nothing is
+    /// copied.
+    #[test]
+    fn an_enhanced_barrier_brings_a_depth_texture_up_to_date() {
+        use crate::metal::stream::Kind;
+        use crate::metal::texture::TWIN;
+        use twin_groups::tests::{group, record};
+        let name = "an_enhanced_barrier_brings_a_depth_texture_up_to_date";
+        if crate::metal::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        }
+        /// The switch as the process has it, whatever the test's end.
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                twin_groups::TEST_ON.set(None);
+            }
+        }
+        let _back = Back;
+        const NO_ACCESS: u32 = 0x8000_0000;
+        // Shadow maps of 16 bits (one written by a dispatch, one drawn alone), and a colour texture.
+        let [map, drawn, colour] = [55, 55, 28].map(|format| test_texture(16, 16, format, 1));
+        let of = |res: This| crate::metal::texture::texture(res).expect("a Metal texture");
+        assert!(of(map).depth_twin().is_some(), "{name}: a twin");
+        for (on, records) in [(false, vec![(0x10, 0x80)]), (true, vec![(0x10, 0x80)]), (true, vec![(0x10, NO_ACCESS), (NO_ACCESS, 0x80)])] {
+            twin_groups::TEST_ON.set(Some(on));
+            let mut r = Recording::default();
+            r.use_depth_twin(&of(map), TWIN, true);
+            assert!(r.current.stream.is_empty(), "{name}: a write through the twin copies nothing");
+            let mut copied = 0;
+            for (i, accesses) in records.iter().chain(&records).enumerate() {
+                let named = [map, drawn, colour].map(|res| record(res, *accesses));
+                let groups = [group(1, &named)];
+                // SAFETY: the groups above, of live textures.
+                let twins = unsafe { twin_groups::syncs(1, groups.as_ptr().cast()) };
+                let handed_on = on && accesses.1 == 0x80;
+                assert_eq!(twins.len(), usize::from(handed_on), "{name}: {accesses:?}");
+                assert!(twins.iter().all(|t| Arc::ptr_eq(&t.0, &of(map)) && t.1));
+                r.barrier_recorded(true, true, &[], twins);
+                let kinds = r.current.stream.kinds();
+                let syncs: Vec<usize> = (0..kinds.len()).filter(|&k| kinds[k] == Kind::SyncDepth as u64).collect();
+                if handed_on && i < records.len() {
+                    copied = syncs.len();
+                    assert!(copied > 0, "{name}: the texture is behind its twin");
+                    assert!(kinds[..syncs[0]].contains(&(Kind::Barrier as u64)), "{name}: the copy waits for the writes: {kinds:?}");
+                }
+                assert_eq!(syncs.len(), copied, "{name}: once: {kinds:?}");
+            }
+            assert_eq!(r.twin_copies, u64::from(on), "{name}");
+        }
+        assert!(of(drawn).twin_newer().is_none(), "{name}: no twin made for being named");
+        // SAFETY: a call without groups.
+        assert!(unsafe { twin_groups::syncs(1, std::ptr::null()) }.is_empty());
+    }
+
     /// `VICTORY_METAL_BARRIER_FILTER=2`: a target's part is cleared by a dispatch, and the title's barrier behind it, "from
     /// a pass to a dispatch", must hold the next dispatch all the same.
     #[test]
@@ -7218,6 +7421,7 @@ mod tests {
             threads: [1; 3],
             depth: 0,
             wire: None,
+            drops: None,
             raster: Default::default(),
             layout,
             stages: vec![(shader, Visibility::All)],
@@ -7334,6 +7538,7 @@ mod tests {
                 threads: [1; 3],
                 depth: 0,
                 wire: None,
+                drops: None,
                 raster: Default::default(),
                 layout,
                 stages: vec![(crate::pipeline::Shader::for_test("compute", translated), Visibility::All)],
@@ -7422,6 +7627,7 @@ mod tests {
             threads: [1; 3],
             depth: 0,
             wire: None,
+            drops: None,
             raster: Default::default(),
             layout,
             stages: vec![(shader, Visibility::All)],

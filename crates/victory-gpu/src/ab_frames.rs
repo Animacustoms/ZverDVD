@@ -1,6 +1,6 @@
 //! mac: the frames' times by half of a run whose `VICTORY_METAL_AB` names a
 //! switch of the runtime's (`skip_ready`, `delay`, `view_nolock`,
-//! `close_slots`, `w_cheap`, `buf_nowatch`, `tex_early`, `mips_outside`, `typed`, `steps`, `first_piece`, `sync_ahead`, `small_passes`, `slot_late`, `slot_run`, `slot_textures`, `slot_cache`, and `victory_hle`'s `idle`, `title`, `record`, `yield` and `read`): a line
+//! `close_slots`, `w_cheap`, `buf_nowatch`, `tex_early`, `mips_outside`, `typed`, `steps`, `first_piece`, `sync_ahead`, `small_passes`, `slot_late`, `slot_run`, `slot_textures`, `slot_cache`, and `victory_hle`'s `idle`, `title`, `record`, `yield`, `read` and `pool`): a line
 //! every 5 s with each half's frames, their time from one present to the
 //! next, the frames of over 100 ms and the longest. A mean alone does not
 //! say what a switch does to the slow frames.
@@ -17,9 +17,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The names whose halves are the runtime's.
-const NAMES: [&str; 22] = [
+const NAMES: [&str; 23] = [
     "skip_ready", "delay", "view_nolock", "close_slots", "w_cheap", "buf_nowatch", "tex_early", "mips_outside", "typed", "idle", "title", "record", "yield",
-    "read",
+    "read", "pool",
     "steps", "first_piece", "sync_ahead", "small_passes", "slot_late", "slot_run", "slot_textures", "slot_cache",
 ];
 

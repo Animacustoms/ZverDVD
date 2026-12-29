@@ -465,6 +465,35 @@
         }
       }
     },
+    "bench.fail.game_said": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The game’s message: %@"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mensagem do jogo: %@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сообщение игры: %@"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повідомлення гри: %@"
+          }
+        }
+      }
+    },
     "bench.fail.launch": {
       "extractionState": "manual",
       "localizations": {
@@ -529,25 +558,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "The scene did not begin in the time given to it, and the game was closed. Most often the reason is the save."
+            "value": "The scene did not begin in the time given to it, and the game was closed. This happens in a first run after an install or an update: start the game, walk around for a few minutes, close it and run the test again. If it happens once more, check the save: the open world, the character on foot."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "A cena não começou no tempo previsto, e o jogo foi fechado. Na maioria das vezes o motivo é o save."
+            "value": "A cena não começou no tempo previsto, e o jogo foi fechado. Isso acontece na primeira execução depois de instalar ou atualizar: abra o jogo, ande alguns minutos, feche-o e rode o teste de novo. Se acontecer outra vez, confira o save: mundo aberto, personagem a pé."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сцена не началась за отведённое время, игра закрыта. Чаще всего причина в сохранении."
+            "value": "Сцена не началась за отведённое время, игра закрыта. Так бывает в первый запуск после установки или обновления: войдите в игру, походите несколько минут, закройте её и запустите тест снова. Если повторится, проверьте сохранение: открытый мир, герой стоит на ногах."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сцена не почалася за відведений час, гру закрито. Найчастіше причина в збереженні."
+            "value": "Сцена не почалася за відведений час, гру закрито. Так буває в перший запуск після встановлення чи оновлення: зайдіть у гру, походіть кілька хвилин, закрийте її та запустіть тест знову. Якщо повториться, перевірте збереження: відкритий світ, герой стоїть на ногах."
           }
         }
       }
@@ -645,25 +674,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "The test took longer than 20 minutes, and the game was closed. After a first run, try once more."
+            "value": "The test took longer than 40 minutes, and the game was closed. After a first run, try once more."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O teste passou de 20 minutos, e o jogo foi fechado. Depois da primeira execução, tente mais uma vez."
+            "value": "O teste passou de 40 minutos, e o jogo foi fechado. Depois da primeira execução, tente mais uma vez."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Тест шёл дольше 20 минут, игра закрыта. После первого запуска попробуйте ещё раз."
+            "value": "Тест шёл дольше 40 минут, игра закрыта. После первого запуска попробуйте ещё раз."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Тест тривав понад 20 хвилин, гру закрито. Після першого запуску спробуйте ще раз."
+            "value": "Тест тривав понад 40 хвилин, гру закрито. Після першого запуску спробуйте ще раз."
           }
         }
       }
@@ -2118,6 +2147,35 @@
         }
       }
     },
+    "console.note.speed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In %@ the game always runs as on a Series S. Your choice stays for Quality and Ultra."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No modo %@, o jogo sempre roda como no Series S. Sua escolha continua valendo em Quality e Ultra."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В режиме %@ игра всегда идёт как на Series S. Ваш выбор сохраняется для Quality и Ultra."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "У режимі %@ гра завжди йде як на Series S. Ваш вибір зберігається для Quality та Ultra."
+          }
+        }
+      }
+    },
     "console.note.x": {
       "extractionState": "manual",
       "localizations": {
@@ -2752,6 +2810,35 @@
           "stringUnit": {
             "state": "translated",
             "value": "VICTORY_FFX_SCALE: розмір, у якому малюється сцена. У списку лише ті, які гра прийме: від половини виводу до нього самого."
+          }
+        }
+      }
+    },
+    "graphics.render.series_x": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "On Series X the game does not take this size: it draws at the size of the output."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No Series X o jogo não usa este tamanho: ele desenha no tamanho da saída."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На Series X игра этот размер не берёт: она рисует в размере вывода."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "На Series X гра цей розмір не бере: вона малює в розмірі виводу."
           }
         }
       }
@@ -3916,25 +4003,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "This Mac has %d GB of memory: the modes Recommended, Balanced and Speed are meant for it. The mode stays as it is until you choose another."
+            "value": "This Mac has %d GB of memory: the modes Balanced and Speed are meant for it. The mode stays as it is until you choose another."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Este Mac tem %d GB de memória: os modos Recommended, Balanced e Speed foram feitos para ele. O modo fica como está até você escolher outro."
+            "value": "Este Mac tem %d GB de memória: os modos Balanced e Speed foram feitos para ele. O modo fica como está até você escolher outro."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "У этого Mac %d ГБ памяти: для таких сделаны режимы Recommended, Balanced и Speed. Режим не меняется, пока вы не выберете другой."
+            "value": "У этого Mac %d ГБ памяти: для таких сделаны режимы Balanced и Speed. Режим не меняется, пока вы не выберете другой."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "У цього Mac %d ГБ пам’яті: для таких зроблено режими Recommended, Balanced і Speed. Режим не зміниться, доки ви не виберете інший."
+            "value": "У цього Mac %d ГБ пам’яті: для таких зроблено режими Balanced і Speed. Режим не зміниться, доки ви не виберете інший."
           }
         }
       }
@@ -5960,6 +6047,93 @@
         }
       }
     },
+    "mode.max.note": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The world is a little simpler than in Ultra: things are drawn less far, with half the people and cars."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O mundo é um pouco mais simples que no Ultra: menor distância de visão, metade das pessoas e dos carros."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Мир чуть проще, чем в Ultra: дальность меньше, людей и машин вдвое меньше."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Світ трохи простіший, ніж в Ultra: дальність менша, людей і машин удвічі менше."
+          }
+        }
+      }
+    },
+    "mode.ultra.note": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Everything is drawn as far as the game can, with all the people and cars. The heaviest mode."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Distância de visão completa, todas as pessoas e carros. O modo mais pesado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Полная дальность, все люди и машины. Самый тяжёлый режим."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повна дальність, усі люди й машини. Найважчий режим."
+          }
+        }
+      }
+    },
+    "mode.speed.note": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The fastest mode: a softer picture and a simpler world far away."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O modo mais rápido: imagem mais suave e mundo mais simples ao longe."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Самый быстрый режим: картинка мягче, а мир вдали проще."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Найшвидший режим: зображення м’якше, а світ удалині простіший."
+          }
+        }
+      }
+    },
     "mode.pro.note": {
       "extractionState": "manual",
       "localizations": {
@@ -5995,54 +6169,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "HDR is recommended for displays that have it. Turning it off is not recommended."
+            "value": "HDR is for displays that have it."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O HDR é recomendado para telas compatíveis. Não é recomendado desligar."
+            "value": "O HDR é para telas que têm suporte a ele."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "HDR рекомендован для дисплеев, которые его поддерживают. Отключать не рекомендуется."
+            "value": "HDR — для дисплеев с его поддержкой."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "HDR рекомендовано для дисплеїв, які його підтримують. Вимикати не радимо."
-          }
-        }
-      }
-    },
-    "hdr.note.off": {
-      "extractionState": "manual",
-      "localizations": {
-        "en-GB": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "HDR is off. If your display has it, better turn it back on."
-          }
-        },
-        "pt-BR": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "O HDR está desligado. Se a sua tela for compatível, é melhor ligar de novo."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "HDR выключен. Если ваш дисплей его поддерживает, лучше включить обратно."
-          }
-        },
-        "uk": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "HDR вимкнено. Якщо ваш дисплей його підтримує, краще ввімкнути знову."
+            "value": "HDR — для дисплеїв із його підтримкою."
           }
         }
       }
@@ -6333,6 +6478,35 @@
           "stringUnit": {
             "state": "translated",
             "value": "Музика"
+          }
+        }
+      }
+    },
+    "main.new": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The first runs of this version build its shaders. Until then: a black screen at the start, stutters, missing textures, cars that turn black for a moment. This fades as you play. If something is still missing, restart the game; if it comes back after several runs, send us the log."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "As primeiras execuções desta versão montam os shaders. Até lá: tela preta no início, engasgos, texturas ausentes, carros pretos por um instante. Isso some enquanto você joga. Se algo ainda faltar, reinicie o jogo; se voltar depois de várias execuções, envie-nos o log."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Первые запуски этой версии собирают шейдеры. Пока это идёт, возможны чёрный экран в начале, рывки, пропавшие текстуры и чёрные на миг машины. По ходу игры это проходит. Если что-то осталось, перезапустите игру; если повторяется после нескольких запусков, пришлите журнал."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перші запуски цієї версії збирають шейдери. Поки це триває, можливі чорний екран на початку, ривки, зниклі текстури та чорні на мить машини. Під час гри це минає. Якщо щось лишилося, перезапустіть гру; якщо повторюється після кількох запусків, надішліть журнал."
           }
         }
       }
@@ -9388,25 +9562,25 @@
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "If you skip, the game prepares them as you play and may stutter at first."
+            "value": "If you skip, the game prepares them as you play: the screen may be black at first, then stutters and missing textures are possible."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "Se pular, o jogo os prepara enquanto você joga e pode engasgar no começo."
+            "value": "Se você pular, o jogo os prepara enquanto você joga: a tela pode ficar preta no início, depois pode haver engasgos e texturas ausentes."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Если пропустить, игра подготовит их по ходу и сначала может подёргиваться."
+            "value": "Если пропустить, игра подготовит их по ходу: сначала экран может быть чёрным, потом возможны рывки и пропавшие текстуры."
           }
         },
         "uk": {
           "stringUnit": {
             "state": "translated",
-            "value": "Якщо пропустити, гра підготує їх на ходу й спершу може смикатися."
+            "value": "Якщо пропустити, гра підготує їх на ходу: спершу екран може бути чорним, потім можливі ривки та зниклі текстури."
           }
         }
       }
@@ -10422,6 +10596,180 @@
           "stringUnit": {
             "state": "translated",
             "value": "Такого ключа в списку немає."
+          }
+        }
+      }
+    },
+    "start.again": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Close and start again"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fechar e abrir de novo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрыть и запустить заново"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Закрити та запустити знову"
+          }
+        }
+      }
+    },
+    "start.died": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The game did not start"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O jogo não abriu"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Игра не запустилась"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гра не запустилася"
+          }
+        }
+      }
+    },
+    "start.died.why": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine closed before the game’s window appeared. ZverDVD started it once more by itself, and it closed again. Press Play again; if that does not help, restart the Mac. The log in the logs folder says more."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O Wine fechou antes de a janela do jogo aparecer. O ZverDVD o abriu mais uma vez sozinho, e ele fechou de novo. Clique em Jogar outra vez; se não ajudar, reinicie o Mac. O log na pasta de logs diz mais."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine закрылся раньше, чем появилось окно игры. ZverDVD сам запустил его ещё раз, и он закрылся снова. Нажмите «Играть» ещё раз; если не поможет, перезагрузите Mac. Подробности в журнале, в папке логов."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wine закрився раніше, ніж з’явилося вікно гри. ZverDVD сам запустив його ще раз, і він закрився знову. Натисніть «Грати» ще раз; якщо не допоможе, перезавантажте Mac. Подробиці в журналі, у папці журналів."
+          }
+        }
+      }
+    },
+    "start.no_window": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The game’s window is not there yet"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A janela do jogo ainda não apareceu"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Окна игры всё ещё нет"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Вікна гри все ще немає"
+          }
+        }
+      }
+    },
+    "start.no_window.why": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The game was started more than five minutes ago. It may still be loading. You can wait, or close it and start again."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O jogo foi aberto há mais de cinco minutos. Talvez ainda esteja carregando. Você pode esperar, ou fechá-lo e abrir de novo."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Игра запущена больше пяти минут назад. Возможно, она ещё загружается. Можно подождать или закрыть её и запустить заново."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Гру запущено понад п’ять хвилин тому. Можливо, вона ще завантажується. Можна зачекати або закрити її та запустити знову."
+          }
+        }
+      }
+    },
+    "start.wait": {
+      "extractionState": "manual",
+      "localizations": {
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wait"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esperar"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подождать"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Зачекати"
           }
         }
       }

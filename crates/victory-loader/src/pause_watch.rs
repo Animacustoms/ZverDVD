@@ -57,7 +57,7 @@ use std::fmt::Write as _;
 /// The switch.
 pub const SWITCH: &str = "VICTORY_PAUSE_WATCH";
 /// The build the offsets are of (BLAKE3 of the image's file).
-const KNOWN: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub(crate) const KNOWN: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
 /// The byte of system pauses: mask 1 requests of kind 1, mask 2 of kind 2.
 const SYSTEM_PAUSE: usize = 0x0744_6278;
@@ -67,7 +67,7 @@ const LIVE_REQUESTS: [usize; 2] = [0x0744_62f0, 0x0744_62f4];
 const USER_PAUSE: usize = 0x0abb_e2e0;
 const GAME_PAUSE: usize = 0x0abb_e2e1;
 /// The title's frame counter (as `rush`).
-const FRAME_NUMBER: usize = 0x0a94_37ac;
+pub(crate) const FRAME_NUMBER: usize = 0x0a94_37ac;
 /// The player's entity (pointer; as `pool_watch`'s focus) and an entity's place.
 const PLAYER: usize = 0x0ab5_6e38;
 const POSITION: usize = 0x70;

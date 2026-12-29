@@ -30,6 +30,7 @@ VICTORY_PRESENT_FIT=1
 # fastest mode is this list with one line over it, tools/macos/zverdvd/speed.txt. For an output of 1280x720 set from outside
 # the launch script sets 0.5 (640x360).
 VICTORY_FFX_SCALE=1024x576
+# Far trees are as the main list has them, off. As sharp as that size wants for this output: VICTORY_FAR_TREES=-0.70, log2(1024/1664).
 # Against coloured squares on shop windows, as "play now" has it: render targets share memory only where one holds nearly
 # all of the other. It costs memory, and was seen to matter at 1664x936 only (the owner's decision of 27 December 2026).
 VICTORY_METAL_ALIAS_MOST=1

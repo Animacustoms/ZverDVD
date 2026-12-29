@@ -2,10 +2,10 @@
  "version": 3,
  "updated": "2026-12-28",
  "provisional_note": {
-  "ru": "Каталог для 0.6. Набор ключей задаёт выбранный режим; лаунчер по умолчанию не ставит ни одного. Здесь — описания ключей и то, что можно переопределить. «Не доказан» — разницы не было видно или её не мерили.",
-  "pt-BR": "Catálogo para a 0.6. O conjunto de opções vem do modo escolhido; por padrão o lançador não define nenhuma. Aqui estão as descrições e o que se pode mudar. «Não comprovado»: não se via diferença ou ela não foi medida.",
-  "en-GB": "The catalogue for 0.6. The mode chosen gives the set of switches; the launcher sets none by default. Here are what they do and what can be set otherwise. \"Unproven\" is where no difference was seen or none was measured.",
-  "uk": "Каталог для 0.6. Набір ключів задає вибраний режим; лаунчер типово не ставить жодного. Тут — описи ключів і те, що можна перевизначити. «Не доведений» — різниці не було видно або її не міряли."
+  "ru": "Каталог для 0.6.5. Набор ключей задаёт выбранный режим; лаунчер по умолчанию не ставит ни одного. Здесь — описания ключей и то, что можно переопределить. «Не доказан» — разницы не было видно или её не мерили.",
+  "pt-BR": "Catálogo para a 0.6.5. O conjunto de opções vem do modo escolhido; por padrão o lançador não define nenhuma. Aqui estão as descrições e o que se pode mudar. «Não comprovado»: não se via diferença ou ela não foi medida.",
+  "en-GB": "The catalogue for 0.6.5. The mode chosen gives the set of switches; the launcher sets none by default. Here are what they do and what can be set otherwise. \"Unproven\" is where no difference was seen or none was measured.",
+  "uk": "Каталог для 0.6.5. Набір ключів задає вибраний режим; лаунчер типово не ставить жодного. Тут — описи ключів і те, що можна перевизначити. «Не доведений» — різниці не було видно або її не міряли."
  },
  "categories": [
   {
@@ -289,12 +289,12 @@
    "requires": [
     {
      "flag": "VICTORY_METAL_MSC_FLAGS",
-     "is": "0x487",
+     "is": "0x48f",
      "why": {
-      "ru": "без бита 16 в маске (0x487) тянет все проходы; без MSC_FLAGS — только depth-цели",
-      "pt-BR": "sem o bit 16 na máscara (0x487) lê todos os passes; sem MSC_FLAGS, só alvos de profundidade",
-      "en-GB": "without bit 16 in the mask (0x487) it pulls every pass; without MSC_FLAGS only depth targets",
-      "uk": "без біта 16 у масці (0x487) тягне всі проходи; без MSC_FLAGS — лише depth-цілі"
+      "ru": "без бита 16 в маске (0x48f) тянет все проходы; без MSC_FLAGS — только depth-цели",
+      "pt-BR": "sem o bit 16 na máscara (0x48f) lê todos os passes; sem MSC_FLAGS, só alvos de profundidade",
+      "en-GB": "without bit 16 in the mask (0x48f) it pulls every pass; without MSC_FLAGS only depth targets",
+      "uk": "без біта 16 у масці (0x48f) тягне всі проходи; без MSC_FLAGS — лише depth-цілі"
      }
     }
    ],
@@ -303,7 +303,7 @@
     "what": "Mesh-программы игры выполняются как compute с вытягиванием вершин (у M1 нет mesh shading).",
     "gives": "На прежних сборках ускорял кадр. На нынешней сборке заново не измерялся.",
     "not_gives": "Не всё в плюс: вычислений становится больше, отрисовка дешевле.",
-    "risks": "Требует MSC_FLAGS=0x487. Затеняет MERGE_DRAWS и мешает MERGE_PASSES.",
+    "risks": "Требует MSC_FLAGS=0x48f. Затеняет MERGE_DRAWS и мешает MERGE_PASSES.",
     "source": "docs/macos.md"
    },
    "pt-BR": {
@@ -311,7 +311,7 @@
     "what": "Os programas mesh do jogo rodam como compute com leitura de vértices (o M1 não tem mesh shading).",
     "gives": "Em versões anteriores acelerava o quadro. Na versão atual não foi medido de novo.",
     "not_gives": "Nem tudo é ganho: há mais compute, e o render fica mais barato.",
-    "risks": "Exige MSC_FLAGS=0x487. Anula MERGE_DRAWS e atrapalha MERGE_PASSES.",
+    "risks": "Exige MSC_FLAGS=0x48f. Anula MERGE_DRAWS e atrapalha MERGE_PASSES.",
     "source": "docs/macos.md"
    },
    "en-GB": {
@@ -319,7 +319,7 @@
     "what": "The game's mesh programs run as compute with vertex pulling (the M1 has no mesh shading).",
     "gives": "On earlier builds it made the frame faster. Not measured again on the present build.",
     "not_gives": "Not all gain: there is more compute, and rendering gets cheaper.",
-    "risks": "Needs MSC_FLAGS=0x487. Leaves nothing to MERGE_DRAWS and gets in the way of MERGE_PASSES.",
+    "risks": "Needs MSC_FLAGS=0x48f. Leaves nothing to MERGE_DRAWS and gets in the way of MERGE_PASSES.",
     "source": "docs/macos.md"
    },
    "script_default": "1",
@@ -328,7 +328,7 @@
     "what": "Mesh-програми гри виконуються як compute з витягуванням вершин (M1 не має mesh shading).",
     "gives": "На попередніх збірках пришвидшував кадр. На нинішній збірці заново не вимірювався.",
     "not_gives": "Не все на користь: обчислень стає більше, малювання дешевшає.",
-    "risks": "Потребує MSC_FLAGS=0x487. Перекриває MERGE_DRAWS і заважає MERGE_PASSES.",
+    "risks": "Потребує MSC_FLAGS=0x48f. Перекриває MERGE_DRAWS і заважає MERGE_PASSES.",
     "source": "docs/macos.md"
    }
   },
@@ -955,7 +955,7 @@
    "status": "unproven",
    "ru": {
     "title": "Флаги конвертера по стадиям",
-    "what": "Флаги конвертера по стадиям; при 0x487 снимает только бит 2.",
+    "what": "Флаги конвертера по стадиям; при 0x48f снимает биты 2 и 8 там, где они не нужны.",
     "gives": "На прежних сборках, вместе с другими ключами, разницы не было видно. На нынешней сборке заново не измерялся.",
     "not_gives": "—",
     "risks": "Своя папка кэша (-s1): смена — холодный кэш Metal.",
@@ -963,7 +963,7 @@
    },
    "pt-BR": {
     "title": "Flags do conversor por estágio",
-    "what": "Flags do conversor por estágio do shader; com 0x487 só remove o bit 2.",
+    "what": "Flags do conversor por estágio do shader; com 0x48f remove os bits 2 e 8 onde não são precisos.",
     "gives": "Em versões anteriores, junto com outras opções, não se via diferença. Na versão atual não foi medido de novo.",
     "not_gives": "—",
     "risks": "Pasta de cache própria (-s1): mudar significa cache Metal frio.",
@@ -971,7 +971,7 @@
    },
    "en-GB": {
     "title": "Converter flags per stage",
-    "what": "Converter flags per shader stage; with 0x487 it only drops bit 2.",
+    "what": "Converter flags per shader stage; with 0x48f it drops bits 2 and 8 where they are not needed.",
     "gives": "On earlier builds, together with other switches, no difference was seen. Not measured again on the present build.",
     "not_gives": "—",
     "risks": "Its own cache folder (-s1): changing it means a cold Metal cache.",
@@ -980,7 +980,7 @@
    "script_default": "1",
    "uk": {
     "title": "Прапорці конвертера за стадіями",
-    "what": "Прапорці конвертера за стадіями; за 0x487 знімає лише біт 2.",
+    "what": "Прапорці конвертера за стадіями; за 0x48f знімає біти 2 і 8 там, де вони не потрібні.",
     "gives": "На попередніх збірках, разом з іншими ключами, різниці не було видно. На нинішній збірці заново не вимірювався.",
     "not_gives": "—",
     "risks": "Власна папка кешу (-s1): зміна — холодний кеш Metal.",
@@ -1102,7 +1102,7 @@
     "what": "Legacy-умножения DXIL как простые произведения.",
     "gives": "Измерен только вместе с F16_HOST (см. F16_HOST).",
     "not_gives": "—",
-    "risks": "Картинка: не точен (0 × inf = NaN), лог пишет WARN; маска 0x487 без бита 32 — NaN нигде не гасится. Смена — холодный кэш.",
+    "risks": "Картинка: не точен (0 × inf = NaN), лог пишет WARN; маска 0x48f без бита 32 — NaN нигде не гасится. Смена — холодный кэш.",
     "source": "docs/macos.md"
    },
    "pt-BR": {
@@ -1110,7 +1110,7 @@
     "what": "Multiplicações legacy do DXIL como produtos simples.",
     "gives": "Medido só junto com F16_HOST (veja F16_HOST).",
     "not_gives": "—",
-    "risks": "Imagem: não é exato (0 × inf = NaN), o log escreve WARN; a máscara 0x487 não tem o bit 32, então um NaN nunca é zerado. Mudar significa cache frio.",
+    "risks": "Imagem: não é exato (0 × inf = NaN), o log escreve WARN; a máscara 0x48f não tem o bit 32, então um NaN nunca é zerado. Mudar significa cache frio.",
     "source": "docs/macos.md"
    },
    "en-GB": {
@@ -1118,7 +1118,7 @@
     "what": "DXIL legacy multiplies as plain products.",
     "gives": "Measured only together with F16_HOST (see F16_HOST).",
     "not_gives": "—",
-    "risks": "Picture: not exact (0 × inf = NaN), the log writes WARN; mask 0x487 has no bit 32, so a NaN is never cleared. Changing it means a cold cache.",
+    "risks": "Picture: not exact (0 × inf = NaN), the log writes WARN; mask 0x48f has no bit 32, so a NaN is never cleared. Changing it means a cold cache.",
     "source": "docs/macos.md"
    },
    "script_default": "plain",
@@ -1127,7 +1127,7 @@
     "what": "Legacy-множення DXIL як прості добутки.",
     "gives": "Виміряний лише разом із F16_HOST (див. F16_HOST).",
     "not_gives": "—",
-    "risks": "Зображення: не точний (0 × inf = NaN), журнал пише WARN; маска 0x487 без біта 32 — NaN ніде не гаситься. Зміна — холодний кеш.",
+    "risks": "Зображення: не точний (0 × inf = NaN), журнал пише WARN; маска 0x48f без біта 32 — NaN ніде не гаситься. Зміна — холодний кеш.",
     "source": "docs/macos.md"
    }
   },
@@ -1155,6 +1155,15 @@
       "en-GB": "0x487",
       "uk": "0x487"
      }
+    },
+    {
+     "value": "0x48f",
+     "label": {
+      "ru": "0x48f",
+      "pt-BR": "0x48f",
+      "en-GB": "0x48f",
+      "uk": "0x48f"
+     }
     }
    ],
    "ru": {
@@ -1162,7 +1171,7 @@
     "what": "Маска флагов конвертера Metal Shader Converter.",
     "gives": "Нужна MESH_PULL на всех проходах (без бита 16).",
     "not_gives": "Не рычаг настройки.",
-    "risks": "Смена — холодный кэш Metal (своя папка -m487). FAST_IR запрещён.",
+    "risks": "Смена — холодный кэш Metal (своя папка -m48f). FAST_IR запрещён.",
     "source": "docs/macos.md"
    },
    "pt-BR": {
@@ -1170,7 +1179,7 @@
     "what": "A máscara de flags do Metal Shader Converter.",
     "gives": "MESH_PULL precisa dela em todos os passes (sem o bit 16).",
     "not_gives": "Não é uma alavanca de ajuste.",
-    "risks": "Mudar significa cache Metal frio (pasta própria -m487). FAST_IR é proibido.",
+    "risks": "Mudar significa cache Metal frio (pasta própria -m48f). FAST_IR é proibido.",
     "source": "docs/macos.md"
    },
    "en-GB": {
@@ -1178,16 +1187,16 @@
     "what": "The flag mask of Metal Shader Converter.",
     "gives": "MESH_PULL needs it on all passes (no bit 16).",
     "not_gives": "Not a tuning lever.",
-    "risks": "Changing it means a cold Metal cache (own folder -m487). FAST_IR is forbidden.",
+    "risks": "Changing it means a cold Metal cache (own folder -m48f). FAST_IR is forbidden.",
     "source": "docs/macos.md"
    },
-   "script_default": "0x487",
+   "script_default": "0x48f",
    "uk": {
     "title": "Маска Metal Shader Converter",
     "what": "Маска прапорців конвертера Metal Shader Converter.",
     "gives": "Потрібна MESH_PULL на всіх проходах (без біта 16).",
     "not_gives": "Не важіль налаштування.",
-    "risks": "Зміна — холодний кеш Metal (власна папка -m487). FAST_IR заборонено.",
+    "risks": "Зміна — холодний кеш Metal (власна папка -m48f). FAST_IR заборонено.",
     "source": "docs/macos.md"
    }
   },
@@ -1204,7 +1213,7 @@
     "title": "Маска конвертера Apple10",
     "what": "Маска конвертера для Apple10; ставит forjavi-play.sh. MSC_FLAGS перекрывает её.",
     "gives": "—",
-    "not_gives": "При MSC_FLAGS=0x487 сама по себе мало что решает.",
+    "not_gives": "При MSC_FLAGS=0x48f сама по себе мало что решает.",
     "risks": "Своя папка кэша (-a10): смена — холодный кэш.",
     "source": "—"
    },
@@ -1212,7 +1221,7 @@
     "title": "Máscara do conversor Apple10",
     "what": "Máscara do conversor para Apple10; definida pelo forjavi-play.sh. MSC_FLAGS a substitui.",
     "gives": "—",
-    "not_gives": "Com MSC_FLAGS=0x487 decide pouco sozinha.",
+    "not_gives": "Com MSC_FLAGS=0x48f decide pouco sozinha.",
     "risks": "Pasta de cache própria (-a10): mudar significa cache frio.",
     "source": "—"
    },
@@ -1220,7 +1229,7 @@
     "title": "Apple10 converter mask",
     "what": "Converter mask for Apple10; set by forjavi-play.sh. MSC_FLAGS overrides it.",
     "gives": "—",
-    "not_gives": "With MSC_FLAGS=0x487 it decides little by itself.",
+    "not_gives": "With MSC_FLAGS=0x48f it decides little by itself.",
     "risks": "Own cache folder (-a10): changing it means a cold cache.",
     "source": "—"
    },
@@ -1228,7 +1237,7 @@
     "title": "Маска конвертера Apple10",
     "what": "Маска конвертера для Apple10; ставить forjavi-play.sh. MSC_FLAGS перекриває її.",
     "gives": "—",
-    "not_gives": "За MSC_FLAGS=0x487 сама собою мало що вирішує.",
+    "not_gives": "За MSC_FLAGS=0x48f сама собою мало що вирішує.",
     "risks": "Власна папка кешу (-a10): зміна — холодний кеш.",
     "source": "—"
    }
@@ -2607,6 +2616,65 @@
     "gives": "Пам’ять перестає рости від цих об’єктів.",
     "not_gives": "Перша пам’ять повертається не раніше другого чищення: кожен об’єкт перевіряється двічі.",
     "risks": "Перевірений в одній поїздці на M1 Max: помилок не було.",
+    "source": "docs/macos.md"
+   }
+  },
+  {
+   "name": "VICTORY_APU_THREADS",
+   "type": "enum",
+   "default": "0",
+   "category": "stability",
+   "status": "unproven",
+   "values": [
+    {
+     "value": "0",
+     "label": {
+      "ru": "выключено (по умолчанию)",
+      "pt-BR": "desligado (padrão)",
+      "en-GB": "off (default)",
+      "uk": "вимкнено (типово)"
+     }
+    },
+    {
+     "value": "2",
+     "label": {
+      "ru": "два потока",
+      "pt-BR": "duas threads",
+      "en-GB": "two threads",
+      "uk": "два потоки"
+     }
+    }
+   ],
+   "ru": {
+    "title": "Звук на двух потоках",
+    "what": "Часть звука игры распаковывают два отдельных потока.",
+    "gives": "Может убрать редкие щелчки. Попробуйте, если звук прерывается.",
+    "not_gives": "Кадров в секунду не прибавляет.",
+    "risks": "В одной нашей проверке кадр стал длиннее примерно на 2 мс, в другой разницы почти не было.",
+    "source": "docs/macos.md"
+   },
+   "pt-BR": {
+    "title": "Som em duas threads",
+    "what": "Parte do som do jogo é decodificada por duas threads próprias.",
+    "gives": "Pode eliminar estalos raros. Experimente se o som falhar.",
+    "not_gives": "Não aumenta os quadros por segundo.",
+    "risks": "Em um dos nossos testes cada quadro ficou cerca de 2 ms mais longo; em outro quase não houve diferença.",
+    "source": "docs/macos.md"
+   },
+   "en-GB": {
+    "title": "Sound on two threads",
+    "what": "Part of the game's sound is decoded by two threads of its own.",
+    "gives": "It may remove rare clicks. Try it if the sound breaks up.",
+    "not_gives": "It does not raise the frame rate.",
+    "risks": "In one of our checks a frame became about 2 ms longer; in another there was almost no difference.",
+    "source": "docs/macos.md"
+   },
+   "uk": {
+    "title": "Звук на двох потоках",
+    "what": "Частину звуку гри розпаковують два окремі потоки.",
+    "gives": "Може прибрати поодинокі клацання. Спробуйте, якщо звук переривається.",
+    "not_gives": "Кадрів за секунду не додає.",
+    "risks": "В одній нашій перевірці кадр став довшим приблизно на 2 мс, в іншій різниці майже не було.",
     "source": "docs/macos.md"
    }
   },

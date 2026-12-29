@@ -41,13 +41,43 @@ final class HDRSwitchTests: XCTestCase {
         model.reloadCatalog()
         _ = try XCTUnwrap(model.catalog)
         XCTAssertTrue(model.script != nil && model.hasEco)
-        for mode in [PlayMode.max, .pro, .speed] {
+        for mode in PlayMode.allCases {
             model.mode = mode
             XCTAssertEqual(model.mode, mode)
             XCTAssertEqual(model.warnings.map(\.message), [], mode.title)
         }
         model.set("VICTORY_HEAP_SYNC_CACHE", "1")
         XCTAssertFalse(model.warnings.isEmpty, "one taken away by hand is warned of")
+    }
+
+    /// As a Series X the game takes no size to draw at, but for 3840x2160: none is passed, and the output's own is shown.
+    func testASeriesXDrawsAtTheOutputsSize() {
+        model.mode = .ultra
+        model.choose(output: "1920x1080")
+        model.choose(render: "1280x720")
+        XCTAssertFalse(model.drawsWhole)
+        XCTAssertTrue(model.environment.contains { $0 == ("VICTORY_FFX_SCALE", "1280x720") })
+        model.settings.console = "series-x"
+        XCTAssertEqual([model.shownRender, model.shownOutput], ["1920x1080", "1920x1080"])
+        XCTAssertFalse(model.environment.contains { $0 == ("VICTORY_FFX_SCALE", "1280x720") })
+        model.settings.flags["VICTORY_FFX_SCALE_X"] = "1"
+        XCTAssertEqual(model.shownRender, "1280x720")
+        model.settings.flags = [:]
+        model.choose(output: "3840x2160")
+        model.choose(render: "2560x1440")
+        XCTAssertFalse(model.drawsWhole)
+        XCTAssertTrue(model.environment.contains { $0 == ("VICTORY_FFX_SCALE", "2560x1440") })
+    }
+
+    /// The game's own limit emptied by hand is the console's 30, written out: the game may have kept another in its file.
+    func testAnEmptiedFrameLimitIsThirty() {
+        func passed() -> [String] { model.environment.filter { $0.0 == "VICTORY_TITLE_SET" }.map(\.1) }
+        model.settings.flags = [:]
+        XCTAssertEqual(passed(), [], "the profile's own")
+        model.settings.flags["VICTORY_TITLE_SET"] = " "
+        XCTAssertEqual(passed(), ["frame_rate_limit=30"])
+        model.settings.flags["VICTORY_TITLE_SET"] = "frame_rate_limit=40"
+        XCTAssertEqual(passed(), ["frame_rate_limit=40"])
     }
 
     /// What the windows ask while they are drawn starts no program: waiting for one there once stopped the app for good.
@@ -87,7 +117,7 @@ final class HDRSwitchTests: XCTestCase {
         XCTAssertEqual(model.command, plain)
     }
 
-    /// "Recommended": HDR and generated frames are on by themselves, each a choice of its own; the way back finds the others as
+    /// "Balanced": HDR and generated frames are off until chosen, each a choice of its own; the way back finds the others as
     /// they were.
     func testTheFirstModesOwnChoice() throws {
         try FileManager.default.createDirectory(atPath: base + "/tools/macos/zverdvd", withIntermediateDirectories: true)
@@ -95,52 +125,51 @@ final class HDRSwitchTests: XCTestCase {
         model.reloadCatalog()
         change(to: [xdr])
         model.settings.flags = ["VICTORY_LOD_SCALE": "0.1"]
-        // (Turned off in the other mode by hand: nothing to this one.)
         model.frameGen = false
         let max = model.command
         model.mode = .play
-        XCTAssertTrue(model.hdr && model.frameGen)
-        XCTAssertEqual([model.shownRender, model.shownOutput, model.serial], ["1280x720", "1664x936", "ZV06-RECO-0936-FGEN-HDR1"])
-        XCTAssertTrue(model.command.contains("VICTORY_HDR=1 ") && !model.command.contains("VICTORY_LOD_SCALE"))
-        model.hdr = false
-        XCTAssertFalse(model.command.contains("VICTORY_HDR"))
-        model.frameGen = false
-        XCTAssertFalse(model.frameGen || model.command.contains("VICTORY_FRAMEGEN"))
-        XCTAssertEqual(model.serial, "ZV06-RECO-0936-NOFG-HDR0")
+        XCTAssertFalse(model.hdr || model.frameGen)
+        XCTAssertEqual([model.shownRender, model.shownOutput, model.serial], ["1280x720", "1664x936", "ZV06-BALA-0936-NOFG-HDR0"])
+        for name in ["VICTORY_HDR", "VICTORY_FRAMEGEN", "VICTORY_LOD_SCALE"] { XCTAssertFalse(model.command.contains(name), name) }
+        XCTAssertEqual(model.benchmark.own, 0)
+        model.hdr = true
+        XCTAssertTrue(model.command.contains("VICTORY_HDR=1 "))
+        model.frameGen = true
+        XCTAssertTrue(model.frameGen && model.command.contains("VICTORY_FRAMEGEN=mvfg "))
+        XCTAssertEqual(model.serial, "ZV06-BALA-0936-FGEN-HDR1")
         XCTAssertEqual([model.shownRender, model.shownOutput], ["1280x720", "1664x936"])
-        XCTAssertEqual(model.benchmark.own, 1)
+        XCTAssertEqual(model.benchmark.own, 2)
         // Kept over the next start and over a visit to another mode, where it says nothing.
         model.settings = try JSONDecoder().decode(ZverCore.Settings.self, from: JSONEncoder().encode(model.settings))
         model.mode = .max
-        model.frameGen = true
+        XCTAssertFalse(model.hdr || model.frameGen)
         model.mode = .play
-        XCTAssertFalse(model.frameGen)
+        XCTAssertTrue(model.hdr && model.frameGen)
+        model.frameGen = false
+        XCTAssertFalse(model.frameGen || model.command.contains("VICTORY_FRAMEGEN"))
+        XCTAssertEqual(model.serial, "ZV06-BALA-0936-NOFG-HDR1")
+        model.mode = .max
         model.frameGen = true
         XCTAssertTrue(model.command.contains("VICTORY_FRAMEGEN=mvfg "))
-        XCTAssertEqual(model.serial, "ZV06-RECO-0936-FGEN-HDR0")
-        model.mode = .max
-        XCTAssertTrue(model.frameGen)
-        model.frameGen = false
         model.mode = .play
-        XCTAssertTrue(model.frameGen)
+        XCTAssertFalse(model.frameGen)
         // A screen without HDR: off, not to be turned on, and the choice stays.
-        model.hdr = true
         change(to: [office])
         XCTAssertFalse(model.hdr || model.command.contains("VICTORY_HDR"))
         XCTAssertTrue(model.settings.playHDR)
         change(to: [xdr])
+        XCTAssertTrue(model.hdr)
         model.mode = .max
         XCTAssertFalse(model.hdr)
+        model.frameGen = false
         XCTAssertEqual(model.command, max)
-        model.frameGen = true
-        XCTAssertTrue(model.command.contains("VICTORY_FRAMEGEN=mvfg "))
     }
 
-    /// The first mode on a Mac with 24 GB or less: the profile of "Balanced", the sizes and generated frames that are run are the ones
+    /// The first mode on a Mac with 24 GB or less: the profile of "Speed", the sizes and generated frames that are run are the ones
     /// shown; what was chosen in Max (another size, another console) touches neither.
     func testTheFirstModeOnASmallMac() throws {
         try FileManager.default.createDirectory(atPath: base + "/tools/macos/zverdvd", withIntermediateDirectories: true)
-        for (path, text) in [(ScriptProfile.listPath, "VICTORY_OUTPUT=1920x1080\n"), (ScriptProfile.ecoListPath, "VICTORY_FFX_SCALE=0.533334\n"),
+        for (path, text) in [(ScriptProfile.listPath, "VICTORY_OUTPUT=1920x1080\n"), (ScriptProfile.ecoListPath, "VICTORY_FFX_SCALE=0.533334\n"), (PlayNow.speedPath, "VICTORY_FFX_SCALE=1024x576\n"),
                              (PlayNow.listPath, "VICTORY_OUTPUT=1664x936\nVICTORY_FFX_SCALE=1280x720\nVICTORY_FRAMEGEN=mvfg\n")] {
             try text.write(toFile: base + "/" + path, atomically: true, encoding: .utf8)
         }
@@ -149,7 +178,9 @@ final class HDRSwitchTests: XCTestCase {
         (model.settings.output, model.settings.uiSize, model.settings.console) = ("1280x720", "1280x720", "series-x")
         model.mode = .play
         model.asMac = small
-        XCTAssertEqual([model.shownRender, model.shownOutput, model.serial], ["1024x576", "1664x936", "ZV06-RECO-0936-FGEN-HDR1"])
+        XCTAssertEqual([model.shownRender, model.shownOutput, model.serial], ["1024x576", "1664x936", "ZV06-BALA-0936-NOFG-HDR0"])
+        (model.hdr, model.frameGen) = (true, true)
+        XCTAssertEqual(model.serial, "ZV06-BALA-0936-FGEN-HDR1")
         XCTAssertTrue(model.frameGen)
         XCTAssertEqual(model.profile, ScriptProfile.ecoName)
         for part in ["VICTORY_OUTPUT=1664x936 ", "VICTORY_UI_SIZE=1664x936 ", "VICTORY_FFX_SCALE=1024x576 ", "VICTORY_FRAMEGEN=mvfg ", "VICTORY_HDR=1 "] {
@@ -158,23 +189,56 @@ final class HDRSwitchTests: XCTestCase {
         XCTAssertFalse(model.command.contains("VICTORY_CONSOLE"))
         model.frameGen = false
         XCTAssertFalse(model.frameGen || model.command.contains("VICTORY_FRAMEGEN"))
-        XCTAssertEqual([model.shownRender, model.serial], ["1024x576", "ZV06-RECO-0936-NOFG-HDR1"])
+        XCTAssertEqual([model.shownRender, model.serial], ["1024x576", "ZV06-BALA-0936-NOFG-HDR1"])
         model.frameGen = true
-        // "Balanced" itself goes by its own list.
-        model.chooseByHand(.pro)
+        // "Speed" goes by its own list, and as a Series S, though a Series X is chosen.
+        model.chooseByHand(.speed)
         (model.settings.output, model.settings.uiSize) = ("", "")
         XCTAssertEqual([model.shownRender, model.shownOutput], ["1024x576", "1920x1080"])
-        XCTAssertFalse(model.frameGen || model.command.contains("VICTORY_FFX_SCALE"))
+        XCTAssertFalse(model.frameGen)
         model.mode = .play
         XCTAssertEqual(model.mode, .play)
         model.asMac = large
         XCTAssertEqual(model.shownRender, "1280x720")
     }
 
+    /// A Series X chosen in "Ultra" is not one in "Speed", which draws its own size, in the run and in the performance test alike; back in
+    /// "Ultra" it is one again.
+    func testSpeedIsAlwaysASeriesS() throws {
+        try FileManager.default.createDirectory(atPath: base + "/tools/macos/zverdvd", withIntermediateDirectories: true)
+        for (path, text) in [(ScriptProfile.listPath, "VICTORY_OUTPUT=1920x1080\nVICTORY_UI_SIZE=1920x1080\nVICTORY_PRESENT_PLANE=1\n"), (ScriptProfile.ecoListPath, "VICTORY_OUTPUT=1664x936\nVICTORY_UI_SIZE=1664x936\n"),
+                             (PlayNow.qualityPath, "VICTORY_LOD_SCALE=0.7\n"), (PlayNow.speedPath, "VICTORY_FFX_SCALE=896x504\n")] {
+            try text.write(toFile: base + "/" + path, atomically: true, encoding: .utf8)
+        }
+        model.reloadCatalog()
+        model.mode = .ultra
+        model.settings.console = "series-x"
+        let passed = { Dictionary(uniqueKeysWithValues: self.model.environment) }
+        for mode in [PlayMode.ultra, .max] {
+            model.mode = mode
+            XCTAssertEqual([passed()["VICTORY_CONSOLE"], model.shownRender, model.shownOutput], ["series-x", "1920x1080", "1920x1080"], mode.title)
+            XCTAssertTrue(model.command.contains("VICTORY_CONSOLE=series-x") && model.hasOwnSettings && model.benchmark.own == 1, mode.title)
+            XCTAssertNil(model.scriptValues["VICTORY_PRESENT_PLANE"])
+        }
+        model.mode = .speed
+        XCTAssertEqual([model.shownRender, model.shownOutput], ["896x504", "1664x936"])
+        XCTAssertEqual(passed()["VICTORY_FFX_SCALE"], "896x504")
+        XCTAssertNil(passed()["VICTORY_CONSOLE"])
+        XCTAssertFalse(model.command.contains("VICTORY_CONSOLE") || model.hasOwnSettings)
+        XCTAssertEqual(model.scriptValues["VICTORY_PRESENT_PLANE"], "1")
+        // The test's game is given what Play gives, and its result is the mode's own.
+        XCTAssertNil(Dictionary(uniqueKeysWithValues: Benchmark.environment(model.environment, data: "Z:\\copy"))["VICTORY_CONSOLE"])
+        XCTAssertEqual(model.benchmark.own, 0)
+        model.mode = .ultra
+        XCTAssertEqual([model.settings.console, passed()["VICTORY_CONSOLE"], model.shownRender], ["series-x", "series-x", "1920x1080"])
+    }
+
     /// "Quality" saved on a Mac that is not offered it becomes the first mode, and nothing else changes; it cannot be chosen there.
     func testMaxOnAWeakerMac() throws {
         try FileManager.default.createDirectory(atPath: base + "/tools/macos/zverdvd", withIntermediateDirectories: true)
         for path in [ScriptProfile.listPath, ScriptProfile.ecoListPath] { try "VICTORY_OUTPUT=1920x1080\n".write(toFile: base + "/" + path, atomically: true, encoding: .utf8) }
+        try "VICTORY_LOD_SCALE=0.7\n".write(toFile: base + "/" + PlayNow.qualityPath, atomically: true, encoding: .utf8)
+        try "VICTORY_FFX_SCALE=896x504\n".write(toFile: base + "/" + PlayNow.speedPath, atomically: true, encoding: .utf8)
         (model.settings.output, model.settings.flags, model.settings.console, model.settings.hdr) = ("1280x720", ["VICTORY_LOD_SCALE": "0.1"], "series-x", true)
         var before = model.settings
         model.asMac = large
@@ -188,13 +252,20 @@ final class HDRSwitchTests: XCTestCase {
             before.playNow = false
             model.mode = .max
             XCTAssertEqual(model.mode, .play)
-            // A saved "Balanced" stays; where the main window does not offer it, it says that it is on.
-            (model.settings.playNow, model.settings.profile, model.settings.output, model.settings.flags, model.settings.console) = (false, ScriptProfile.ecoName, "", [:], "series-s")
+            // A saved "Speed" stays: every Mac is offered it.
+            (model.settings.playNow, model.settings.profile, model.settings.speed, model.settings.output, model.settings.flags, model.settings.console) = (false, ScriptProfile.ecoName, true, "", [:], "series-s")
             model.reloadCatalog()
-            XCTAssertEqual(model.mode, .pro)
-            XCTAssertEqual(model.hasOwnSettings, !mac.offer.modes.contains(.pro))
+            XCTAssertEqual(model.mode, .speed)
+            XCTAssertFalse(model.hasOwnSettings)
         }
-        // A checkout that has no zverdvd_eco: it would run as "Quality".
+        // A checkout without the list of "Speed", or without zverdvd_eco, which would run as "Ultra".
+        try FileManager.default.removeItem(atPath: base + "/" + PlayNow.speedPath)
+        model.reloadCatalog()
+        XCTAssertEqual(model.mode, .play)
+        try "VICTORY_FFX_SCALE=896x504\n".write(toFile: base + "/" + PlayNow.speedPath, atomically: true, encoding: .utf8)
+        model.settings.playNow = false
+        model.reloadCatalog()
+        XCTAssertEqual(model.mode, .speed)
         try FileManager.default.removeItem(atPath: base + "/" + ScriptProfile.ecoListPath)
         model.reloadCatalog()
         XCTAssertEqual(model.mode, .play)
@@ -204,6 +275,7 @@ final class HDRSwitchTests: XCTestCase {
     func testChosenInAdvanced() throws {
         try FileManager.default.createDirectory(atPath: base + "/tools/macos/zverdvd", withIntermediateDirectories: true)
         for path in [ScriptProfile.listPath, ScriptProfile.ecoListPath] { try "VICTORY_OUTPUT=1920x1080\n".write(toFile: base + "/" + path, atomically: true, encoding: .utf8) }
+        try "VICTORY_LOD_SCALE=0.7\n".write(toFile: base + "/" + PlayNow.qualityPath, atomically: true, encoding: .utf8)
         try "VICTORY_FFX_SCALE=896x504\n".write(toFile: base + "/" + PlayNow.speedPath, atomically: true, encoding: .utf8)
         (model.settings.output, model.settings.uiSize, model.settings.flags) = ("", "", [:])
         model.asMac = small
@@ -229,12 +301,12 @@ final class HDRSwitchTests: XCTestCase {
         }
         // Of a mode that is offered too: a switch from Advanced is said, the DualSense is not.
         model.asMac = MacLevel(chip: "Apple M1 Pro", gpuCores: 16, memory: 32 << 30)
-        model.mode = .pro
+        model.mode = .speed
         XCTAssertTrue(model.hasOwnSettings)
         (model.settings.flags, model.settings.dualSense) = ([:], true)
         XCTAssertFalse(model.hasOwnSettings)
         // Generated frames are in the main window in every mode, on a base Mac too: off at first, and no setting of Advanced's.
-        for (mac, modes) in [(small, [PlayMode.speed]), (MacLevel(chip: "Apple M1 Pro", gpuCores: 16, memory: 32 << 30), [.pro, .speed])] {
+        for (mac, modes) in [(small, [PlayMode.speed]), (MacLevel(chip: "Apple M1 Pro", gpuCores: 16, memory: 32 << 30), [.speed])] {
             model.asMac = mac
             for mode in modes {
                 model.mode = mode
@@ -244,7 +316,7 @@ final class HDRSwitchTests: XCTestCase {
                 model.frameGen = false
             }
         }
-        model.mode = .pro
+        model.mode = .speed
         model.settings.output = "1280x720"
         XCTAssertTrue(model.hasOwnSettings, "the size is not in this Mac's main window")
         (model.settings.output, model.settings.uiSize) = ("1920x1080", "")
@@ -256,7 +328,7 @@ final class HDRSwitchTests: XCTestCase {
         XCTAssertFalse(model.settings.playNow)
         model.settings.repoRoot = base
         model.reloadCatalog()
-        XCTAssertEqual(model.mode, .pro)
+        XCTAssertEqual(model.mode, .speed)
         // Where everything is in the main window, its own rows are no such setting.
         model.asMac = large
         model.mode = .max
@@ -275,8 +347,8 @@ final class HDRSwitchTests: XCTestCase {
         model.asMac = large
         model.settings.repoRoot = (0..<6).reduce(URL(fileURLWithPath: #filePath)) { at, _ in at.deletingLastPathComponent() }.path
         model.reloadCatalog()
-        XCTAssertEqual(PlayMode.allCases.map(\.title), ["Recommended", "Quality", "Balanced", "Speed"])
-        for (mode, drawn, shown) in [(PlayMode.play, "1152x648", "1664x936"), (.max, "1280x720", "1920x1080"), (.pro, "1024x576", "1664x936"),
+        XCTAssertEqual(PlayMode.allCases.map(\.title), ["Ultra", "Quality", "Balanced", "Speed"])
+        for (mode, drawn, shown) in [(PlayMode.play, "1120x630", "1920x1080"), (.ultra, "1280x720", "1920x1080"), (.max, "1280x720", "1920x1080"),
                                      (.speed, "896x504", "1664x936")] {
             model.mode = mode
             XCTAssertEqual(model.mode, mode)
@@ -287,12 +359,57 @@ final class HDRSwitchTests: XCTestCase {
             let passed = [PlayMode.play, .speed].contains(mode)
             XCTAssertEqual(model.command.contains("VICTORY_FFX_SCALE=\(drawn) "), passed, mode.title)
             if !passed { XCTAssertFalse(model.command.contains("VICTORY_FFX_SCALE"), mode.title) }
-            XCTAssertTrue(mode == .max || PlayNow.takes(drawn, of: shown), "the game would refuse it: \(mode.title)")
+            XCTAssertTrue([.ultra, .max].contains(mode) || PlayNow.takes(drawn, of: shown), "the game would refuse it: \(mode.title)")
         }
         // What Advanced lists for the mode is what the mode gets.
-        XCTAssertEqual(model.modeValues["VICTORY_FFX_SCALE"], "896x504")
+        XCTAssertEqual([model.modeValues["VICTORY_FFX_SCALE"], model.modeValues["VICTORY_LOD_SCALE"]], ["896x504", "0.5"])
+        XCTAssertTrue(model.command.contains("VICTORY_LOD_SCALE=0.5 "))
         model.mode = .play
-        XCTAssertEqual([model.modeValues["VICTORY_FFX_SCALE"], model.modeValues["VICTORY_FRAMEGEN"], model.modeValues["VICTORY_LOD_SCALE"]], ["1152x648", "mvfg", "0.7"])
+        XCTAssertNil(model.modeValues["VICTORY_FRAMEGEN"], "off until chosen")
+        model.frameGen = true
+        XCTAssertEqual([model.modeValues["VICTORY_FFX_SCALE"], model.modeValues["VICTORY_FRAMEGEN"], model.modeValues["VICTORY_LOD_SCALE"]], ["1120x630", "mvfg", "0.7"])
+        // The first mode's other output, chosen beside it: kept over the next start, and nothing to the other modes, nor theirs to it.
+        XCTAssertEqual(model.outputs, ["1920x1080", "1664x936"])
+        model.choose(output: "1664x936")
+        model.settings = try JSONDecoder().decode(ZverCore.Settings.self, from: JSONEncoder().encode(model.settings))
+        XCTAssertEqual([model.shownRender, model.shownOutput, model.serial], ["1120x630", "1664x936", "ZV06-BALA-0936-FGEN-HDR0"])
+        for part in ["VICTORY_OUTPUT=1664x936 ", "VICTORY_UI_SIZE=1664x936 ", "VICTORY_FFX_SCALE=1120x630 "] { XCTAssertTrue(model.command.contains(part), part) }
+        model.mode = .max
+        XCTAssertEqual(model.shownOutput, "1920x1080")
+        model.choose(output: "2560x1440")
+        model.mode = .play
+        XCTAssertEqual(model.shownOutput, "1664x936")
+        model.asMac = small
+        XCTAssertEqual([model.outputs, [model.shownRender, model.shownOutput]], [[], ["1024x576", "1664x936"]])
+        model.asMac = large
+        model.choose(output: "1920x1080")
+        XCTAssertTrue(model.command.contains("VICTORY_OUTPUT=1920x1080 "))
+        model.mode = .ultra
+        // "Quality" passes its three lines, and one set by hand is stronger; "Ultra" passes none of them.
+        let world = ["VICTORY_LOD_SCALE": "0.7", "VICTORY_CROWD_DENSITY": "0.5", "VICTORY_TRAFFIC_DENSITY": "0.5"]
+        for (mode, there) in [(PlayMode.max, true), (.ultra, false)] {
+            model.mode = mode
+            for (name, value) in world {
+                XCTAssertEqual(model.command.contains("\(name)=\(value) "), there, "\(mode.title) \(name)")
+                XCTAssertEqual(model.modeValues[name], there ? value : nil, "\(mode.title) \(name)")
+            }
+            XCTAssertFalse(model.hasOwnSettings, mode.title)
+        }
+        model.mode = .max
+        model.settings.flags["VICTORY_LOD_SCALE"] = "1"
+        XCTAssertTrue(model.command.contains("VICTORY_LOD_SCALE=1 "))
+        model.settings.flags["VICTORY_LOD_SCALE"] = nil
+        // Saved and read again, each is what it was; settings of 0.6.0, which knew no "Ultra", are "Quality".
+        for mode in [PlayMode.ultra, .max] {
+            model.mode = mode
+            model.settings = try JSONDecoder().decode(ZverCore.Settings.self, from: JSONEncoder().encode(model.settings))
+            XCTAssertEqual(model.mode, mode)
+        }
+        let root = model.settings.repoRoot
+        model.settings = try JSONDecoder().decode(ZverCore.Settings.self, from: Data(#"{"settingsVersion": 5, "playNow": false, "profile": "zverdvd"}"#.utf8))
+        model.settings.repoRoot = root
+        XCTAssertEqual(model.mode, .max)
+        model.mode = .play
         model.frameGen = false
         XCTAssertNil(model.modeValues["VICTORY_FRAMEGEN"])
         model.frameGen = true
@@ -313,24 +430,22 @@ final class HDRSwitchTests: XCTestCase {
         model.mode = .speed
         // Only the outputs the game takes the size for.
         XCTAssertEqual(model.outputs, ["1280x720", "1664x936"])
-        model.mode = .pro
-        XCTAssertEqual(model.outputs, ["1280x720", "1664x936", "1920x1080"])
-        model.choose(output: "1920x1080")
-        XCTAssertEqual([model.shownRender, model.shownOutput], ["1024x576", "1920x1080"])
+        model.choose(output: "1280x720")
+        XCTAssertEqual([model.shownRender, model.shownOutput], ["896x504", "1280x720"])
         model.mode = .play
-        model.mode = .pro
-        XCTAssertEqual(model.shownOutput, "1920x1080", "there again on the way back")
+        model.mode = .speed
+        XCTAssertEqual(model.shownOutput, "1280x720", "there again on the way back")
         // An output among the extra flags: the same as from the menu, the interface's size and the size drawn go by it.
         for byHand in [false, true] {
             model.choose(output: "1280x720")
             if byHand { (model.settings.output, model.settings.uiSize, model.settings.flags["VICTORY_OUTPUT"]) = ("", "", "1280x720") }
-            XCTAssertEqual([model.shownRender, model.shownOutput], ["640x360", "1280x720"])
+            XCTAssertEqual([model.shownRender, model.shownOutput], ["896x504", "1280x720"])
             for name in ["VICTORY_OUTPUT", "VICTORY_UI_SIZE"] { XCTAssertTrue(model.command.contains("\(name)=1280x720 "), "\(name) \(byHand)") }
         }
-        model.choose(output: "1920x1080")
+        model.choose(output: "1664x936")
         // Render: what is chosen is what is passed and shown, for this mode only; a value among the flags goes with the choice.
         model.settings.flags["VICTORY_FFX_SCALE"] = "0.4"
-        XCTAssertEqual(model.shownRender, "1280x720", "refused: the game's own 2/3")
+        XCTAssertEqual(model.shownRender, "1109x624", "refused: the game's own 2/3")
         model.choose(render: "1280x720")
         XCTAssertTrue(model.command.contains("VICTORY_FFX_SCALE=1280x720 "))
         model.choose(render: "1152x648")
@@ -338,18 +453,24 @@ final class HDRSwitchTests: XCTestCase {
         XCTAssertTrue(model.command.contains("VICTORY_FFX_SCALE=1152x648 "))
         XCTAssertFalse(model.command.contains("VICTORY_RENDER_SIZE"))
         // (An output it is no size for: the mode's own again.)
-        model.settings.renderSize = "1920x1080"
-        model.choose(output: "1664x936")
-        XCTAssertEqual([model.settings.renderSize, model.shownRender], ["", "1024x576"])
+        model.settings.renderSize = "1664x936"
+        model.choose(output: "1280x720")
+        XCTAssertEqual([model.settings.renderSize, model.shownRender], ["", "896x504"])
+        model.mode = .max
         model.mode = .speed
         XCTAssertEqual([model.shownRender, model.shownOutput], ["896x504", "1664x936"])
         model.mode = .max
         XCTAssertEqual(model.outputs, LauncherModel.modes)
         XCTAssertFalse(model.settings.speed)
+        // Without the list of "Quality" what runs is "Ultra", and that is shown.
+        let quality = model.qualityList
+        model.qualityList = nil
+        XCTAssertFalse(model.has(.max))
+        XCTAssertEqual(model.mode, .ultra)
+        model.qualityList = quality
         // Without the list of "Speed" there is no such mode.
         model.speedList = nil
         XCTAssertFalse(model.has(.speed))
-        XCTAssertTrue(model.has(.pro))
     }
 
     /// Without its list the first mode does not start, and says what is missing.

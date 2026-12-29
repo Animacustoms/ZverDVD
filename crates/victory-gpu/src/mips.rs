@@ -129,7 +129,7 @@ pub mod gap;
 #[cfg(all(windows, test))]
 mod gap_tests;
 #[cfg(all(windows, test))]
-mod gpu_tests;
+pub(crate) mod gpu_tests;
 
 use crate::metal::mipcard::{self, Hosted, Shape};
 #[cfg(windows)]
@@ -1123,6 +1123,11 @@ pub fn landed(into: Destination, ok: bool) {
         let Ok(r) = record_in(&mut m.slots, handle) else { return };
         // Queued under the handles' lock, before a completion it allows.
         if let Some(upload) = d.upload {
+            // mac (`VICTORY_MIPS_BURST_AHEAD=1`): named for the thread that makes a burst's textures.
+            #[cfg(windows)]
+            if let Op::Upload { into, .. } = &upload {
+                crate::metal::mip_ahead::queued(into);
+            }
             queue([upload]);
         }
         for (slice, image) in d.cpu {
@@ -2166,6 +2171,11 @@ pub(crate) fn line(frames: u64) {
     let early = MADE_EARLY.swap(0, Relaxed);
     if early != 0 {
         tracing::info!("mip handles, {frames} frames: textures made by the storage worker that detiled their read {early}");
+    }
+    // mac (`VICTORY_MIPS_BURST_AHEAD=1`): said in every line, that a run without a burst shows it.
+    #[cfg(windows)]
+    if crate::metal::mip_ahead::on() {
+        tracing::info!("mip handles, {frames} frames: textures of bursts made ahead of their drain {}", crate::metal::mip_ahead::take_made());
     }
     // mac: asks for a handle's texture that waited for another thread's
     // making of it (the drain behind a storage worker, with that switch).

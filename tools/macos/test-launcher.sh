@@ -104,14 +104,15 @@ for one in VICTORY_OUTPUT=1664x936 VICTORY_UI_SIZE=1664x936 VICTORY_PRESENT_SCAL
 done
 run "the fastest mode: its size over zverdvd_eco's" 0 "VICTORY_FFX_SCALE=896x504" "VICTORY_FFX_SCALE=1024x576" VICTORY_FFX_SCALE=896x504
 run "the fastest mode: the output of zverdvd_eco" 0 "VICTORY_OUTPUT=1664x936" "VICTORY_FFX_SCALE=0.5" VICTORY_FFX_SCALE=896x504
-# What the lists ask to be drawn is a size the game takes: of the output's shape, and half of it or more (parse_ffx_scale). A
+# What the lists ask to be drawn is a size the game takes: of the output's shape, and half of it or more (parse_ffx_scale); the
+# width a multiple of 16 (WinMac saw coloured spots on water at the right edge with others). A
 # refused one is only a line in the log, and the game draws at its own 2/3.
 lists=$R/tools/macos
 size_of() { sed -n "s/^$1=//p" "$2" | tail -1; }
 for one in "zverdvd/play-now.txt zverdvd/play-now.txt" "profile-zverdvd_eco.txt profile-zverdvd_eco.txt" "zverdvd/speed.txt profile-zverdvd_eco.txt"; do
     set -- $one
     drawn=$(size_of VICTORY_FFX_SCALE "$lists/$1") shown=$(size_of VICTORY_OUTPUT "$lists/$2")
-    if echo "$drawn $shown" | awk -F'[x ]' '{exit !(NF == 4 && $1 * $4 == $2 * $3 && $1 * 2 >= $3 && $1 <= $3 && $1 % 8 == 0 && $2 % 8 == 0)}'; then
+    if echo "$drawn $shown" | awk -F'[x ]' '{exit !(NF == 4 && $1 * $4 == $2 * $3 && $1 * 2 >= $3 && $1 <= $3 && $1 % 16 == 0 && $2 % 2 == 0)}'; then
         echo "ok   $1: the game takes $drawn of $shown"
     else echo "FAIL $1: the game does not take $drawn of $shown"; fails=$((fails + 1)); fi
 done
@@ -127,8 +128,8 @@ run "zverdvd_eco: and at its own output" 0 "VICTORY_AMBIENT_POINTS=1" "VICTORY_A
 run "zverdvd_eco: a share from outside wins at 720p" 0 "VICTORY_FFX_SCALE=0.6" "VICTORY_FFX_SCALE=0.5" VICTORY_OUTPUT=1280x720 VICTORY_FFX_SCALE=0.6
 PROFILE=zverdvd
 # The performance test's keys (ZverDVD's Benchmark.switches): the start screens' rule alone, no timed press beside it.
-run "the test's keys take the place of the profile's" 0 "VICTORY_KEYS=menu:Enter" "20:Enter" VICTORY_KEYS=menu:Enter VICTORY_RUSH=1
-PROFILE=zverdvd_eco run "zverdvd_eco: the test's keys as well" 0 "VICTORY_KEYS=menu:Enter" "20:Enter" VICTORY_KEYS=menu:Enter VICTORY_RUSH=1
+run "the test's keys take the place of the profile's" 0 "VICTORY_KEYS=menu:Enter:3:200" "20:Enter" VICTORY_KEYS=menu:Enter:3:200 VICTORY_RUSH=1
+PROFILE=zverdvd_eco run "zverdvd_eco: the test's keys as well" 0 "VICTORY_KEYS=menu:Enter:3:200" "20:Enter" VICTORY_KEYS=menu:Enter:3:200 VICTORY_RUSH=1
 PROFILE=zverdvd
 run "zverdvd: rayon's threads reach the game" 0 "RAYON_NUM_THREADS=4" ""
 run "zverdvd: the arena with the thread it needs" 0 "VICTORY_METAL_RESIDENCY_KEEP=250" "VICTORY_PAGER_ARENA=0"

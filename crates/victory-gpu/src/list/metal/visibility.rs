@@ -175,6 +175,10 @@ impl Recording {
         // Whether there was any sample is enough where every query asks no more.
         let exact = self.queries.open.iter().any(|o| !o.binary);
         self.current.stream.visibility(if exact { 2 } else { 1 }, buffer, offset as u64, PART as u64);
+        // mac (`VICTORY_METAL_FENCE_DEPS=causes`, log only): the picking behind this pass may read the counts.
+        if crate::metal::fence_causes::on() {
+            self.current.journal.push(crate::metal::barrier_journal::Event::Apart);
+        }
     }
 
     /// Ends the stretch under way, if there is one: its count is every open query's.

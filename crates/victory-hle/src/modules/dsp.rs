@@ -46,6 +46,45 @@ fn gain() -> f32 {
     })
 }
 
+/// mac (`VICTORY_DSP_LOUD=1`, off by default): the scale over the textbook's is for quiet sounds alone.
+///
+/// Why: [`GAIN`] was found by ear with TVs and phone calls, which go through the DSP alone and are quiet. An explosion's
+/// reverb is made twice as loud by it too, on top of the explosion itself, and what the title writes in the end stands at
+/// exactly 1.0 there (a run of 28 December 2026; whether the reverb is what lifts it is not measured). With the switch a
+/// block that is over [`LOUD`] once scaled is scaled by less, down to the textbook's own.
+fn loud_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_DSP_LOUD").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("VICTORY_DSP_LOUD: a convolution's scale of {} goes down to 1 where it is loud", gain());
+        }
+        on
+    })
+}
+
+/// The peak a scaled block may have before the scale goes down.
+const LOUD: f32 = 0.25;
+/// How much of the way back up the scale goes in a block (21 ms): about a third of a second.
+const BACK: f32 = 0.06;
+/// The samples the way down takes (2.7 ms): the block is whole before the title has any of it, so a sound that starts
+/// later in it than this meets the lower scale from its first sample (Zlata's review).
+const DOWN: usize = 128;
+
+/// Scales `block`, convolved with a scale of 1, by up to `full` (over 1), `was` at its start: less where it is loud, never
+/// under 1. The scale goes down over the block's first [`DOWN`] samples and up over all of it. What it ends with.
+fn scale_loud(block: &mut [f32], was: f32, full: f32) -> f32 {
+    let peak = block.iter().fold(0f32, |peak, v| peak.max(v.abs()));
+    let fits = if peak * full > LOUD { (LOUD / peak).max(1.0) } else { full };
+    let now = if fits < was { fits } else { was + (fits - was) * BACK };
+    let over = if now < was { block.len().min(DOWN) } else { block.len() }.max(1);
+    let step = (now - was) / over as f32;
+    for (i, v) in block.iter_mut().enumerate() {
+        *v *= if i + 1 < over { was + step * (i + 1) as f32 } else { now };
+    }
+    now
+}
+
 const CONVOLUTION: u32 = 1;
 /// Option bits that need a stereo stream, and one convolution refuses.
 const STEREO_OPTIONS: u32 = 2 | 8;
@@ -83,6 +122,8 @@ pub struct Stream {
     status: Box<Status>,
     /// Set for a stream whose convolution is computed.
     convolver: Option<convolve::Convolver>,
+    /// `VICTORY_DSP_LOUD`: the scale at the end of its last block.
+    scale: f32,
 }
 
 /// One block of work.
@@ -205,6 +246,7 @@ pub extern "system" fn XDspActivate(
             result: S_OK,
         }),
         convolver,
+        scale: gain(),
     });
     // SAFETY: checked non-null.
     unsafe {
@@ -246,7 +288,20 @@ pub extern "system" fn XDspSubmitCommand(
         let (input, output) = unsafe {
             (std::slice::from_raw_parts(command.input, samples), std::slice::from_raw_parts_mut(command.output, samples))
         };
-        convolver.process(input, output, command.gains[0] * gain());
+        // mac (`VICTORY_AUDIO_COUNT`, log only): how loud it is, before and after.
+        use super::audio::count;
+        if count::on() {
+            count::levels(count::Place::ConvolvedIn, input.iter().copied(), 1);
+        }
+        if loud_on() && gain() > 1.0 {
+            convolver.process(input, output, command.gains[0]);
+            stream.scale = scale_loud(output, stream.scale, gain());
+        } else {
+            convolver.process(input, output, command.gains[0] * gain());
+        }
+        if count::on() {
+            count::levels(count::Place::ConvolvedOut, output.iter().copied(), 1);
+        }
     } else if !command.output.is_null() {
         // SAFETY: the title's output buffer holds one block of the stream.
         unsafe { std::ptr::write_bytes(command.output, 0, samples) };
@@ -350,6 +405,29 @@ mod tests {
         );
         assert_eq!(XDspDeactivate(stream), S_OK);
         assert_eq!(XDspDisconnect(dsp), S_OK);
+    }
+
+    /// `VICTORY_DSP_LOUD`: a quiet block has the whole scale; a loud one goes down to 1 at its start and no further;
+    /// after it the scale comes back slowly, and no two samples of a steady sound differ by a step.
+    #[test]
+    fn a_loud_block_is_scaled_by_less() {
+        let mut quiet = [0.1f32; 1024];
+        assert_eq!(scale_loud(&mut quiet, 2.0, 2.0), 2.0);
+        assert!(quiet.iter().all(|v| *v == 0.2));
+        let mut loud = [0.8f32; 1024];
+        let now = scale_loud(&mut loud, 2.0, 2.0);
+        assert_eq!(now, 1.0);
+        assert!(loud.windows(2).all(|v| (v[0] - v[1]).abs() < 0.007));
+        assert!(loud[DOWN - 1..].iter().all(|v| *v == 0.8));
+        let mut on = [0.8f32; 1024];
+        assert_eq!(scale_loud(&mut on, now, 2.0), 1.0);
+        assert!(on.iter().all(|v| (*v - 0.8).abs() < 1e-6));
+        let mut after = 1.0;
+        for _ in 0..60 {
+            after = scale_loud(&mut [0.01f32; 1024], after, 2.0);
+        }
+        assert!(after > 1.9 && after <= 2.0);
+        assert_eq!(scale_loud(&mut [0f32; 1024], 2.0, 2.0), 2.0);
     }
 
     #[test]

@@ -476,7 +476,7 @@ pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result
                 // mac: one program that panics, or that does not end, does not hold up the others.
                 let own = container.to_vec();
                 let made = pass.program(&hash.to_hex()[..16], std::thread::Builder::new(), move || {
-                    let (done, cached) = victory_gpu::shader_cache::host_shader(&own);
+                    let (done, cached) = victory_gpu::warm_shader(&own);
                     (done.is_ok(), cached)
                 });
                 let Some((ok, cached)) = made else { return };
@@ -617,6 +617,10 @@ fn translate(
     let Some(bytes) = source.bytes() else {
         return t.fail("corrupt record".into(), example);
     };
+    // As the title passes it, for the switches that list programs by their
+    // hash: the container's own size (a raw source runs on to the end of the file).
+    let size = bytes.get(0x18..0x1c).map_or(0, |b| u32::from_le_bytes(b.try_into().expect("4")) as usize);
+    let as_passed = &bytes[..size.min(bytes.len())];
     t.containers += 1;
     let Ok(container) = Container::parse(&bytes) else {
         return t.fail("no DXIL part (SM5 or older)".into(), example);
@@ -703,7 +707,7 @@ fn translate(
                         host_wave32: checks.wave32,
                         halves_local: checks.halves_local[0],
                         halves_shared_lds: checks.halves_local[1],
-                        lds_order: checks.lds_order,
+                        lds_order: checks.lds_order || victory_gpu::halves_lds_order_for(as_passed),
                         halves_exchange: checks.exchange,
                         halves_walk: checks.walk,
                         halves_across: checks.across,

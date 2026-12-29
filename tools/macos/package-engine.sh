@@ -99,7 +99,7 @@ mkdir -p "$e/tools/macos/zverdvd" "$e/target/engine" "$e/target/$folder/bin" "$e
 
 # 2. The scripts and lists a start reads, as the commit has them, by name.
 echo "collecting"
-for f in forjavi-play.sh victory.sh game-app.sh stuck-exit.sh cpu-load.py profile-zverdvd.txt profile-zverdvd_eco.txt checked-programs.txt zverdvd/flags.json zverdvd/play-now.txt zverdvd/speed.txt zverdvd/about.json; do
+for f in forjavi-play.sh victory.sh game-app.sh stuck-exit.sh cpu-load.py profile-zverdvd.txt profile-zverdvd_eco.txt checked-programs.txt zverdvd/flags.json zverdvd/play-now.txt zverdvd/quality.txt zverdvd/speed.txt zverdvd/about.json; do
     git -C "$from" show "HEAD:tools/macos/$f" > "$e/tools/macos/$f" || fail "the commit has no tools/macos/$f"
 done
 mkdir "$e/tools/macos/pads"

@@ -319,6 +319,8 @@ mod lower;
 mod pairs;
 #[cfg(test)]
 mod pairs_tests;
+#[cfg(test)]
+mod first_active_tests;
 pub use pairs::lane_pairs_made;
 #[cfg(test)]
 mod both_forms_tests;
@@ -792,6 +794,36 @@ pub const USER_DISPATCH_THREADS: u32 = 0x106;
 /// only by translations made with [`Options::frame_seconds_at`], in place
 /// of the title's dword there.
 pub const USER_FRAME_SECONDS: u32 = 0x107;
+/// `RootType::Other` code of a user-data dword the host fills with the
+/// pixels of each 2x2 quad the draw may write (mac): bit `x + 2y`. Read
+/// only by translations made with [`Options::quad_mask`] and by
+/// [`quad_mask_program`].
+pub const USER_QUAD_MASK: u32 = 0x108;
+
+/// Mac (`VICTORY_MODEL_FADE=1`): the pixel program for a pipeline without
+/// one whose draw is under a mask over a quad of pixels ([`USER_QUAD_MASK`]).
+pub fn quad_mask_program() -> HostShader {
+    HostShader {
+        stage: HwStage::Ps,
+        dxil: lower::quad_mask::program(),
+        user_data: vec![UserData { index: 0, slot: 0, root: RootType::Other(USER_QUAD_MASK), dword: 0 }],
+        samplers: Vec::new(),
+        static_samplers: Vec::new(),
+        root_cbvs: Vec::new(),
+        root_srvs: Vec::new(),
+        root_uavs: Vec::new(),
+        root_srv_bytes: Vec::new(),
+        memory: false,
+        memory_writes: false,
+        view_addresses: false,
+        heap: false,
+        heap_writes: false,
+        uav_writes: false,
+        view_marks: false,
+        host_reads: Default::default(),
+        heap_uses: Default::default(),
+    }
+}
 
 /// One dword of user data and the root parameter that fills it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -919,6 +951,15 @@ pub struct Options {
     /// every typed load and store, and takes it off a typed size query.
     /// The translation differs, so the shader cache keys on it.
     pub typed_gap: bool,
+    /// `VICTORY_TYPED_INTEGER=1` (mac, native Metal alone): every 32-bit typed
+    /// buffer load is `bufferLoad.i32`, whatever the view's format, and not
+    /// one of two behind a branch on what the view-stride table says of it.
+    /// D3D12 leaves such a load of a float view undefined; Metal's compiler
+    /// makes one instruction of both, which gives the format's own bits (the
+    /// `integer` probe of `tools/metal/msc-probes`). Stores and `_d16` loads
+    /// are as they were. After HybridMac's `raute` (bobaknabe, 59b50e3,
+    /// GPL-3.0-or-later). The shader cache keys on it.
+    pub typed_integer: bool,
     /// A size query on a writable image asks for level 0, where DXC (and
     /// the default here) leaves the level undefined (`lower::Mac`). A
     /// writable view has one level, so it is the same query. The shader
@@ -985,6 +1026,19 @@ pub struct Options {
     /// review's count). Off until a run of the game has shown the picture
     /// with it. The shader cache keys on it. Mac (`VICTORY_SHADER_F16_CONST=1`).
     pub f16_const: bool,
+    /// In compute programs of 32-lane console waves on a host of 32-lane
+    /// waves, `v_readfirstlane_b32` under an EXEC the program narrowed
+    /// without a branch reads the first lane still on, as the console does
+    /// (`lower::first_active`); without it, the first lane running the
+    /// block, which may be one the program turned off. The shader cache keys
+    /// on it. Mac (`VICTORY_FIRST_ACTIVE_LANE=1`); after WinMac 7303f0d9.
+    pub first_active: bool,
+    /// A mesh program declares no more primitives a group than it has
+    /// threads: each thread writes one, so those past them were drawn with
+    /// indices nothing wrote. Not for the pull variant, which sets no
+    /// counts. The shader cache keys on it. Mac (`VICTORY_MESH_COUNT_FIT=1`);
+    /// after WinMac 27d09fe5.
+    pub mesh_count_fit: bool,
     /// Quad permutations of pixel and mesh programs (DPP `quad_perm`,
     /// `ds_swizzle_b32` within the quad) as one `QuadOp` where the pattern
     /// swaps lanes across X, Y or the diagonal, one `QuadReadLaneAt` where
@@ -1098,6 +1152,11 @@ pub struct Options {
     /// title's auto-exposure step (`VICTORY_EXPOSURE_REALTIME`,
     /// `notes/white-flash.md`). The shader cache keys on it. Mac.
     pub frame_seconds_at: Option<u32>,
+    /// `VICTORY_MODEL_FADE=1` (mac): a pixel program first discards the pixels
+    /// of each 2x2 quad that user data [`USER_QUAD_MASK`] leaves out
+    /// (`lower::quad_mask`): the second translation of programs drawn under
+    /// such a mask. The shader cache keys on it.
+    pub quad_mask: bool,
     /// In halves, the analysis of which values are the same in every lane
     /// of a console wave (`lower::halves::lane_uniform`, what a first-lane
     /// read is kept for) no longer takes three lane-dependent inputs as
@@ -1240,6 +1299,12 @@ pub struct Options {
     /// 14 of the record; and in three more the groups that have a triangle of
     /// the title's and none left, those that have one, and those the title
     /// gave none. The shader cache keys on it.
+    ///
+    /// 3 (4: and counted, in the last three cells) is another form, by
+    /// thread group and not by triangle: a group whose every vertex is beyond
+    /// one side of the clip volume, or that has no primitive, writes no
+    /// vertices, but for its first (`lower::pull_groups`). It reads nothing
+    /// of the record's dword 3. A program it cannot be had for is an error.
     pub mesh_pull_cull: u8,
     /// Mac (`VICTORY_METAL_PULL_ONCE=1`), with `mesh_pull` and not with
     /// `mesh_pull_cull` (which writes at the program's end alone): the
@@ -2411,11 +2476,14 @@ fn emit_form_with(
             min_gather: options.min_gather_samples,
             cube_arrays: options.cube_arrays,
             typed_gap: options.typed_gap,
+            typed_integer: options.typed_integer,
             walk: options.halves_walk,
             across: options.halves_across,
             wide_loads: options.wide_loads,
             f16_host: options.f16_host,
             f16_const: options.f16_const,
+            first_active: options.first_active,
+            mesh_count_fit: options.mesh_count_fit,
             quad_swap: options.quad_swap,
             bvh_miss: options.bvh_miss,
             descriptor_as_data: options.descriptor_as_data,
@@ -2425,6 +2493,7 @@ fn emit_form_with(
             memory_reuse: options.memory_reuse && options.memory_quiet,
             memory_guard: options.memory_guard,
             frame_seconds_at: options.frame_seconds_at,
+            quad_mask: options.quad_mask,
             lds_rounds: options.lds_rounds,
             whole_wave: options.halves_whole_wave,
             whole_wave_no_lds: options.halves_whole_wave_no_lds,
@@ -3417,7 +3486,7 @@ mod tests {
     fn a_pulled_program_that_culls_binds_as_the_plain_one() {
         let plain = Options { mesh_pull: true, ..Default::default() };
         let mut forms = Vec::new();
-        for level in [1, 2] {
+        for level in [1, 2, 3, 4] {
             let cull = Options { mesh_pull_cull: level, ..plain };
             for make in [
                 (|o| triangle_mesh_with(TRIANGLE, 128, o)) as fn(Options) -> Result<HostShader, ShaderError>,
@@ -3439,7 +3508,180 @@ mod tests {
                 triangle_mesh_with(prim, 32, cull).unwrap();
             }
         }
-        assert_ne!(forms[0], forms[2], "the counted form is another program");
+        for (a, b) in [(0, 2), (0, 4), (2, 6), (4, 6)] {
+            assert_ne!(forms[a], forms[b], "each is another program");
+        }
+    }
+
+    /// `Options::mesh_pull_cull` 3 (`lower::pull_groups`): what the form
+    /// writes to the ring, by a run of its thread group (`bitcode::simt`), in
+    /// either order of its waves. A group that may show leaves, store for
+    /// store, what the form that writes once does: one inside, one whose
+    /// vertices are beyond different sides, one with an index outside the
+    /// group. One wholly beyond one side, or with no primitive, writes its
+    /// first vertex and each primitive as that vertex thrice. 4 counts it.
+    #[test]
+    fn a_form_by_groups_writes_no_vertices_of_a_hidden_group() {
+        use bitcode::simt;
+        // The position's x and y again (see the test above): x is -1 or 3, y -1 or 1.
+        const PLACE: &[u32] = &[
+            0x3604_0281, // v_and_b32 v2, 1, v1
+            0x3606_0282, // v_and_b32 v3, 2, v1
+            0x7E04_0B02, // v_cvt_f32_i32 v2, v2
+            0x7E06_0B03, // v_cvt_f32_i32 v3, v3
+            0x1008_04F6, // v_mul_f32 v4, 4.0, v2
+            0x0608_08F3, // v_add_f32 v4, -1.0, v4
+            0x100A_06F4, // v_mul_f32 v5, 2.0, v3
+            0x060A_0AF3, // v_add_f32 v5, -1.0, v5
+        ];
+        // Into v9: the last lane's primitive has a vertex outside the group.
+        const LAST_STRAY: &[u32] = &[
+            0x4A14_0281, // v_add_nc_u32 v10, 1, v1
+            0x2C14_1485, // v_lshrrev_b32 v10, 5, v10
+            0x3414_1488, // v_lshlrev_b32 v10, 8, v10
+            0x3812_130A, // v_or_b32 v9, v10, v9
+        ];
+        // w: 1.0; -4.0, beyond one side all of them; 0, each beyond some side, not all beyond one.
+        const INSIDE: u32 = 0xF2;
+        const OUTSIDE: u32 = 0xF7;
+        const APART: u32 = 0x80;
+        const PLAIN: &[u32] = &[];
+        const CELLS: u64 = 0x1000;
+        let run = |options: Options, prim: u32, more: &[u32], w: u32, threads: u32| -> Vec<(String, Vec<u64>)> {
+            simt::arm(true);
+            simt::set_words(&[(12, 0), (56, CELLS)]);
+            let made = triangle_mesh_of(prim, &[PLACE, more].concat(), w, threads, options).map(|s| pull_parts(&s.dxil).expect("a compute form").2);
+            let ran = made.as_ref().ok().and_then(|dxil| simt::take(dxil));
+            simt::arm(false);
+            made.expect("translates");
+            let ran = ran.expect("ran");
+            let events = ran.forward.expect("the waves first to last");
+            assert_eq!(events, ran.backward.expect("last to first"), "the order of the waves changes what is written");
+            events
+        };
+        let once = Options { mesh_pull: true, mesh_pull_once: true, ..Default::default() };
+        let groups = Options { mesh_pull: true, mesh_pull_cull: 3, ..Default::default() };
+        let counted = Options { mesh_pull_cull: 4, ..groups };
+        // (A store's operands: its number, the ring, the byte, none, four values, their mask.)
+        let stores = |events: &[(String, Vec<u64>)], mask: u64| -> Vec<Vec<u64>> {
+            events.iter().filter(|(name, w)| name.starts_with("rawBufferStore") && w[8] == mask).map(|(_, w)| w.clone()).collect()
+        };
+        for threads in [32, 64, 128] {
+            let n = threads as usize;
+            for (what, prim, more, w, shows, cells) in [
+                ("inside", TRIANGLE, PLAIN, INSIDE, true, [0, 1, 0]),
+                ("beyond different sides", TRIANGLE, PLAIN, APART, true, [0, 1, 0]),
+                ("a vertex outside the group", TRIANGLE, LAST_STRAY, OUTSIDE, true, [0, 1, 0]),
+                ("beyond one side", TRIANGLE, PLAIN, OUTSIDE, false, [1, 1, 0]),
+                ("no primitive", CULL, PLAIN, INSIDE, false, [0, 0, 1]),
+            ] {
+                let (want, got) = (run(once, prim, more, w, threads), run(groups, prim, more, w, threads));
+                assert_eq!((stores(&want, 7).len(), stores(&want, 15).len()), (n, n), "{threads}, {what}: the form that writes once");
+                if shows {
+                    assert_eq!(got, want, "{threads}, {what}: the same ring");
+                } else {
+                    let (indices, vertices) = (stores(&got, 7), stores(&got, 15));
+                    assert_eq!((got.len(), indices.len(), vertices.len()), (n + 1, n, 1), "{threads}, {what}");
+                    assert!(indices.iter().all(|w| w[4] == w[5] && w[5] == w[6] && w[4] == indices[0][4]), "{threads}, {what}: one vertex thrice");
+                    assert!(stores(&want, 15).contains(&vertices[0]), "{threads}, {what}: a vertex as it was");
+                }
+                let mut seen = [0; 3];
+                let with = run(counted, prim, more, w, threads);
+                for (_, words) in with.iter().filter(|(name, _)| name.starts_with("atomicBinOp")) {
+                    seen[((words[3] - CELLS) / 4) as usize - 3] += words[6];
+                }
+                assert_eq!(seen, cells, "{threads}, {what}: gone, with one, without");
+                let rest: Vec<_> = with.into_iter().filter(|(name, _)| !name.starts_with("atomicBinOp")).collect();
+                assert_eq!(rest, got, "{threads}, {what}: counting changes nothing else");
+            }
+        }
+    }
+
+    /// The same form past branches and loops: programs that export their
+    /// primitive on one side of a branch, on either, under a guard, after a
+    /// loop and in one, in groups of one wave, two and four, whose waves lie
+    /// side by side. Dword for dword the ring is what the form that writes
+    /// once leaves, unless every wave of the group is beyond the same side:
+    /// one that is not keeps the group, whichever it is.
+    #[test]
+    fn a_form_by_groups_keeps_what_shows_past_branches_and_loops() {
+        use bitcode::simt;
+        use std::collections::BTreeMap;
+        // The record: the draw's vertices and indices, bytes in the ring, its
+        // first vertex, the older form's word, the cells. The group is the
+        // draw's third (`simt`'s `groupId`).
+        const VERTICES: u64 = 0x1_0000;
+        const INDICES: u64 = 0x8_0000;
+        const FIRST: u64 = 0x100;
+        const CELLS: u64 = 0x1000;
+        const GROUP: u64 = 2;
+        // The dwords of the ring by their byte, and the cells' counts.
+        type Ring = (BTreeMap<u64, u64>, [u64; 3]);
+        let run = |options: Options, threads: u32, x: f32| -> Vec<(&'static str, Ring)> {
+            simt::arm(true);
+            simt::set_words(&[(0, VERTICES), (4, INDICES), (8, FIRST), (12, 0), (56, CELLS)]);
+            simt::set_row([0.25f32, x, -0.5, 3.0].map(f32::to_bits));
+            let made = test_programs::meshes_of_all_ways(0.5, threads, options);
+            let ran: Vec<_> = made
+                .into_iter()
+                .map(|(name, host)| (name, host.map(|h| simt::take(&pull_parts(&h.dxil).expect("a compute form").2))))
+                .collect();
+            simt::arm(false);
+            ran.into_iter()
+                .map(|(name, ran)| {
+                    let ran = ran.expect("translates").expect("ran");
+                    let events = ran.forward.expect("the waves first to last");
+                    assert_eq!(events, ran.backward.expect("last to first"), "{name}: the order of the waves changes what is written");
+                    let (mut ring, mut cells) = (BTreeMap::new(), [0; 3]);
+                    for (op, w) in &events {
+                        if op.starts_with("atomicBinOp") {
+                            cells[((w[3] - CELLS) / 4) as usize - 3] += w[6];
+                            continue;
+                        }
+                        assert!(op.starts_with("rawBufferStore"), "{name}: {op}");
+                        for k in (0..4).filter(|k| w[8] >> k & 1 != 0) {
+                            let twice = ring.insert(w[2] + 4 * k as u64, w[4 + k]);
+                            assert!(twice.is_none(), "{name}: byte {:#x} written twice", w[2] + 4 * k as u64);
+                        }
+                    }
+                    (name, (ring, cells))
+                })
+                .collect()
+        };
+        let once = Options { mesh_pull: true, mesh_pull_once: true, ..Default::default() };
+        let groups = Options { mesh_pull: true, mesh_pull_cull: 3, ..Default::default() };
+        let counted = Options { mesh_pull_cull: 4, ..groups };
+        for threads in [32u32, 64, 128] {
+            let n = u64::from(threads);
+            // (A wave is 0.25 wide, and each is 0.75 to the right of the last.)
+            for (what, x, shows) in [
+                ("inside", -0.875f32, true),
+                ("the first wave beyond the left side", -1.5, threads != 32),
+                ("the last wave beyond the right side", 0.5, true),
+                ("every wave beyond the left side", -4.5, false),
+                ("every wave beyond the right side", 1.25, false),
+            ] {
+                let all = run(once, threads, x).into_iter().zip(run(groups, threads, x)).zip(run(counted, threads, x));
+                for (((name, (want, _)), (_, (got, none))), (_, (with, cells))) in all {
+                    let what = format!("{threads} threads, {name}, {what}");
+                    assert_eq!(want.len() as u64, n * (8 + 3), "{what}: the form that writes once writes every dword");
+                    let vertex = VERTICES + 32 * GROUP * n;
+                    let (index, first) = (INDICES + 12 * GROUP * n, FIRST + GROUP * n);
+                    if shows {
+                        assert!(got == want, "{what}: the same ring");
+                    } else {
+                        let left: BTreeMap<u64, u64> = (0..8)
+                            .map(|k| (vertex + 4 * k, want[&(vertex + 4 * k)]))
+                            .chain((0..3 * n).map(|k| (index + 4 * k, first)))
+                            .collect();
+                        assert!(got == left, "{what}: the first vertex, and each primitive as it thrice");
+                    }
+                    assert_eq!(none, [0; 3], "{what}: the form that does not count");
+                    assert!(with == got, "{what}: counting changes nothing else");
+                    assert_eq!(cells, [u64::from(!shows), 1, 0], "{what}: gone, with a primitive, without");
+                }
+            }
+        }
     }
 
     /// `Options::mesh_pull_cull` 2: what the counted form counts, by a run of
@@ -3463,8 +3705,8 @@ mod tests {
             0x3414_1488, // v_lshlrev_b32 v10, 8, v10
             0x3812_130A, // v_or_b32 v9, v10, v9
         ];
-        // The position's x and y again, for the run: it has no FMad (a mix of
-        // its operands), which v_cvt_f32_u32 becomes and v_cvt_f32_i32 does not.
+        // The position's x and y again, by v_cvt_f32_i32 (one cast; v_cvt_f32_u32
+        // is an FMad of the halves).
         const PLACE: &[u32] = &[
             0x3604_0281, // v_and_b32 v2, 1, v1
             0x3606_0282, // v_and_b32 v3, 2, v1

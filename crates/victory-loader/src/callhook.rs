@@ -58,6 +58,15 @@ pub fn is_call_to(code: &[u8], site: usize, target: usize) -> bool {
 /// The thunk: saves, calls `before`, restores, runs `replaced`, jumps to
 /// `resume`. Position independent.
 fn before_thunk(before: usize, replaced: &[u8], resume: usize) -> Vec<u8> {
+    let mut c = before_call(before);
+    c.extend(replaced);
+    c.extend([0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
+    c.extend((resume as u64).to_le_bytes());
+    c
+}
+
+/// The part of a thunk that saves, calls `before` and restores.
+fn before_call(before: usize) -> Vec<u8> {
     let mut c = vec![0x9C, 0x50, 0x51, 0x52, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53];
     c.extend([0x48, 0x81, 0xEC, 0x88, 0, 0, 0]); // sub rsp, 0x88
     for x in 0..6u8 {
@@ -72,9 +81,6 @@ fn before_thunk(before: usize, replaced: &[u8], resume: usize) -> Vec<u8> {
     }
     c.extend([0x48, 0x81, 0xC4, 0x88, 0, 0, 0]); // add rsp, 0x88
     c.extend([0x41, 0x5B, 0x41, 0x5A, 0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, 0x58, 0x9D]);
-    c.extend(replaced);
-    c.extend([0xFF, 0x25, 0, 0, 0, 0]); // jmp [rip]
-    c.extend((resume as u64).to_le_bytes());
     c
 }
 
@@ -188,6 +194,19 @@ unsafe fn redirect_call_to(site: usize, target: usize, thunk: &[u8]) -> Result<(
     call.extend(rel32(site + 5, thunk)?);
     // SAFETY: the caller's promise.
     unsafe { write_code(site, &call) }
+}
+
+/// mac (`crate::pool_wait`): a call of five bytes at `site` to stand for some
+/// whole instructions there of which the last is a call through memory: its
+/// thunk runs the ones before that (`first`, position independent), then
+/// `before`, then `jump`, the call made a jump. Ends where they end, it
+/// returns to where that call did. Writes nothing but the thunk.
+pub fn call_for(site: usize, first: &[u8], before: Before, jump: &[u8]) -> Result<[u8; 5]> {
+    let mut thunk = first.to_vec();
+    thunk.extend(before_call(before as usize));
+    thunk.extend(jump);
+    let to = rel32(site + 5, place(site, &thunk)?)?;
+    Ok([0xE8, to[0], to[1], to[2], to[3]])
 }
 
 /// Turns the function entry at `entry`, whose first bytes must be

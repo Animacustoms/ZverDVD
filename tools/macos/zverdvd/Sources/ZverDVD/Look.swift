@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ZverCore
 
 /// The windows' look: pixels of an evening in the 80s. Colours, shapes and styles only.
 enum Look {
@@ -17,6 +18,8 @@ enum Look {
 
     /// The sunset of a chosen or a main button: four bands, no blend.
     static let sunset = bands([0xffd07a, 0xffb070, 0xff8f78, 0xff6f96])
+    /// The same with gold in it, of the chosen "Ultra" alone (the owner's choice of 28 December 2026).
+    static let gold = bands([0xffe79a, 0xffd06a, 0xffae5e, 0xf78a6e])
     /// The same of one that went wrong.
     static let trouble = bands([0xff9a8a, 0xff7a86, 0xf0588a, 0xd8437f])
 
@@ -73,6 +76,7 @@ extension Key where Fill == Color {
 
 extension Key where Fill == LinearGradient {
     static var sunset: Key { Key(fill: Look.sunset, top: Look.color(0xfff0c0), left: Look.color(0xffdca0), bottom: Look.color(0xb83a78), right: Look.color(0xd85a88)) }
+    static var gold: Key { Key(fill: Look.gold, top: Look.color(0xfff8d8), left: Look.color(0xfff0c0), bottom: Look.color(0xb0503c), right: Look.color(0xd0704c)) }
     static var trouble: Key { Key(fill: Look.trouble, top: Look.color(0xffd0c0), left: Look.color(0xffb0a8), bottom: Look.color(0x9a2a68), right: Look.color(0xb83a78)) }
 }
 
@@ -138,12 +142,13 @@ struct PlayButton: ButtonStyle {
 /// A cassette on the shelf: a mode, or a step of the setup.
 struct TapeButton: ButtonStyle {
     var chosen: Bool
+    var gold = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .padding(.horizontal, 14).padding(.bottom, 2)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .background { if chosen { Key.sunset } else { Key.plain } }
+            .background { if chosen { gold ? Key.gold : Key.sunset } else { Key.plain } }
             .contentShape(Rectangle())
             .modifier(Pressed(down: configuration.isPressed))
     }
@@ -236,7 +241,10 @@ struct Tape: View {
         .accessibilityHidden(true)
     }
 
-    static let stripes = [Look.color(0xffc46e), Look.color(0xff7fa8), Look.color(0x6fe3f2), Look.color(0xb48cff)]
+    /// Of the setup's steps, in their order.
+    static let steps = [Look.color(0xffc46e), Look.color(0xff7fa8), Look.color(0x6fe3f2), Look.color(0xb48cff)]
+    static let stripes: [PlayMode: Color] = [.ultra: Look.color(0xffc83c), .max: Look.color(0xff7fa8), .play: Look.color(0x6fe3f2),
+                                             .speed: Look.color(0xb48cff)]
 }
 
 /// The dotted line under a row.

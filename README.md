@@ -2,13 +2,21 @@
 
 **A console runtime for Macs with Apple Silicon. Made for M1 and M2, tuned on the MacBook Pro M1 Max.**
 
-**The fastest port on the M1 Max and the M2 Max, confirmed by measurements.**
+**The fastest port on the M1 Max and the M2 Max, by the results on [MetalWatch](https://metalwatch-vi.github.io/), 28 December 2026.**
 
-![The ZverDVD 0.6 launcher](https://github.com/Animacustoms/ZverDVD_M1_Max/releases/download/zverdvd-v0.6.0/launcher-0.6.png)
+![The ZverDVD 0.6.5 launcher](https://github.com/Animacustoms/ZverDVD_M1_Max/releases/download/zverdvd-v0.6.5/launcher-0.6.5.png)
 
 > **There are no game files here**, neither in this repository nor in the releases. You need your own copy of the console build.
 
-**Contents:** [What it does](#what-it-does) · [New in 0.6.0](#new-in-060) · [Install and play](#install-and-play) · [Modes](#modes) · [Frame rates](#frame-rates) · [Known problems](#known-problems) · [Help us test](#help-us-test) · [Build](#build) · [Documentation](#documentation) · [Credits and origins](#credits-and-origins)
+## Next goal: the weakest Macs
+
+> **I bought a base MacBook Air M1: 8 GB of memory, 256 GB of storage, no fan. My ambitious goal is a build that is really playable on it.**
+>
+> It will be hard: today the port needs far more memory than that Mac has, so I can't promise a date or a frame rate yet.
+>
+> The port is built with Claude. If you'd like to support it, I'd be grateful for a gift Claude subscription.
+
+**Contents:** [What it does](#what-it-does) · [New in 0.6.5](#new-in-065) · [Install and play](#install-and-play) · [Modes](#modes) · [Frame rates](#frame-rates) · [Known problems](#known-problems) · [Help us test](#help-us-test) · [Build](#build) · [Documentation](#documentation) · [Credits and origins](#credits-and-origins)
 
 ## What it does
 
@@ -23,16 +31,15 @@
 - **Screen effects on demand.** Vignette, dark screen edges, depth of field, heat haze and the aiming vignette can each be turned off.
 - **Smooth fast turns.** The game's cap on camera turn between frames is removed.
 
-## New in 0.6.0
+## New in 0.6.5
 
-- **Faster in every mode.** The numbers are under [Frame rates](#frame-rates).
-- **A ready-made engine for macOS 27 and newer.** The launcher installs everything: no Terminal, no Homebrew, no building.
-- **ARM64.** On macOS 27 and newer both Wine and our own program are ARM64 code. Only the game's own code still goes through Apple's translator.
-- **Four modes with clear names:** Recommended, Quality, Balanced and Speed.
-- **Picture fixes:** flickering light on concrete, beams and guard rails, dark stripes in the sun's shadows, rings on concrete roads in the headlights.
-- **A new launcher:** a new look, a song of its own (off by default), Ukrainian beside English, Russian and Portuguese.
+- **No more 30 fps limit.** The game may run at up to 60 real frames a second where your Mac can keep up.
+- **Better sound.** On macOS 27 and newer it breaks up far less.
+- **Four modes:** Ultra, Quality, Balanced and Speed. Balanced takes the place of Recommended.
+- **A safer start.** One of the two Wine crashes you reported is fixed, and the game now waits for the hero's skin on the first launch.
+- **Finer power lines,** and 3840x2160 output that no longer crashes at the start.
 
-The full list, with the versions before, is in [What's new](WHATS-NEW.md).
+Thank you for the reports behind these fixes. The full list is in [What's new](WHATS-NEW.md).
 
 ## Install and play
 
@@ -46,66 +53,59 @@ You need a Mac with Apple Silicon, 32 GB of memory and your own copy of the game
 
 ### macOS 15 to 26
 
-There is no ready-made engine for these versions yet. [Build it from source](#build), then choose the built folder in the launcher under **Folders**.
+There is no ready-made engine for these versions yet. [Build it from source](#build), then choose the built folder in the launcher under **Folders**. We have not tested 0.6.5 on these versions ourselves: our Mac runs macOS 27.3. Please tell us how it goes.
 
 ### Good to know
 
-- **The first run is long, and the screen stays black for several minutes. This is normal:** the game's shaders are being translated. Do not close the game: the picture comes in part by part. Later runs start quickly, but each place you have not been to yet still stutters for some seconds, the first time only: the shaders are built as you play, through the whole game.
+- **The first run is long, and the screen stays black for several minutes. This is normal:** the game's shaders are being translated. Do not close the game. It happens once, and again after an update. Judge the speed by the second run.
 - **More about the launcher** is in [its own guide](tools/macos/zverdvd/README.md).
 
 ## Modes
 
-| Mode | Drawn at | Shown at | Frame generation |
+| Mode | Drawn at | Shown at | The world |
 |---|---|---|---|
-| **Recommended** | 1152x648 | 1664x936 | on, can be turned off |
-| **Quality** | 1280x720 | 1920x1080 | off, can be turned on |
-| **Balanced** | 1024x576 | 1664x936 | off, can be turned on |
-| **Speed** | 896x504 | 1664x936 | off, can be turned on |
+| **Ultra** | 1280x720 | 1920x1080 | The game's own distance, people and vehicles |
+| **Quality** | 1280x720 | 1920x1080 | Detailed models to a shorter distance, half the people and vehicles |
+| **Balanced** (chosen at first) | 1120x630 | 1920x1080, or 1664x936 | As in Quality |
+| **Speed** | 896x504 | 1664x936 | A still shorter distance, half the people and vehicles |
 
-On a Mac with 24 GB or less Recommended draws at 1024x576. HDR is on in Recommended and off in the other modes until you turn it on. Every mode can be chosen on every Mac under **Advanced**.
+The launcher offers Ultra and Quality on a Max or Ultra chip with 32 GB or more; on other Macs they are under **Advanced**. With 24 GB or less, Balanced draws 1024x576 and shows 1664x936. **If you played in Quality before, choose Ultra for the same size and world.**
+
+Quality and Balanced follow the modes of the same names in [WinMac](https://github.com/sahib453/WinMac), so that the two ports can be compared fairly. To compare, turn frame generation and rays off there and choose MetalFX.
 
 ## Frame rates
 
-### Version 0.6.0, 28 December 2026
+### Version 0.6.5, 28 December 2026
 
-MacBook Pro M1 Max, 32 GB, macOS 27.3. One run each, with nothing measuring beside it.
+MacBook Pro M1 Max, 32 GB, macOS 27.3, HDR on, frame generation off. One run of each mode, one after another, after a restart of the Mac. Real frames only.
 
-| Mode | Average fps | On screen | 1% low | Fastest 10 % of frames | Best 5 s | Best 10 % of 5 s windows | Worst 10 % of 5 s windows | GPU a frame |
-|---|---|---|---|---|---|---|---|---|
-| **Recommended** | **23.0** | **46.0** | 16.5 | 31.8 | 24.7 | 24.5 | 20.2 | 40.7 ms |
-| **Quality** | **21.4** | — | 15.5 | 27.8 | 23.1 | 23.0 | 19.4 | 44.1 ms |
-| **Balanced** | **24.4** | — | 16.6 | 33.0 | 26.4 | 26.2 | 21.4 | 38.6 ms |
-| **Speed** | **25.4** | — | 17.2 | 33.8 | 28.3 | 27.9 | 22.2 | 36.6 ms |
-
-**On screen** is the average with generated frames. They make movement look smoother; the game itself still runs at its real frame rate, and every other column counts real frames only. No run had a crash or a GPU error.
+| Mode | Average fps | Fastest 10 % of frames (about) | Best 5 s | Best 10 % of 5 s windows | Worst 10 % of 5 s windows | 1% low | GPU a frame |
+|---|---|---|---|---|---|---|---|
+| **Ultra** | **21.2** | **28.0** | 23.9 | **23.6** | 18.6 | 15.0 | 43.4 ms |
+| **Quality** | **23.1** | **31.6** | 24.8 | **24.7** | 20.9 | 16.9 | 41.8 ms |
+| **Balanced** | **24.1** | **32.8** | 26.0 | **25.9** | 22.0 | 17.1 | 39.4 ms |
+| **Speed** | **25.7** | **33.6** | 29.8 | **29.2** | 23.1 | 18.2 | 34.9 ms |
 
 The benchmark is Rush Hour, of the [VODKA project](https://github.com/mathiash98/vodka-macos), which adapted it from PengVIn. We thank both for making it open.
 
-### All versions
+### How it got here
 
-Until 20 December the scenes and picture sizes differ from row to row, so those rows show the direction and cannot be compared with one another.
+All on the same M1 Max, real frames only. Until 20 December the scenes differ from row to row, so those rows show the direction and are not an exact comparison.
 
-| Date | Output | Scene | fps | GPU ms a frame |
+| Date | Stage | Output | fps | GPU a frame |
 |---|---|---|---|---|
-| 6–8 Dec | 1280x720 | Standing scene | 7.1 → 16.0 | 139.7 → 60.1 |
-| 10 Dec | 1920x1080 | Standing / driving | 16.3 / 15.1 | 60.7 / 61.9 |
-| 13 Dec | 1920x1080 | Owner's driving, first 20 min, real frames | 15.1 | 61.4 |
-| 13 Dec | 1920x1080 | Prologue cutscenes, real frames | about 17 | 55.3 |
-| 13 Dec | 1920x1080 | Owner's driving with `mvfg` frame generation, on screen | about 29–30 | — |
-| 16 Dec | 1920x1080 | Owner's driving, 4-minute runs, real frames | 15.1–15.8 | 57.9–62.5 |
-| 17 Dec | 1920x1080 | Classic title gameplay, 28 minutes, real frames | 19.5 | 47.8 |
-| 20 Dec | 1920x1080 | Ordinary play, 26 minutes, real frames, no diagnostic switches | 23.6 | 38.5 |
-| 25 Dec, 0.5.0 | 1664x936 | Rush Hour, i just want to play now | 20.5 | 45.6 |
-| 25 Dec, 0.5.0 | 1664x936 | Rush Hour, i just want to play now, the set for 24 GB or less | 21.4 | 43.0 |
-| 25 Dec, 0.5.0 | 1920x1080 | Rush Hour, Max | 19.4 | 48.4 |
-| 25 Dec, 0.5.0 | 1280x720 | Rush Hour, Max | 20.3 | 40.7 |
-| 25 Dec, 0.5.0 | 1280x720 | Rush Hour, Pro | 23.1 | 37.7 |
-| 28 Dec, 0.6.0 | 1664x936 | Rush Hour, Recommended | 23.0 | 40.7 |
-| 28 Dec, 0.6.0 | 1920x1080 | Rush Hour, Quality | 21.4 | 44.1 |
-| 28 Dec, 0.6.0 | 1664x936 | Rush Hour, Balanced | 24.4 | 38.6 |
-| 28 Dec, 0.6.0 | 1664x936 | Rush Hour, Speed | 25.4 | 36.6 |
+| 6 Dec | First measurements, standing still | 1280x720 | 7.1 | 139.7 ms |
+| 8 Dec | Two days later, also standing still | 1280x720 | 16.0 | 60.1 ms |
+| 13 Dec | Driving at full output | 1920x1080 | 15.1 | 61.4 ms |
+| 17 Dec | 28 minutes of play | 1920x1080 | 19.3 | 49.7 ms |
+| 20 Dec | 26 minutes of play | 1920x1080 | 23.6 | 38.5 ms |
+| 25 Dec | **0.5.0**, benchmark, Max | 1920x1080 | 19.4 | 48.4 ms |
+| 28 Dec | **0.6.0**, benchmark, Quality | 1920x1080 | 21.4 | 44.1 ms |
+| 28 Dec | **0.6.5**, benchmark, Ultra | 1920x1080 | 21.2 | 43.4 ms |
 
-How we measure, and the older results in full: [Measurements](docs/MEASUREMENTS.md).
+Max, Quality of 0.6.0 and Ultra are three names of one mode: 1280x720 with the game's own distance, people and vehicles. The benchmark is another scene than the play above it, so do not compare across that line. The 0.5.0 and 0.6.0 runs had HDR off and the 30 fps limit.
+
+How we measure, and the older results: [Measurements](docs/MEASUREMENTS.md).
 
 ### On other Macs
 
@@ -118,23 +118,26 @@ Measured by their owners on version 0.5.0 at 1080p, frame generation off. The sc
 
 ## Known problems
 
-- **The sound.** It can break up and stutter. The car radio makes it easiest to hear, because it never pauses, and other sounds on top of it make it worse. Some cutscenes run in slow motion while the frame rate stays high; the sound may be the cause, we have not confirmed it yet. We have not found a simple and exact fix, and it is not our first priority now: frame rate and picture come first. If you can fix it, we will be grateful for a pull request. If nobody does, we will do it ourselves, a little later.
-- **Mouse and keyboard** have not been played with for long. Please tell us what is wrong.
+- **The first runs.** Many shaders are built only when the game first needs them. Until then you can see stutters, missing textures or black cars for a moment. It fades as you play; if something is still missing, restart the game.
+- **Sound.** Short clicks can remain, and music can sound a little strained.
+- **The start.** Wine can still crash or hang before the game's window. If it hangs, stop it and press **Play** again.
+- **Mouse and keyboard** have not been played with for long.
 - **Thin things far away,** such as power lines, can look broken up into dashes.
 - **An Xbox pad has no rumble.** It is turned off as a guard against a hang of the input.
-- **The Series X console profile** is slower on the M1 Max than Series S and takes more memory.
+
+If a problem keeps coming back, please send us the log.
 
 ## Help us test
 
-We have one Mac, so your reports matter. Wanted most of all:
+Our numbers come from one Mac, so your reports matter. We have no results yet from:
 
-- M1, M1 Pro and M1 Ultra, M2, M2 Pro and M2 Ultra: we have no results from any of them;
-- M2 Max with version 0.6.0;
+- M1, M1 Pro, M1 Ultra, M2, M2 Pro and M2 Ultra;
+- M3 and newer. These chips trace rays in hardware; if results come in, I will work on ray tracing for them;
 - any Mac with 16 or 24 GB.
 
-Any other Mac with Apple Silicon is welcome too. [Open an issue](https://github.com/Animacustoms/ZverDVD_M1_Max/issues/new) and say what you did, what happened, which Mac you have and which version of macOS. The best numbers come from the launcher's own **Benchmark** and from the log.
+[Open an issue](https://github.com/Animacustoms/ZverDVD_M1_Max/issues/new) with your Mac, your version of macOS, what you did and what happened. The best numbers come from the launcher's own **Benchmark** and from the log.
 
-What we are after first of all is a steady 30 fps in every mode. Thank you to everyone who has tested so far.
+The goal is a steady 30 fps in every mode. Thank you to everyone who has tested so far.
 
 ## Build
 
@@ -164,7 +167,7 @@ Then choose the folder in the launcher, or start the game from Terminal:
 VICTORY_METAL_CACHE="$HOME/zverdvd-cache" tools/macos/forjavi-play.sh zverdvd 'Z:\path\to\your\copy\of\the\game'
 ```
 
-`zverdvd` is the profile of Quality, `zverdvd_eco` that of Balanced. Step by step, with updating, the choice of Wine and saved games: [Using ZverDVD](docs/USAGE.md).
+`zverdvd` is the profile of Ultra, and with a few lines over it that of Quality and of Balanced; `zverdvd_eco`, with a few over it, that of Speed. Step by step, with updating, the choice of Wine and saved games: [Using ZverDVD](docs/USAGE.md).
 
 ## Documentation
 
@@ -183,7 +186,7 @@ ZverDVD is a fork of [ForjaVI](https://github.com/devkingsos/ForjaVI) by devking
 
 It also contains work from these projects, all under GPL-3.0 or later: [vodka-macos](https://github.com/mathiash98/vodka-macos), [WinMac](https://github.com/sahib453/WinMac), [HybridMac](https://github.com/TheHandsomeShr3k/HybridMac), [Florida](https://codeberg.org/RobinWithoutBatman/florida-driving-sim), [larp-macos](https://git.gtahub.st/baghdady92usa/larp-macos), [BareMetalVI](https://github.com/BareMetalVI/BareMetalVI) and [macbox-gdk](https://github.com/srt54558/macbox-gdk). What came from whom is in [Credits](docs/CREDITS.md); every source with its author, commit and licence is in the [notices](NOTICE.txt).
 
-**Thank you** to everyone who sent pull requests, issues, patches and measurements: [Asypse](https://github.com/Asypse), [h2o-cbr](https://github.com/h2o-cbr), [kettoke](https://github.com/kettoke), [KnutKowalski](https://github.com/KnutKowalski), [Neophrom](https://github.com/Neophrom) and [Odysseus101010](https://github.com/Odysseus101010).
+**Thank you** to everyone who sent pull requests, issues, patches and measurements: [Asypse](https://github.com/Asypse), [h2o-cbr](https://github.com/h2o-cbr), [kettoke](https://github.com/kettoke), [KnutKowalski](https://github.com/KnutKowalski), [Necrom4](https://github.com/Necrom4), [Neophrom](https://github.com/Neophrom), [niebielistki](https://github.com/niebielistki) and [Odysseus101010](https://github.com/Odysseus101010).
 
 This project is not affiliated with or endorsed by the publisher of any game, Microsoft or Apple.
 

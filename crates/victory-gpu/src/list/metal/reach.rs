@@ -293,6 +293,7 @@ mod tests {
             threads: [1; 3],
             depth: 0,
             wire: None,
+            drops: None,
             raster: Default::default(),
             layout,
             stages: vec![(shader, Visibility::All)],

@@ -498,6 +498,144 @@ pub fn ffx_scale_load_code() -> Vec<u8> {
     c
 }
 
+/// mac: the other half of the same choice, 10 bytes before
+/// [`FFX_SCALE_LOAD`]: `vmovss xmm0, [+0x5fc6ed8]`, the 1.0 a Series X
+/// multiplies the output by, so that it renders at the output's whole size
+/// and `VICTORY_FFX_SCALE` did not reach it. The bytes are those of WinMac's
+/// `ffx_scale` site (1e076848, `crates/winmac-loader/src/upscaler.rs`,
+/// GPL-3.0-or-later: 22 bytes from +0x28ef6a4, the test, both loads and the
+/// jump between them); its second load is [`FFX_SCALE_LOAD`].
+pub const FFX_SCALE_LOAD_X: Site = Site {
+    at: 0x28ef6a8,
+    what: "FidelityFX's render scale load on Series X",
+    bytes: &[0xc5, 0xfa, 0x10, 0x05, 0x28, 0x78, 0x6d, 0x03], // vmovss xmm0, [rip+0x36d7828]
+};
+
+/// What goes at [`FFX_SCALE_LOAD_X`]: as [`ffx_scale_load_code`].
+pub fn ffx_scale_load_x_code() -> Vec<u8> {
+    let mut c = FFX_SCALE_LOAD_X.bytes[..4].to_vec();
+    c.extend(rel(FFX_SCALE_VALUE.at, FFX_SCALE_LOAD_X.at + FFX_SCALE_LOAD_X.bytes.len()));
+    c
+}
+
+/// mac: the output size the title's memory for render targets has to be
+/// looked after for ([`for_4k`]).
+pub const OUTPUT_4K: (u32, u32) = (3840, 2160);
+
+/// mac: the largest FidelityFX render size for [`OUTPUT_4K`]: what the
+/// title's Series X memory is sized for (WinMac's `MAX_SERIES_X_FFX_RENDER`).
+pub const MOST_RENDER_4K: (u32, u32) = (2560, 1440);
+
+/// mac: whether the places a 3840x2160 output needs are written: with
+/// `VICTORY_OUTPUT=3840x2160`, unless `VICTORY_OUTPUT_4K=0`. Without them the
+/// title stops at its start with an `int3` at +0x2219650, on either console
+/// (issue #20): its heap for render targets is full. A Series X rendered the
+/// whole 3840x2160 ([`FFX_SCALE_LOAD_X`]) in a heap made for 2/3 of it; a
+/// Series S has a heap made for a 1920x1080 output. With them a Series X
+/// renders at most [`MOST_RENDER_4K`] in the memory it has, and a Series S as
+/// much in the memory a Series X has.
+pub fn for_4k(output: Option<(u32, u32)>, switch: Option<&str>) -> bool {
+    output == Some(OUTPUT_4K) && switch.is_none_or(|v| v.trim() != "0")
+}
+
+/// mac: FidelityFX's render scale at a 3840x2160 output: the one asked for,
+/// else the title's 2/3, at most the one for [`MOST_RENDER_4K`].
+pub fn ffx_scale_4k(asked: Option<f32>) -> f32 {
+    let most = MOST_RENDER_4K.0 as f32 / OUTPUT_4K.0 as f32;
+    asked.map_or(most, |s| s.min(most))
+}
+
+/// mac: a row of the title's heap sizes by console (+0x6186250, 0x50 bytes
+/// each, Series S first): the third size, eight bytes, is its heap for render
+/// targets. WinMac (1e076848, `crates/winmac-ultrawide/src/patches.rs`) gives
+/// the place and the sizes in MB, not the bytes, so what is there is held
+/// against a range no other number would be in by chance.
+pub struct HeapSize {
+    pub at: usize,
+    pub what: &'static str,
+    /// The least and the most it may be, in units of 1,000,000 bytes.
+    pub mb: (u64, u64),
+}
+
+impl HeapSize {
+    /// The size in `found`, if it is one this row may have.
+    pub fn read(&self, found: &[u8]) -> Option<u64> {
+        let size = u64::from_le_bytes(found.try_into().ok()?);
+        (size % 0x1_0000 == 0 && (self.mb.0 * 1_000_000..=self.mb.1 * 1_000_000).contains(&size)).then_some(size)
+    }
+}
+
+impl Place for HeapSize {
+    fn at(&self) -> usize {
+        self.at
+    }
+    fn what(&self) -> &'static str {
+        self.what
+    }
+    fn len(&self) -> usize {
+        8
+    }
+    fn is(&self, found: &[u8]) -> bool {
+        self.read(found).is_some()
+    }
+}
+
+/// mac: "1277 MB" by WinMac, of either kind of MB.
+pub const TARGET_HEAP_S: HeapSize =
+    HeapSize { at: 0x6186268, what: "Series S's heap for render targets", mb: (1_276, 1_341) };
+/// mac: "2199 MB" by WinMac, of either kind of MB.
+pub const TARGET_HEAP_X: HeapSize =
+    HeapSize { at: 0x61862b8, what: "Series X's heap for render targets", mb: (2_198, 2_308) };
+
+/// mac: Series S's pages for the render targets that share memory: `mov eax,
+/// 1290h` (297 MiB, the allocation of 4752 pages in our logs). A Series X
+/// has 2C60h (710 MiB), which by WinMac fits the array the title keeps them
+/// in; `VICTORY_METAL_ALIAS_LAZY` knows the pool by either number.
+pub const TARGET_PAGES_S: Site = Site {
+    at: 0x1d488ac,
+    what: "Series S's pages for render targets",
+    bytes: &[0xb8, 0x90, 0x12, 0x00, 0x00],
+};
+
+/// What goes at [`TARGET_PAGES_S`]: `mov eax, 2C60h`.
+pub fn target_pages_code() -> Vec<u8> {
+    vec![0xb8, 0x60, 0x2c, 0x00, 0x00]
+}
+
+/// mac: the back buffers' pool by console: `mov eax, 5200000h` (Series S, 82
+/// MiB: two of the output and two of the interface's 3840x2160), `mov ecx,
+/// 4000000h` (Series X, 64 MiB: two 3840x2160).
+pub const BACK_BUFFER_POOLS: Site = Site {
+    at: 0x247ad45,
+    what: "the back buffers' pools",
+    bytes: &[0xb8, 0x00, 0x00, 0x20, 0x05, 0xb9, 0x00, 0x00, 0x00, 0x04],
+};
+
+/// What goes at [`BACK_BUFFER_POOLS`]: Series S's as large as the output's
+/// two and the interface's two take at 3840x2160, by WinMac's rule (12 bytes a
+/// pixel for the padding, 2 MiB over, whole 64 KiB); Series X's as it is.
+pub fn back_buffer_pools_code() -> Vec<u8> {
+    let pixels = 2 * OUTPUT_4K.0 * OUTPUT_4K.1;
+    let pool = (pixels * 12 + 0x20_0000).next_multiple_of(0x1_0000);
+    let mut c = vec![0xb8];
+    c.extend(pool.to_le_bytes());
+    c.extend(&BACK_BUFFER_POOLS.bytes[5..]);
+    c
+}
+
+/// mac: what a Series S needs for a 3840x2160 output, written together: the
+/// heap for render targets at `series_x` bytes (a Series X's, read from the
+/// image), its pages for them, the back buffers' pool and the check that
+/// little of that is left over.
+pub fn series_s_4k(series_x: u64) -> Vec<(&'static dyn Place, Vec<u8>)> {
+    vec![
+        (&TARGET_HEAP_S, series_x.to_le_bytes().to_vec()),
+        (&TARGET_PAGES_S, target_pages_code()),
+        (&BACK_BUFFER_POOLS, back_buffer_pools_code()),
+        (&POOL_CHECK, pool_check_code()),
+    ]
+}
+
 /// mac: `VICTORY_FFX_SCALE=<s>`, FidelityFX's render scale in place of its
 /// 2/3, 0.5 to 1.0 (off by default). The fork's switch of the same name was
 /// left out of the port for Series S at 0.5 (a jitter phase count of 0, the
@@ -622,8 +760,10 @@ type Group = Vec<(&'static dyn Place, Vec<u8>)>;
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped and no thread runs its
 /// code yet.
+///
+/// `series_s`: the console the title is told it runs on is a Series S.
 #[cfg(windows)]
-pub unsafe fn apply_asked(base: usize, size: usize) {
+pub unsafe fn apply_asked(base: usize, size: usize, series_s: bool) {
     // Sites that only make sense together go in one group, written all or
     // none: a smaller output with the pool check left in stops the title,
     // and the check gone without a smaller output is pointless.
@@ -688,7 +828,47 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
             format!("returns {kind}"),
         ));
     }
-    if let Some(s) = asked_ffx_scale(output) {
+    // mac: a 3840x2160 output ([`for_4k`]).
+    let four_k = for_4k(output, std::env::var("VICTORY_OUTPUT_4K").ok().as_deref());
+    if four_k && series_s {
+        // SAFETY: the caller's promise; read only where the row lies in the image.
+        let series_x = unsafe {
+            (matches(base, size, &TARGET_HEAP_X) == Patched::Done)
+                .then(|| std::slice::from_raw_parts((base + TARGET_HEAP_X.at) as *const u8, TARGET_HEAP_X.len()))
+                .and_then(|b| TARGET_HEAP_X.read(b))
+        };
+        match series_x {
+            Some(bytes) => asked.push((series_s_4k(bytes), format!("for a 3840x2160 output, the heap {} MiB", bytes >> 20))),
+            None => {
+                let line = "resolution: Series X's heap size is not where it is expected (another build?): nothing is written for a 3840x2160 output on Series S, and the title may stop at its start";
+                tracing::warn!("{line}");
+                println!("{line}");
+            }
+        }
+    }
+    let asked_scale = asked_ffx_scale(output);
+    let scale = if four_k && (asked_scale.is_some() || !series_s) {
+        let s = ffx_scale_4k(asked_scale);
+        if asked_scale.is_some_and(|a| a > s) {
+            let line = format!(
+                "resolution: at a 3840x2160 output the title's memory is enough for a render of {}x{} at most: that is taken",
+                MOST_RENDER_4K.0, MOST_RENDER_4K.1
+            );
+            tracing::warn!("{line}");
+            println!("{line}");
+        }
+        Some(s)
+    } else {
+        asked_scale
+    };
+    // mac: whether a Series X takes the scale too.
+    let on_x = four_k || std::env::var("VICTORY_FFX_SCALE_X").is_ok_and(|v| v.trim() == "1");
+    if scale.is_some() && !series_s && !on_x {
+        let line = "resolution: VICTORY_FFX_SCALE does not reach a Series X: it renders at the output's size (VICTORY_FFX_SCALE_X=1 makes it)";
+        tracing::warn!("{line}");
+        println!("{line}");
+    }
+    if let Some(s) = scale {
         let out = output.unwrap_or(SETTINGS_OUTPUT);
         let (w, h) = render_size(out, s);
         let line = format!(
@@ -698,13 +878,14 @@ pub unsafe fn apply_asked(base: usize, size: usize) {
         tracing::info!("{line}");
         println!("{line}");
         // The value first, then the load that reads it.
-        asked.push((
-            vec![
-                (&FFX_SCALE_VALUE, s.to_le_bytes().to_vec()),
-                (&FFX_SCALE_LOAD, ffx_scale_load_code()),
-            ],
-            format!("{s}"),
-        ));
+        let mut group: Group = vec![
+            (&FFX_SCALE_VALUE, s.to_le_bytes().to_vec()),
+            (&FFX_SCALE_LOAD, ffx_scale_load_code()),
+        ];
+        if on_x && !series_s {
+            group.push((&FFX_SCALE_LOAD_X, ffx_scale_load_x_code()));
+        }
+        asked.push((group, format!("{s}")));
     }
     // The divide-clamp: always on, so a small output that zeroes the
     // distributor's divisor does not trap with 0xc0000094.
@@ -746,6 +927,13 @@ pub(crate) fn known_in<'a>(code: impl Fn(usize, usize) -> &'a [u8]) {
     assert_eq!(picker[PICKER.code.len - 1], 0xc3, "it ends with a return");
 
     DISPLAY_MODE.code.is_only(code(DISPLAY_MODE.code.at, DISPLAY_MODE.code.len));
+
+    // What a 3840x2160 output needs.
+    let places: [&dyn Place; 6] =
+        [&FFX_SCALE_LOAD_X, &FFX_SCALE_LOAD, &TARGET_HEAP_S, &TARGET_HEAP_X, &TARGET_PAGES_S, &BACK_BUFFER_POOLS];
+    for p in places {
+        assert!(p.is(code(p.at(), p.len())), "{} at title+{:#x}", p.what(), p.at());
+    }
 
     let b = code(OUTPUT.code.at, OUTPUT.code.len);
     OUTPUT.code.is_only(b);
@@ -958,6 +1146,50 @@ mod tests {
         assert_eq!(parse_ffx_scale("1920x1080", out), None, "above the output");
         assert_eq!(parse_ffx_scale("640x360", out), None, "under half");
         assert_eq!(parse_ffx_scale("1280x", out), None);
+    }
+
+    /// A 3840x2160 output: what is asked for it, the sizes, and that each code fits its place and says what it is
+    /// meant to.
+    #[test]
+    fn a_4k_output_has_the_memory_it_needs() {
+        assert!(for_4k(Some((3840, 2160)), None) && for_4k(Some((3840, 2160)), Some("1")));
+        assert!(!for_4k(Some((3840, 2160)), Some(" 0 ")));
+        assert!(!for_4k(Some((2560, 1440)), None) && !for_4k(None, None));
+
+        let render = |asked| render_size(OUTPUT_4K, ffx_scale_4k(asked));
+        assert_eq!(render(None), (2560, 1440));
+        assert_eq!(render(parse_ffx_scale("1920x1080", OUTPUT_4K)), (1920, 1080));
+        assert_eq!(render(parse_ffx_scale("2560x1440", OUTPUT_4K)), (2560, 1440));
+        assert_eq!(render(Some(1.0)), MOST_RENDER_4K, "no more than the memory is for");
+
+        // Series X's load reads the 1.0, the next instruction but one is the load of 2/3; ours reads our value.
+        let (at, len) = (FFX_SCALE_LOAD_X.at, FFX_SCALE_LOAD_X.bytes.len());
+        let reads = |c: &[u8]| (at + len) as i64 + i64::from(i32::from_le_bytes(c[4..8].try_into().unwrap()));
+        assert_eq!(reads(FFX_SCALE_LOAD_X.bytes), 0x5fc6ed8);
+        assert_eq!(at + len + 2, FFX_SCALE_LOAD.at, "a jump of two bytes between them");
+        let c = ffx_scale_load_x_code();
+        assert_eq!((c.len(), &c[..4], reads(&c)), (len, &FFX_SCALE_LOAD_X.bytes[..4], FFX_SCALE_VALUE.at as i64));
+
+        // The heaps' rows: 0x50 bytes apart, the third of eight-byte sizes after the first eight.
+        assert_eq!((TARGET_HEAP_S.at, TARGET_HEAP_X.at), (0x6186250 + 8 + 2 * 8, 0x6186250 + 0x50 + 8 + 2 * 8));
+        for (row, own, other) in [(&TARGET_HEAP_S, 1277u64, 2199u64), (&TARGET_HEAP_X, 2199, 1277)] {
+            assert_eq!(row.read(&(own << 20).to_le_bytes()), Some(own << 20));
+            assert_eq!(row.read(&(other << 20).to_le_bytes()), None);
+            assert_eq!(row.read(&((own << 20) + 1).to_le_bytes()), None);
+            assert!(!row.is(&[0; 8]) && !row.is(&[0xff; 8]));
+        }
+
+        let codes = series_s_4k(2199 << 20);
+        for (place, code) in &codes {
+            assert!(code.len() <= place.len(), "{}", place.what());
+        }
+        assert_eq!(codes[0].1, (2199u64 << 20).to_le_bytes());
+        assert_eq!(target_pages_code(), [0xb8, 0x60, 0x2c, 0, 0]);
+        let c = back_buffer_pools_code();
+        assert_eq!((c.len(), c[0], &c[5..]), (10, 0xb8, &BACK_BUFFER_POOLS.bytes[5..]));
+        // Two outputs and two interface planes of 3840x2160, in tiles of 128 x 128 pixels and 64 KiB.
+        let pool = u32::from_le_bytes(c[1..5].try_into().unwrap());
+        assert!(pool >= 4 * 30 * 17 * 0x1_0000 && pool % 0x1_0000 == 0, "{pool:#x}");
     }
 
     #[test]

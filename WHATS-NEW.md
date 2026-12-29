@@ -2,6 +2,28 @@
 
 Every version of ZverDVD, the newest first. The oldest entries, at the bottom, are the history of ForjaVI, the project it is a fork of. How to install and play: [README](README.md).
 
+## ZverDVD 0.6.5 (29 December 2026)
+
+This version is about sound, a safer start and modes that can be compared with other ports. The game may also run above 30 fps now.
+
+- **The 30 fps limit is gone.** The game may run at up to 60 real frames a second where your Mac can keep up, in every mode. It does not make heavy scenes faster. The game's clock kept time above 30 fps in our test, up to 33 fps while driving; faster driving than that we have not seen on our Mac. With frame generation on, generated frames are not added while the game itself is already fast: at about 50 fps and above on a 120 Hz display, and at about 25 fps and above on a 60 Hz one.
+- **Four modes: Ultra, Quality, Balanced and Speed.** Balanced takes the place of Recommended and is chosen at first. Ultra has the size, the distance and the crowd that Quality had in 0.6.0. **If you played in Quality, the update puts you in the new Quality: choose Ultra to have those back.** The new Quality draws the same 1280x720 with detailed models kept to a shorter distance and half the people and vehicles; Balanced does the same at 1120x630 (1024x576, shown at 1664x936, on a Mac with 24 GB or less). Those two follow the modes of the same names in WinMac, so that the ports can be compared fairly.
+- **Generated frames and HDR are off at first** in Balanced. If you played in Recommended, they are off after the update too: turn them on again in the launcher if you want them. If you played in Balanced, your own choice of both is kept.
+- **Sound.** With Wine for ARM64 it breaks up far less. With Wine under Rosetta 2 a leak of sound streams is fixed; we checked that with a small test program, not in the game yet. To get that fix, update the repository, run `./setup.sh` again (on macOS 27 and newer `./setup.sh --wine rosetta`) and build the Metal bridge again. A second sound thread can be turned on under **Advanced**; it is off by default, because in one of our tests frames took 2 to 3 ms longer with it.
+- **Wine's crash at the start.** One of the two crashes from your reports is fixed in Wine for ARM64. The cause of the other is not found yet; if Wine crashes there, the game is started once more by itself.
+- **3840x2160 output** no longer crashes at the start. With the Series S profile a whole benchmark ran on an M1 Max, at about 12 fps in Ultra, slower than real time: that is a test of the output, not a speed to play at.
+- **Power lines** are now drawn at the output's full size, so they should break up into dashes less.
+- **Picture, small changes in every mode.** Sharper textures, and corrections for shadows from lamps, fog while the camera turns, distant trees, glass and hair. The wind is worked out in fewer steps to save time, so near walls and behind cars it bends round them a little less. All this has run in the benchmark but has not been judged in long play yet: tell us if something looks wrong.
+- **The hero's skin,** and parts of the head with it, could be missing on the first launch until a restart. The game now waits for those shaders.
+- **The benchmark** gets more time on a first launch, and says the real reason when it stops.
+- **Speed** always runs as a Series S. With a Series X chosen it used to draw the whole output size.
+
+On an M1 Max with 32 GB, in the benchmark, HDR on and frame generation off: Ultra 21.2 fps, Quality 23.1, Balanced 24.1, Speed 25.7. The full table is in the README. Do not compare it line by line with 0.6.0: most of its runs had HDR off, and some of the modes have changed.
+
+**Known:** the second crash of Wine at the start, a start that hangs without a window, and in the sound short clicks and music that can seem a little strained. On macOS 15 to 26 we have not tested this version ourselves.
+
+**The first run is long, and the screen stays black for several minutes. This is normal:** the game's shaders are being translated. Do not close the game: the picture comes in part by part. It happens once, and again after an update. Judge the speed by the second run.
+
 ## ZverDVD 0.6.0 (28 December 2026)
 
 This version is about speed, as 0.5.0 promised, and about playing without building anything.

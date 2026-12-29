@@ -64,7 +64,7 @@ struct SetupView: View {
     private func tape(_ s: Step, _ t: Loc) -> some View {
         let done = s.rawValue < step.rawValue || (setup.updating && s != .engine && s != step), on = s == step && !done, bad = on && trouble != nil
         return HStack(spacing: 14) {
-            Tape(stripe: Tape.stripes[s.rawValue]).opacity(done || on ? 1 : 0.45)
+            Tape(stripe: Tape.steps[s.rawValue]).opacity(done || on ? 1 : 0.45)
             VStack(alignment: .leading, spacing: 3) {
                 Text(t("setup.step.\(s)")).font(Look.font(13, bold: true)).foregroundStyle(on ? Look.ink : done ? Look.text : Look.dim)
                 Text(note(s, done: done, on: on, t)).font(Look.font(10.5)).foregroundStyle(on ? Look.ink2 : done ? Look.soft : Look.color(0x8371ad))
@@ -93,7 +93,7 @@ struct SetupView: View {
             return t("setup.note.toolkit")
         case .engine:
             if done { return t("setup.note.engine.done") }
-            if offers { return t("setup.note.engine.new", Release.short) }
+            if offers { return t("setup.note.engine.new", Release.version) }
             guard on else { return t("setup.note.engine") }
             if let trouble { return t(trouble == "start" ? "setup.note.engine.no_start" : "setup.note.engine.stopped") }
             if setup.install == .paused { return t("setup.note.engine.paused") }

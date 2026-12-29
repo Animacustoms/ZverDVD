@@ -80,6 +80,42 @@ pub fn mesh_looping_over_the_primitive(z: f32, options: Options) -> Result<HostS
     mesh_built(z, false, false, Primitive::InLoop, options)
 }
 
+/// [`mesh_with_a_primitive_on_either_side`] in groups of `THREADS`, more than
+/// one wave: thread `t` is the group's, and the vertices of wave `t / 32` lie
+/// that many times [`WAVE_APART`] to the right. (The primitives of every wave
+/// name the first wave's vertices 1 and 2.) For the form that leaves out
+/// thread groups (`Options::mesh_pull_cull` 3), whose waves must agree.
+pub fn wide_mesh_with_a_primitive_on_either_side<const THREADS: u32>(z: f32, options: Options) -> Result<HostShader, ShaderError> {
+    mesh_of_threads(z, THREADS, false, false, Primitive::EitherSide, options)
+}
+
+/// [`mesh_looping_over_the_primitive`], as
+/// [`wide_mesh_with_a_primitive_on_either_side`].
+pub fn wide_mesh_looping_over_the_primitive<const THREADS: u32>(z: f32, options: Options) -> Result<HostShader, ShaderError> {
+    mesh_of_threads(z, THREADS, false, false, Primitive::InLoop, options)
+}
+
+/// The ways round a primitive's export, each in groups of `threads` as
+/// [`wide_mesh_with_a_primitive_on_either_side`] has them (32: the programs
+/// of [`MESH_THREADS`] themselves), with a name.
+#[cfg(test)]
+pub(crate) fn meshes_of_all_ways(z: f32, threads: u32, options: Options) -> Vec<(&'static str, Result<HostShader, ShaderError>)> {
+    [
+        ("all", Primitive::All),
+        ("a branch", Primitive::Branch),
+        ("a guard", Primitive::Guard),
+        ("either side", Primitive::EitherSide),
+        ("a far branch", Primitive::FarBranch),
+        ("after a loop", Primitive::AfterLoop),
+        ("in a loop", Primitive::InLoop),
+    ]
+    .map(|(name, primitive)| (name, mesh_of_threads(z, threads, false, false, primitive, options)))
+    .into()
+}
+
+/// How far to the right of the wave before it a wave of a wide mesh lies.
+pub const WAVE_APART: f32 = 0.75;
+
 /// What is round the primitive's export of a [`mesh_built`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Primitive {
@@ -98,6 +134,11 @@ fn mesh_of(z: f32, shared: bool, options: Options) -> Result<HostShader, ShaderE
 }
 
 fn mesh_built(z: f32, shared: bool, halves: bool, primitive: Primitive, options: Options) -> Result<HostShader, ShaderError> {
+    mesh_of_threads(z, MESH_THREADS, shared, halves, primitive, options)
+}
+
+fn mesh_of_threads(z: f32, threads: u32, shared: bool, halves: bool, primitive: Primitive, options: Options) -> Result<HostShader, ShaderError> {
+    assert!(threads.is_power_of_two() && (32..=128).contains(&threads));
     // The vertex's y: `s10 + s8 * v3`, or `s10 + v14` with `v14 = s8 * t`.
     let y: &[u32] = if shared {
         &[
@@ -111,11 +152,33 @@ fn mesh_built(z: f32, shared: bool, halves: bool, primitive: Primitive, options:
             0x0610_100A, // v_add_f32 v8, s10, v8
         ]
     };
+    // The thread: its lane, and in a wide mesh 32 for each wave before its.
+    let thread: &[u32] = if threads == 32 {
+        &[
+            0xD765_0001, // v_mbcnt_lo_u32_b32 v1, -1, 0
+            0x0001_00C1,
+        ]
+    } else {
+        &[
+            0x900D_9303, // s_lshr_b32 s13, s3, 19: the wave's number (bits 24-27) times 32
+            0xD765_0001, // v_mbcnt_lo_u32_b32 v1, -1, s13
+            0x0000_1AC1,
+        ]
+    };
+    let step = (WAVE_APART / 32.0).to_bits();
+    let apart: &[u32] = if threads == 32 {
+        &[]
+    } else {
+        &[
+            0x7E1E_0C0D, // v_cvt_f32_u32 v15, s13
+            0x101E_1EFF, // v_mul_f32 v15, step, v15
+            step,
+            0x0608_090F, // v_add_f32 v4, v15, v4
+        ]
+    };
     let head = [
-        0xD765_0001u32, // v_mbcnt_lo_u32_b32 v1, -1, 0
-        0x0001_00C1,
-        0x7E04_0505, // v_readfirstlane_b32 s2, v5: the group times the stride
-        0x9002_8502, // s_lshr_b32 s2, s2, 5
+        0x7E04_0505u32, // v_readfirstlane_b32 s2, v5: the group times the stride
+        0x9002_8002 | threads.trailing_zeros() << 8, // s_lshr_b32 s2, s2, 5 (6, 7)
         0x3604_0281, // v_and_b32 v2, 1, v1
         0x3606_0282, // v_and_b32 v3, 2, v1
         0x7E04_0D02, // v_cvt_f32_u32 v2, v2
@@ -206,7 +269,7 @@ fn mesh_built(z: f32, shared: bool, halves: bool, primitive: Primitive, options:
         0x0706_0804,
         0xBF81_0000, // s_endpgm
     ];
-    let words: Vec<u32> = head.iter().chain(y).chain(&tail).chain(prim).chain(&end).copied().collect();
+    let words: Vec<u32> = thread.iter().chain(&head).chain(apart).chain(y).chain(&tail).chain(prim).chain(&end).copied().collect();
     let native = NativeProgram {
         stage: HwStage::Ms,
         wave64: false,
@@ -216,9 +279,9 @@ fn mesh_built(z: f32, shared: bool, halves: bool, primitive: Primitive, options:
         io: StageIo::Ms(MeshIo {
             outputs: vec![VsOutput { usage: Usage::Generic, row: 1, param: 0, fp16: halves, pack2: false }],
             clip_cntl: 0,
-            threads: MESH_THREADS,
-            max_vertices: MESH_THREADS,
-            max_primitives: MESH_THREADS,
+            threads,
+            max_vertices: threads,
+            max_primitives: threads,
             topology: 2,
             lds_bytes: 0,
         }),
@@ -1099,6 +1162,91 @@ pub fn rectangles(by_itself: bool) -> Vec<u8> {
     }
     let args = [s.m.i32(2), s.m.i32(0), s.m.i8(0), n];
     s.op(b, "storeOutput.i32", Attr::NoUnwind, s.t.void, 5, &args);
+    s.m.terminate(b, Term::Ret);
+    s.finish()
+}
+
+/// A console pixel program that writes 0.25 to all four channels of its one
+/// colour and reads nothing, not its place either (`Options::quad_mask`).
+pub fn quarter_pixel(options: Options) -> Result<HostShader, ShaderError> {
+    let words = [
+        0x7E00_02FFu32,
+        0x3E80_0000, // v_mov_b32 v0, 0.25
+        0xF800_180F,
+        0x0000_0000, // exp mrt0, v0, v0, v0, v0 done vm
+        0xBF81_0000, // s_endpgm
+    ];
+    small_pixel(&words, vec![], 0, &[], options)
+}
+
+/// A console pixel program of `words` with one colour, without resources.
+fn small_pixel(
+    words: &[u32],
+    inputs: Vec<crate::native::PsInput>,
+    input_addr: u32,
+    signature: &[SigElement],
+    options: Options,
+) -> Result<HostShader, ShaderError> {
+    let native = NativeProgram {
+        stage: HwStage::Ps,
+        wave64: false,
+        vgprs: 8,
+        layout: vec![],
+        used: vec![],
+        io: StageIo::Ps { inputs, input_addr, db_shader_control: 0, patches: vec![] },
+        code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
+    };
+    let target = SigElement { kind: 16, interp: 0, ..element("SV_Target", 16, 0, 0) };
+    let (isg1, osg1) = (container::signature(signature, true), container::signature(&[target], false));
+    let bytes = crate::dxbc::build(&[(FourCC::ISG1, &isg1), (FourCC::OSG1, &osg1)]);
+    let c = Container::parse(&bytes)?;
+    let p = ir::build(&native.patched_code(), native.wave64, native.vgprs)?;
+    let st = structure::structure(&p)?;
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st))?;
+    let io = io::raise(&p, &native)?;
+    emit_with(&c, &native, &p, &st, &io, &res, options)
+}
+
+/// A console pixel program that writes the first channel of an attribute in
+/// input register `row` to all four channels of its one colour; its own
+/// signature has no place (`Options::quad_mask` adds one).
+pub fn attribute_pixel(row: u8, options: Options) -> Result<HostShader, ShaderError> {
+    let words = [
+        0xC808_0000u32, // v_interp_p1_f32 v2, v0, attr0.x
+        0xC809_0001,    // v_interp_p2_f32 v2, v1, attr0.x
+        0xF800_180F,
+        0x0202_0202, // exp mrt0, v2, v2, v2, v2 done vm
+        0xBF81_0000, // s_endpgm
+    ];
+    let input = crate::native::PsInput { usage: Usage::Generic, row, mask: 1, attr: 0, flat: false, fp16: false, pack2: false, row2: 0 };
+    small_pixel(&words, vec![input], 1 << 1, &[SigElement { usage: 0, ..element("TEXCOORD", 0, 0, u32::from(row)) }], options)
+}
+
+/// The container of a vertex program of one triangle over the whole target
+/// at depth 0, whose attribute goes from 0 at its left to 1 at its right in
+/// all four channels, in register `row` (0 or 1); its place is in the other.
+pub fn attribute_vertex(row: u32) -> Vec<u8> {
+    let mut s = Shader::new(false);
+    s.inputs.push(system("SV_VertexID", 1, 0));
+    let (place, attribute) = (element("SV_Position", 3, 4, 1 - row), element("TEXCOORD", 0, 2, row));
+    s.outputs = if row == 0 { vec![attribute, place] } else { vec![place, attribute] };
+    let b = s.entry;
+    let args = [s.m.i32(0), s.m.i32(0), s.m.i8(0), s.m.undef(s.t.i32)];
+    let n = s.op(b, "loadInput.i32", Attr::ReadNone, s.t.i32, 4, &args);
+    // (-1, 1), (3, 1), (-1, -3).
+    let mut at = |k: u32, there: f32, else_: f32| {
+        let [k, there, else_] = [s.m.i32(k), s.m.f32(there.to_bits()), s.m.f32(else_.to_bits())];
+        let is = s.m.cmp(b, super::bitcode::pred::EQ, n, k);
+        s.m.select(b, is, there, else_)
+    };
+    let (x, y, across) = (at(1, 3.0, -1.0), at(2, -3.0, 1.0), at(1, 2.0, 0.0));
+    let (zero, one) = (s.m.f32(0), s.m.f32(1.0f32.to_bits()));
+    for (id, values) in [(1 - row, [x, y, zero, one]), (row, [across; 4])] {
+        for (c, v) in values.into_iter().enumerate() {
+            let args = [s.m.i32(id), s.m.i32(0), s.m.i8(c as u8), v];
+            s.op(b, "storeOutput.f32", Attr::NoUnwind, s.t.void, 5, &args);
+        }
+    }
     s.m.terminate(b, Term::Ret);
     s.finish()
 }

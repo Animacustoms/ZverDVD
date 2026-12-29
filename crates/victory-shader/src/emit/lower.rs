@@ -36,6 +36,7 @@ mod exchange;
 mod f64_cvt;
 mod f64_sum;
 mod fast_math;
+mod first_active;
 mod float_readers;
 mod halves;
 mod host16;
@@ -45,7 +46,9 @@ pub(crate) mod lds_order;
 pub(crate) mod lds_rounds;
 mod mac;
 pub(crate) mod mesh;
+mod pull_groups;
 mod pull_once;
+pub(crate) mod quad_mask;
 mod quad_swap;
 mod thread_counts;
 mod together;
@@ -471,6 +474,9 @@ struct Lower<'a> {
     /// Mac (`Mac::mesh_pull_once`): the thread's primitive on its way to its
     /// one store ([`Lower::pull_once_begin`]).
     pull_once: Option<pull_once::Once>,
+    /// Mac (`Mac::mesh_pull_cull` 3 and 4): what the thread exports, on its
+    /// way to the program's end ([`Lower::pull_groups_begin`]).
+    pull_groups: Option<pull_groups::Held>,
     user_reads: BTreeMap<u32, UserData>,
     /// Mac (prep115, with `Mac::host_read_marks`): the read marks written
     /// last, by heap index, and the block the code went on in after each
@@ -522,6 +528,8 @@ struct Lower<'a> {
     uav_handle: bool,
     /// Pixel: `dx.op.discard` was emitted.
     has_discard: bool,
+    /// Pixel: the program itself discards lanes (not the host's mask, `quad_mask`, nor the loop limit).
+    own_discard: bool,
     /// src0 of the current instruction as DPP fetched it.
     src0: Option<V>,
     /// Compute code that reads other lanes: thread ids follow the host
@@ -1201,6 +1209,7 @@ impl<'a> Lower<'a> {
             pull_cull: None,
             pull_cull_end: None,
             pull_once: None,
+            pull_groups: None,
             read_marked: Vec::new(),
             user_reads: BTreeMap::new(),
             root_views: Map::default(),
@@ -1230,6 +1239,7 @@ impl<'a> Lower<'a> {
             heap: [false; 2],
             uav_handle: false,
             has_discard: false,
+            own_discard: false,
             src0: None,
             console_lanes,
             halves,
@@ -1241,6 +1251,8 @@ impl<'a> Lower<'a> {
             level: 0,
             alike: if halves {
                 computed_alike.unwrap_or_else(|| halves::lane_uniform(x))
+            } else if first_active::wanted(x) {
+                halves::lane_uniform(x)
             } else {
                 HashSet::new()
             },
@@ -1957,6 +1969,8 @@ impl<'a> Lower<'a> {
         }
         self.find_sections();
         self.inputs()?;
+        // Mac (`Options::quad_mask`): the pixels a fade leaves out go first.
+        self.fade_mask().map_err(|w| unsupported(0, w))?;
         // Mac (`Options::thread_counts`): EXEC on entry is the lanes a
         // dispatch counted in threads launches.
         if p.thread_counts {
@@ -1994,6 +2008,7 @@ impl<'a> Lower<'a> {
                 self.vals.insert(phi.value, val);
             }
             self.pull_once_enter(b, &preds);
+            self.pull_groups_enter(b, &preds);
             let mut i = 0;
             self.mode16 = self.round16[b];
             while i < p.blocks[b].insts.len() {
@@ -2007,6 +2022,7 @@ impl<'a> Lower<'a> {
                     self.s
                         .op(at, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
                     self.has_discard = true;
+                    self.own_discard = true;
                 }
                 if self.split_barriers.contains(&(b, i)) {
                     self.split_barrier();
@@ -2031,9 +2047,11 @@ impl<'a> Lower<'a> {
             self.tail[b] = Some(self.cur);
             self.level = self.cur;
             self.pull_once_leave(b);
+            self.pull_groups_leave(b);
             self.exit(b)?;
         }
         self.pull_once_fill();
+        self.pull_groups_fill().map_err(|w| unsupported(0, w))?;
         self.fill_phis()?;
         self.place_read_marks();
         self.early_depth_flag();
@@ -2048,8 +2066,7 @@ impl<'a> Lower<'a> {
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
         let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
-        let root_srv_bytes = self
-            .root_srv_reads
+        let root_srv_bytes = std::mem::take(&mut self.root_srv_reads)
             .into_iter()
             .filter_map(|(slot, end)| end.map(|end| (slot, end)))
             .collect();
@@ -2073,6 +2090,7 @@ impl<'a> Lower<'a> {
         {
             self.s.flags |= flags::EARLY_DEPTH_STENCIL;
         }
+        self.fade_mask_depth().map_err(|w| unsupported(0, w))?;
         #[cfg(test)]
         let raw_loads = {
             let (m, name) = (&self.s.m, "dx.op.rawBufferLoad.f32");
@@ -8247,6 +8265,11 @@ impl<'a> Lower<'a> {
                     self.same_half(halves::FIRST_ACROSS)?;
                 }
                 let a = s(self, 0)?;
+                // Mac (`Mac::first_active`): under a narrowed EXEC, the first
+                // lane still on.
+                if let Some(r) = self.first_active_lane(inst, a) {
+                    return int(self, r);
+                }
                 // shortcut: without console lanes, the first lane of the host
                 // wave (whose waves are the driver's choice): the console's
                 // where the value is the same in every lane, what the compiler
@@ -10585,6 +10608,7 @@ impl<'a> Lower<'a> {
             }
             let t = self.s.m.bool(true);
             let kill = self.s.m.bin(c, Bin::Xor, g, t);
+            self.own_discard = true;
             self.s
                 .op(c, "discard", Attr::NoUnwind, self.s.t.void, 82, &[kill]);
         }
@@ -10724,7 +10748,8 @@ impl<'a> Lower<'a> {
             return Err("a 16-bit output the stage data does not mark");
         }
         // A mesh lane writes its own vertex or primitive, where it exports.
-        let at = if mesh {
+        // (Mac, `Mac::mesh_pull_cull` 3: it keeps them instead, `pull_groups`.)
+        let at = if mesh && self.pull_groups.is_none() {
             self.begin_guarded(guard)
         } else {
             None
@@ -10794,9 +10819,13 @@ impl<'a> Lower<'a> {
         ready.sort_by_key(|&(id, col, ..)| (id, col));
         if pull {
             let stores: Vec<(usize, u8, V)> = ready.iter().map(|&(id, col, _, x)| (id, col, x)).collect();
-            // Mac (`Mac::mesh_pull_cull`): its position also to the group's memory.
-            self.pull_cull_position(&stores);
-            self.pull_vertex(&stores)?;
+            if self.pull_groups.is_some() {
+                self.pull_groups_vertex(&stores, guard);
+            } else {
+                // Mac (`Mac::mesh_pull_cull`): its position also to the group's memory.
+                self.pull_cull_position(&stores);
+                self.pull_vertex(&stores)?;
+            }
             ready.clear();
         }
         for (id, col, suffix, x) in ready {
@@ -10829,6 +10858,11 @@ impl<'a> Lower<'a> {
     fn emit_indices(&mut self, e: &Export, guard: Option<V>) -> Result<(), Why> {
         let v = e.values[0].ok_or("a primitive export without its indices")?;
         let x = self.i32_of(v)?;
+        if self.pull_groups.is_some() {
+            // Mac (`Mac::mesh_pull_cull` 3): stored at the program's end.
+            self.pull_groups_primitive(x, guard);
+            return Ok(());
+        }
         if self.pull_once.is_some() {
             // Mac (`Mac::mesh_pull_once`): stored past the last export.
             self.pull_once_export(x, guard);
@@ -11038,7 +11072,7 @@ impl<'a> Lower<'a> {
         let term = match self.x.st.exits[b] {
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
                 let ok = self.count_iteration(t, pred::IULT);
-                let abort = match self.pull_once_abort(b) {
+                let abort = match self.pull_once_abort(b).or_else(|| self.pull_groups_abort()) {
                     Some(abort) => abort,
                     None => self.abort_block(),
                 };
@@ -11125,11 +11159,14 @@ impl<'a> Lower<'a> {
                 if self.s.pixel && !self.exported[b] && !self.has_done_export(b) {
                     // A lane leaving without its final export was killed.
                     let t = self.s.m.bool(true);
+                    self.own_discard = true;
                     self.s
                         .op(self.cur, "discard", Attr::NoUnwind, self.s.t.void, 82, &[t]);
                 }
                 self.pull_once_end(b);
-                if self.pull_cull.is_some() {
+                if let Some(end) = self.pull_groups_exit() {
+                    end
+                } else if self.pull_cull.is_some() {
                     // Mac (`Mac::mesh_pull_cull`): through the one end.
                     Term::Br(self.pull_cull_end())
                 } else {

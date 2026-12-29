@@ -136,8 +136,34 @@
 //!   `record_fixed_alone`: the same for the recording threads, and our
 //!   DirectStorage workers stay at 36, as under `record_high`.
 //!
-//! Nothing here runs streaming below where it was: a slower stream shows as
-//! models and buildings loading late, a loss of quality.
+//! - mac: `VICTORY_HEAP_SYNC_PRIORITY=high` (a switch of its own, off by
+//!   default; with a mode that has the pool, else it is said and does
+//!   nothing): the threads of rayon's global pool run highest (40 on macOS),
+//!   not above normal (36). They help with the heap sync, whose caller, the
+//!   title's thread that submits, waits at the end for the shares they took:
+//!   about 1 ms a frame, the longest 8 to 15 (28 December). Level with the
+//!   title's own pool and the DirectStorage workers, under the recording
+//!   threads of `record_fixed` (41) and what runs at 63 (the thread that
+//!   presents, the title's mixer). The caller seems to be at 36 itself (a
+//!   review's note, not proved), and so under its helpers: where cores are
+//!   short its own shares may take longer, so the whole sync is what counts.
+//!   The XMA decoder stays at 36, now under the pool too.
+//!
+//! - mac: `VICTORY_DSTORAGE_PRIORITY=normal|below` (28 December; a switch of
+//!   its own, off by default): our DirectStorage workers run at normal (31
+//!   on macOS) or below it (27), whatever the mode says of them. Under
+//!   `record_fixed`, the profile's, they are at 40, level with the title's
+//!   own pool, which macOS lowers for the time it runs (38 to 39 in the
+//!   looks, the workers 46): ten threads that unpack then go before the jobs
+//!   a frame waits for. Both levels are under the XMA decoder's 36 too. With
+//!   `VICTORY_METAL_AB=read` (and a mode that takes it) half A has them as
+//!   without the switch and half B at its level. The two threads of
+//!   `VICTORY_DSTORAGE_UNPACK_PRIORITY` and the burst workers are not among
+//!   them.
+//!
+//! But for that last switch nothing here runs streaming below where it was:
+//! a slower stream shows as models and buildings loading late, a loss of
+//! quality. With it that is what to look at first ("dstorage lag").
 
 #![allow(non_snake_case)]
 
@@ -240,6 +266,57 @@ fn worker_level(mode: Mode, lifted: bool) -> i32 {
     if mode.reads && lifted { HIGHEST } else { ABOVE_NORMAL }
 }
 
+/// Whether `VICTORY_HEAP_SYNC_PRIORITY`'s value asks for highest.
+fn pool_high_named(value: Option<&str>) -> bool {
+    value.map(str::trim) == Some("high")
+}
+
+/// The priority a thread of rayon's global pool runs at where the mode lifts
+/// it: above normal, and with `VICTORY_HEAP_SYNC_PRIORITY=high` highest.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn pool_level(high: bool) -> i32 {
+    if high { HIGHEST } else { ABOVE_NORMAL }
+}
+
+/// `VICTORY_DSTORAGE_PRIORITY`'s value as the level it asks for; `Err`: not a value of its.
+fn read_priority_named(value: Option<&str>) -> Result<Option<i32>, ()> {
+    match value.map(str::trim) {
+        None | Some("" | "0") => Ok(None),
+        Some("normal") => Ok(Some(NORMAL)),
+        Some("below") => Ok(Some(BELOW_NORMAL)),
+        Some(_) => Err(()),
+    }
+}
+
+/// [`read_priority_named`] of the run, read once.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn read_priority() -> Option<i32> {
+    static LEVEL: OnceLock<Option<i32>> = OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let value = std::env::var("VICTORY_DSTORAGE_PRIORITY").ok();
+        let level = read_priority_named(value.as_deref()).unwrap_or_else(|()| {
+            tracing::warn!("VICTORY_DSTORAGE_PRIORITY={}: neither normal nor below; off", value.as_deref().unwrap_or_default());
+            None
+        });
+        if let Some(level) = level {
+            tracing::info!("VICTORY_DSTORAGE_PRIORITY: the DirectStorage workers run at {level}, on macOS {}", mac_base(level));
+        }
+        level
+    })
+}
+
+/// [`worker_level`], with `asked` (`VICTORY_DSTORAGE_PRIORITY`): that level in
+/// half B, or always without halves, and in half A what the mode gives them
+/// where nothing is asked and nothing turns.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn read_level(mode: Mode, lifted: bool, asked: Option<i32>) -> i32 {
+    match asked {
+        Some(level) if lifted => level,
+        Some(_) => worker_level(mode, true),
+        None => worker_level(mode, lifted),
+    }
+}
+
 /// Whether the DirectStorage workers turn with the halves
 /// (`VICTORY_METAL_AB=read` with `record_high_read`).
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -261,12 +338,14 @@ pub(crate) fn read_halves() -> bool {
 }
 
 /// The base priority macOS has for a thread given `priority` (the three that
-/// recording threads are given; Wine's server's formula, the module's head).
+/// recording threads are given, and below normal; Wine's server's formula, the
+/// module's head).
 #[cfg_attr(not(windows), allow(dead_code))]
 fn mac_base(priority: i32) -> u32 {
     match priority {
         HIGHEST => 40,
         ABOVE_NORMAL => 36,
+        BELOW_NORMAL => 27,
         _ => 31,
     }
 }
@@ -368,6 +447,9 @@ pub(crate) fn mode() -> Mode {
                  fixed = the recording threads at macOS's 41, not timeshared, not at 40 (by halves: 40 in half A, 41 in half B)"
             );
         }
+        if !mode.pool && pool_high_named(std::env::var("VICTORY_HEAP_SYNC_PRIORITY").ok().as_deref()) {
+            tracing::warn!("VICTORY_HEAP_SYNC_PRIORITY=high does nothing: VICTORY_THREAD_PRIORITY does not lift rayon's pool (record_fixed and record_high do)");
+        }
         #[cfg(windows)]
         if mode.record {
             victory_gpu::on_title_recording(host::recording);
@@ -385,7 +467,7 @@ pub(crate) fn mode() -> Mode {
         static LIFTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         // (A load first: the flag is written once, not at every asking of the mode.)
         if !LIFTED.load(std::sync::atomic::Ordering::Relaxed) && !LIFTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
-            host::raise_pool();
+            host::raise_pool(pool_high_named(std::env::var("VICTORY_HEAP_SYNC_PRIORITY").ok().as_deref()));
         }
     }
     mode
@@ -485,7 +567,8 @@ fn half_words(halves: &Halves) -> String {
 
 /// Whether the title's priorities pass through us.
 pub(crate) fn bound() -> bool {
-    mode().title || mode().log || mode().record || title_idle().is_some()
+    // (`VICTORY_POOL_PRIORITY`: for what the title asks of its pool, [`title_highest`].)
+    mode().title || mode().log || mode().record || title_idle().is_some() || super::pool_fixed::on()
 }
 
 /// mac (`VICTORY_TITLE_IDLE=normal|above`, off by default): every thread the
@@ -578,12 +661,24 @@ pub(super) fn held_fixed() -> bool {
     mode().fixed && host::held_fixed()
 }
 
+/// mac (`super::pool_fixed`): whether the title set the calling thread to
+/// highest, no lift of ours is on it, and it is at highest now (a number
+/// given to a new thread since is not at it).
+#[cfg(windows)]
+pub(super) fn title_highest() -> bool {
+    host::title_highest()
+}
+
 /// A DirectStorage worker starting: raised under `title_ds` and `ds`, and
-/// under `record_feed` and `record_all` (and said in their line).
+/// under `record_feed` and `record_all` (and said in their line); with
+/// `VICTORY_DSTORAGE_PRIORITY` at the level it names.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn dstorage_worker() {
     let mode = mode();
-    if mode.streaming {
+    if let Some(level) = read_priority().filter(|_| !mode.reads) {
+        // (`VICTORY_DSTORAGE_PRIORITY` where no halves can turn them: at its level from here on.)
+        host::set_reading(level, mode.feed);
+    } else if mode.streaming {
         host::raise_current();
     } else if mode.feed {
         if mode.reads {
@@ -640,7 +735,7 @@ mod host {
 
     use super::{
         ABOVE_NORMAL, HIGHEST, Halves, IDLE, LOWEST, Levels, Mode, NORMAL, given_in, half_level_words, half_words, halves, level_words, mac_base, mode, read_back,
-        record_level, record_mac, value_name, worker_level,
+        read_level, read_priority, record_level, record_mac, value_name,
     };
 
     /// What a thread is listed for.
@@ -783,6 +878,13 @@ mod host {
         // SAFETY: no arguments.
         let id = unsafe { GetCurrentThreadId() };
         lifted().iter().any(|t| t.id == id && t.handle != 0 && t.port.as_ref().is_some_and(|(_, fixed)| *fixed))
+    }
+
+    /// [`super::title_highest`].
+    pub(super) fn title_highest() -> bool {
+        // SAFETY: plain queries of the calling thread.
+        let (id, has) = unsafe { (GetCurrentThreadId(), get(GetCurrentThread())) };
+        has == HIGHEST && ask_of().get(&id).is_some_and(|&(_, given)| given == HIGHEST) && !lifted().iter().any(|t| t.id == id)
     }
 
     /// Whether a thread the title asks `asked` for is lifted now: in half B
@@ -1185,9 +1287,21 @@ mod host {
     }
 
     /// `record_feed_pool`, `record_all_pool`: every thread of rayon's global
-    /// pool runs above normal, and is in the line as "rayon".
-    pub(super) fn raise_pool() {
-        victory_gpu::pool_threads(|| raise_ours("rayon"));
+    /// pool runs above normal, and is in the line as "rayon". `high`
+    /// (`VICTORY_HEAP_SYNC_PRIORITY=high`): highest, and a line for each says
+    /// what it had and has as macOS has it.
+    pub(super) fn raise_pool(high: bool) {
+        victory_gpu::pool_threads(|| {
+            let before = victory_gpu::metal_thread_mac_priority();
+            let raised = raise_to("rayon", super::pool_level(high));
+            if high {
+                // SAFETY: a plain query.
+                let id = unsafe { GetCurrentThreadId() };
+                let mac = |p: Option<[u32; 2]>| p.map_or_else(|| "not known".to_owned(), |[base, _]| base.to_string());
+                let after = mac(victory_gpu::metal_thread_mac_priority());
+                tracing::info!(raised, "VICTORY_HEAP_SYNC_PRIORITY=high: the heap sync's helper rayon {id}, on macOS from {} to {after}", mac(before));
+            }
+        });
     }
 
     /// The pool's threads read their priority as macOS has it again (the
@@ -1206,14 +1320,34 @@ mod host {
     /// `record_feed`: the calling thread, one of ours (`part`), runs above
     /// normal from its start on, and is said in the line.
     pub(super) fn raise_ours(part: &'static str) {
+        raise_to(part, ABOVE_NORMAL);
+    }
+
+    /// `VICTORY_DSTORAGE_PRIORITY`: the calling DirectStorage worker runs at `level` from its start on; `listed`: and is
+    /// in the line of the mode that has one.
+    pub(super) fn set_reading(level: i32, listed: bool) {
+        if listed {
+            raise_to("dstorage", level);
+        } else {
+            // SAFETY: a plain call on our own thread.
+            let ok = unsafe { set(GetCurrentThread(), level) };
+            if ok == 0 {
+                tracing::warn!("VICTORY_DSTORAGE_PRIORITY: a DirectStorage worker's priority was not set");
+            }
+        }
+    }
+
+    /// [`raise_ours`] to `level`; whether it was set.
+    fn raise_to(part: &'static str, level: i32) -> bool {
         // SAFETY: plain calls on our own thread.
-        let (ok, id) = unsafe { (set(GetCurrentThread(), ABOVE_NORMAL), GetCurrentThreadId()) };
+        let (ok, id) = unsafe { (set(GetCurrentThread(), level), GetCurrentThreadId()) };
         if ok == 0 {
             tracing::warn!(part, "VICTORY_THREAD_PRIORITY: a thread of ours was not raised");
-            return;
+            return false;
         }
         OURS.lock().unwrap_or_else(|e| e.into_inner()).push((part, id, victory_gpu::metal_thread_mac_priority()));
         record_line();
+        true
     }
 
     /// The calling thread, `part`, to highest; a line with what it had and
@@ -1265,7 +1399,7 @@ mod host {
         // (Under the lock: a turn of the halves is either before this or sees the worker.)
         let half_b = !by_halves || victory_gpu::ab_half_b();
         // SAFETY: a plain call on our own thread.
-        if unsafe { set(GetCurrentThread(), worker_level(mode(), half_b)) } == 0 {
+        if unsafe { set(GetCurrentThread(), read_level(mode(), half_b, read_priority())) } == 0 {
             tracing::warn!("VICTORY_THREAD_PRIORITY=record_high_read: a DirectStorage worker was not raised");
             return;
         }
@@ -1292,7 +1426,7 @@ mod host {
         list.0 = half_b;
         for worker in &list.1 {
             // SAFETY: a handle of ours to a thread that does not end.
-            if unsafe { set(worker.handle as *mut c_void, worker_level(mode(), half_b)) } == 0 {
+            if unsafe { set(worker.handle as *mut c_void, read_level(mode(), half_b, read_priority())) } == 0 {
                 static REFUSED: AtomicU32 = AtomicU32::new(0);
                 if REFUSED.fetch_add(1, Ordering::Relaxed) < 8 {
                     tracing::warn!(thread = worker.id, half_b, "VICTORY_METAL_AB=read: the system refused a DirectStorage worker's turn; it keeps its priority");
@@ -1307,7 +1441,7 @@ mod host {
         let mut list = workers();
         let half_b = list.0;
         if let Some(worker) = list.1.iter_mut().find(|w| w.id == id) {
-            worker.by_half[usize::from(half_b)].read(victory_gpu::metal_thread_mac_priority(), mac_base(worker_level(mode(), half_b)));
+            worker.by_half[usize::from(half_b)].read(victory_gpu::metal_thread_mac_priority(), mac_base(read_level(mode(), half_b, read_priority())));
         }
     }
 
@@ -1385,7 +1519,7 @@ mod host {
                     }
                     if super::read_halves() {
                         let levels = workers().1.iter_mut().map(|w| (w.id, std::mem::take(&mut w.by_half))).collect();
-                        words += &half_level_words("dstorage workers", [false, true].map(|b| mac_base(worker_level(mode(), b))), levels);
+                        words += &half_level_words("dstorage workers", [false, true].map(|b| mac_base(read_level(mode(), b, read_priority()))), levels);
                     }
                     if mode().fixed {
                         let [again, refused] = SET_AGAIN.each_ref().map(|n| n.swap(0, Ordering::Relaxed));
@@ -1558,6 +1692,8 @@ mod host {
     #[allow(dead_code)]
     pub(super) fn raise_worker() {}
 
+    pub(super) fn set_reading(_: i32, _: bool) {}
+
     #[allow(dead_code)]
     pub(super) fn raise_unpack(_: &'static str) -> bool {
         false
@@ -1579,6 +1715,44 @@ mod tests {
         }
         let record = parse(Some("record_all_pool"));
         assert_eq!((given_in(record, IDLE, true), read_back(ABOVE_NORMAL, Some(IDLE))), (IDLE, ABOVE_NORMAL));
+    }
+
+    /// mac (`VICTORY_DSTORAGE_PRIORITY`): the two levels it has, both under
+    /// the XMA decoder's; half A as without it; unset, nothing differs.
+    #[test]
+    fn the_workers_go_below_only_when_asked() {
+        for off in [None, Some(""), Some("0")] {
+            assert_eq!(read_priority_named(off), Ok(None), "{off:?}");
+        }
+        for (value, level, mac) in [("normal", NORMAL, 31), (" below ", BELOW_NORMAL, 27)] {
+            assert_eq!(read_priority_named(Some(value)), Ok(Some(level)));
+            assert_eq!(mac_base(level), mac);
+            assert!(mac < mac_base(ABOVE_NORMAL));
+            let fixed = parse(Some("record_fixed"));
+            assert_eq!([false, true].map(|b| read_level(fixed, b, Some(level))), [HIGHEST, level]);
+            assert_eq!([false, true].map(|b| read_level(parse(Some("record_high")), b, Some(level))), [ABOVE_NORMAL, level]);
+        }
+        for bad in ["1", "27", "high"] {
+            assert_eq!(read_priority_named(Some(bad)), Err(()), "{bad}");
+        }
+        for mode in ["record_fixed", "record_high_read", "record_high"].map(|m| parse(Some(m))) {
+            for b in [false, true] {
+                assert_eq!(read_level(mode, b, None), worker_level(mode, b));
+            }
+        }
+    }
+
+    /// mac (`VICTORY_HEAP_SYNC_PRIORITY`): `high` alone lifts the pool to
+    /// highest; without it the pool is where it was, and `record_fixed`, the
+    /// profile's, has a pool to lift.
+    #[test]
+    fn the_pool_is_highest_only_when_asked() {
+        assert!(pool_high_named(Some("high")) && pool_high_named(Some(" high ")));
+        for off in [None, Some(""), Some("0"), Some("1"), Some("highest")] {
+            assert!(!pool_high_named(off), "{off:?}");
+        }
+        assert_eq!((pool_level(false), pool_level(true)), (ABOVE_NORMAL, HIGHEST));
+        assert!(parse(Some("record_fixed")).pool && !parse(Some("record")).pool);
     }
 
     #[test]
@@ -1892,7 +2066,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(200));
         for half_b in [true, false, true, false] {
             host::turn_workers(half_b);
-            wake.send(if half_b || !by_halves { HIGHEST } else { ABOVE_NORMAL }).unwrap();
+            wake.send(read_level(mode(), half_b, read_priority())).unwrap();
             said.recv().unwrap();
         }
         drop(wake);
@@ -1938,12 +2112,12 @@ mod tests {
         }
         // SAFETY: a plain query.
         let id = unsafe { GetCurrentThreadId() };
-        for priority in [HIGHEST, ABOVE_NORMAL, NORMAL] {
+        for priority in [HIGHEST, ABOVE_NORMAL, BELOW_NORMAL, NORMAL] {
             // SAFETY: the pseudo-handle of this thread.
             assert_ne!(unsafe { SetThreadPriority(GetCurrentThread(), priority) }, 0);
             assert_eq!(victory_gpu::metal_thread_mac_priority().map(|m| m[0]), Some(mac_base(priority)), "set by itself to {priority}");
         }
-        for priority in [HIGHEST, ABOVE_NORMAL, HIGHEST, NORMAL] {
+        for priority in [HIGHEST, BELOW_NORMAL, HIGHEST, NORMAL] {
             let ok = std::thread::spawn(move || {
                 // SAFETY: a living thread's number (the test's own, which waits here); closed once.
                 unsafe {

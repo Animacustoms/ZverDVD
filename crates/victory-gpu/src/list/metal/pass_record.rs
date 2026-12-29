@@ -557,6 +557,7 @@ mod tests {
             threads: made.threads,
             depth: 0,
             wire: None,
+            drops: None,
             raster: Default::default(),
             layout,
             stages: vec![(shader, Visibility::All)],

@@ -1,6 +1,6 @@
 # Measurements
 
-How frame rates are measured, and what was measured before Rush Hour became the standard. The current numbers, and the table of all versions, are in the [README](../README.md#frame-rates).
+How frame rates are measured, and what was measured before Rush Hour became the standard. The table of all versions is [below](#all-versions); the current numbers, and the main stages on the way to them, are in the [README](../README.md#frame-rates).
 
 ## How we measure
 
@@ -16,6 +16,36 @@ What we tried, what failed and why — see [docs/PLAYBOOK.md](PLAYBOOK.md).
 ## Earlier measurements
 
 The results of the versions before, back to 6 December. The figures are kept as they were written then; the words "this build" and "the table above" are of their day.
+
+### All versions
+
+Until 20 December the scenes and picture sizes differ from row to row, so those rows show the direction and cannot be compared with one another.
+
+| Date | Output | Scene | fps | GPU ms a frame |
+|---|---|---|---|---|
+| 6–8 Dec | 1280x720 | Standing scene | 7.1 → 16.0 | 139.7 → 60.1 |
+| 10 Dec | 1920x1080 | Standing / driving | 16.3 / 15.1 | 60.7 / 61.9 |
+| 13 Dec | 1920x1080 | Owner's driving, first 20 min, real frames | 15.1 | 61.4 |
+| 13 Dec | 1920x1080 | Prologue cutscenes, real frames | about 17 | 55.3 |
+| 13 Dec | 1920x1080 | Owner's driving with `mvfg` frame generation, on screen | about 29–30 | — |
+| 16 Dec | 1920x1080 | Owner's driving, 4-minute runs, real frames | 15.1–15.8 | 57.9–62.5 |
+| 17 Dec | 1920x1080 | Classic title gameplay, 28 minutes, real frames | 19.5 | 47.8 |
+| 20 Dec | 1920x1080 | Ordinary play, 26 minutes, real frames, no diagnostic switches | 23.6 | 38.5 |
+| 25 Dec, 0.5.0 | 1664x936 | Rush Hour, i just want to play now | 20.5 | 45.6 |
+| 25 Dec, 0.5.0 | 1664x936 | Rush Hour, i just want to play now, the set for 24 GB or less | 21.4 | 43.0 |
+| 25 Dec, 0.5.0 | 1920x1080 | Rush Hour, Max | 19.4 | 48.4 |
+| 25 Dec, 0.5.0 | 1280x720 | Rush Hour, Max | 20.3 | 40.7 |
+| 25 Dec, 0.5.0 | 1280x720 | Rush Hour, Pro | 23.1 | 37.7 |
+| 28 Dec, 0.6.0 | 1664x936 | Rush Hour, Recommended | 23.0 | 40.7 |
+| 28 Dec, 0.6.0 | 1920x1080 | Rush Hour, Ultra (then Quality) | 21.4 | 44.1 |
+| 28 Dec, 0.6.0 | 1664x936 | Rush Hour, Balanced (of 0.6.0) | 24.4 | 38.6 |
+| 28 Dec, 0.6.0 | 1664x936 | Rush Hour, Speed | 25.4 | 36.6 |
+| 28 Dec, 0.6.5 | 1920x1080 | Rush Hour, Balanced | 24.1 | 39.4 |
+| 28 Dec, 0.6.5 | 1920x1080 | Rush Hour, Quality | 23.1 | 41.8 |
+| 28 Dec, 0.6.5 | 1920x1080 | Rush Hour, Ultra | 21.2 | 43.4 |
+| 28 Dec, 0.6.5 | 1664x936 | Rush Hour, Speed | 25.7 | 34.9 |
+
+The 0.6.0 rows were measured with the 30 fps limit, most of them with HDR off, so they are not a direct comparison with 0.6.5.
 
 ### Before Rush Hour
 

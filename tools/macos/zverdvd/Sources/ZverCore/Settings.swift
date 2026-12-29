@@ -52,18 +52,29 @@ public struct Settings: Codable, Equatable, Sendable {
     /// The HDR switch, as chosen: kept while the screen there is now is no HDR one, and not passed then
     /// (`EnvBuilder.build`).
     public var hdr: Bool = false
-    /// "Recommended" (`PlayNow`): what is above, but the folders, is then not passed, and stays.
+    /// "Balanced" (`PlayNow`): what is above, but the folders, is then not passed, and stays.
     public var playNow: Bool = true
-    /// Of the two modes of zverdvd_eco the one drawn smaller, "Speed" (nothing with the other profile).
+    /// "Speed" was chosen, the one mode of zverdvd_eco by itself (nothing with the other profile). Before version 6 there were two of them.
     public var speed: Bool = false
+    /// The console the game is told in the three modes with settings: in "Speed" a Series S whatever is chosen (as a Series X the game draws the whole
+    /// output, and the fastest mode would be a slow one). The choice stays, for "Quality" and "Ultra". ("Balanced" passes none at all.)
+    public var consoleTold: String { (speed && profile == ScriptProfile.ecoName) || console.isEmpty ? "series-s" : console }
+    /// Of the two modes of zverdvd the one with nothing over it, "Ultra" (nothing with the other profile). Who had chosen "Quality" in
+    /// 0.6.0 or before has no such line, and stays with "Quality".
+    public var ultra: Bool = false
     /// The mode was chosen in Advanced: it stays on a Mac the main window does not offer it to (`MacLevel`).
     public var modeByHand: Bool = false
-    /// HDR in that mode: its own choice, on unless turned off.
-    public var playHDR: Bool = true
-    /// Generated frames in that mode: its own choice too, on unless turned off.
-    public var playFrameGen: Bool = true
+    /// HDR in "Balanced": its own choice, off unless turned on.
+    public var playHDR: Bool = false
+    /// Generated frames in that mode: its own choice too, off unless turned on (the owner's decision of 28 December 2026: each
+    /// player decides).
+    public var playFrameGen: Bool = false
+    /// The output in that mode, one of `PlayNow.outputs`; empty: the mode's own.
+    public var playOutput: String = ""
     /// Generated frames in the other modes.
     public var frameGen: Bool = false
+    /// The version whose shaders are built for the most part: one long run of it has been (`LauncherModel.isNew`).
+    public var settled: String = ""
     /// The window's music.
     public var music: Bool = false
     /// What the player holds, in every mode (`Controls`).
@@ -71,8 +82,8 @@ public struct Settings: Codable, Equatable, Sendable {
     /// 3 since the launcher sets no switch of its own by default (0.2.0, 21 December 2026: the script's
     /// profile is the set); 4 since there is one profile, the console is Series S unless chosen anew and the
     /// language English unless chosen (0.3.1, 22 December 2026); 5 since zverdvd_eco is two modes, each with its own sizes
-    /// (0.6). Settings with a lower number, or none, are an older launcher's.
-    public var settingsVersion: Int = 5
+    /// (0.6); 6 since "Recommended" and "Balanced" are one, with generated frames and HDR off at first (0.6.5). Settings with a lower number, or none, are an older launcher's.
+    public var settingsVersion: Int = 6
 
     public init() {}
 
@@ -113,10 +124,13 @@ public struct Settings: Codable, Equatable, Sendable {
         hdr = try c.decodeIfPresent(Bool.self, forKey: .hdr) ?? d.hdr
         playNow = try c.decodeIfPresent(Bool.self, forKey: .playNow) ?? d.playNow
         speed = try c.decodeIfPresent(Bool.self, forKey: .speed) ?? d.speed
+        ultra = try c.decodeIfPresent(Bool.self, forKey: .ultra) ?? d.ultra
         modeByHand = try c.decodeIfPresent(Bool.self, forKey: .modeByHand) ?? d.modeByHand
         playHDR = try c.decodeIfPresent(Bool.self, forKey: .playHDR) ?? d.playHDR
         playFrameGen = try c.decodeIfPresent(Bool.self, forKey: .playFrameGen) ?? d.playFrameGen
+        playOutput = try c.decodeIfPresent(String.self, forKey: .playOutput) ?? d.playOutput
         frameGen = try c.decodeIfPresent(Bool.self, forKey: .frameGen) ?? d.frameGen
+        settled = try c.decodeIfPresent(String.self, forKey: .settled) ?? d.settled
         music = try c.decodeIfPresent(Bool.self, forKey: .music) ?? d.music
         // (A word of a later launcher's is no reason to lose the rest.)
         controls = (try? c.decodeIfPresent(Controls.self, forKey: .controls)) ?? d.controls
@@ -149,6 +163,18 @@ public struct Settings: Codable, Equatable, Sendable {
             if profile == ScriptProfile.ecoName {
                 speed = output == "1280x720"
                 (output, uiSize) = (d.output, d.uiSize)
+            }
+        }
+        // Before version 6 "Balanced" was zverdvd_eco by itself, beside "Recommended". The two are one mode now, that of `playNow`: who
+        // had the first gets it with the generated frames and the HDR chosen there; who had the second gets it with
+        // both off, as a new player does. (There they were on by themselves, and a file that says so does not tell whether
+        // the player wanted it: turned off by hand they stay off.) What was set under the modes stays saved.
+        if (try c.decodeIfPresent(Int.self, forKey: .settingsVersion) ?? 2) < 6 {
+            (playHDR, playFrameGen) = (d.playHDR, d.playFrameGen)
+            if profile == ScriptProfile.ecoName, !speed {
+                if !playNow { (playNow, modeByHand, playHDR, playFrameGen) = (true, false, hdr, frameGen) }
+                // (The sizes were of that mode; the profile is the next one's to choose.)
+                (profile, output, uiSize, renderSize) = (d.profile, d.output, d.uiSize, d.renderSize)
             }
         }
         settingsVersion = d.settingsVersion
@@ -271,11 +297,13 @@ public enum EnvBuilder {
         if !s.mipDrop.isEmpty { env["VICTORY_METAL_TEX_MIP_DROP"] = s.mipDrop }
         if let t = TimeStep.envValue(s.timeStep) { env["VICTORY_TIME_STEP_MAX"] = t }
         // series-s is the scripts' default: only another console is passed.
-        if s.console != "series-s", !s.console.isEmpty { env["VICTORY_CONSOLE"] = s.console }
+        if s.consoleTold != "series-s" { env["VICTORY_CONSOLE"] = s.consoleTold }
         if !s.dataDir.isEmpty { env["VICTORY_DATA_DIR"] = Wine.path(s.dataDir, prefix: prefix) }
         if !s.cacheDir.isEmpty { env["VICTORY_CACHE_DIR"] = Wine.path(s.cacheDir, prefix: prefix) }
         // (A Metal cache set by hand among the flags wins over the field.)
         if env["VICTORY_METAL_CACHE"] == nil, let folder = metalCache(of: s, prefix: prefix) { env["VICTORY_METAL_CACHE"] = folder }
+        // (Emptied by hand: the console's 30 is written, not left out, for the game may keep a 60 it had in its settings file.)
+        if let v = env["VICTORY_TITLE_SET"], v.trimmingCharacters(in: .whitespaces).isEmpty { env["VICTORY_TITLE_SET"] = "frame_rate_limit=30" }
         var out = env.sorted { $0.key < $1.key }
         // The prefix chosen: the scripts take WINEPREFIX from outside (theirs is target/wineprefix-play).
         if !s.winePrefix.isEmpty { out.insert(("WINEPREFIX", (s.winePrefix as NSString).standardizingPath), at: 0) }

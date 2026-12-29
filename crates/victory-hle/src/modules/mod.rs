@@ -10,6 +10,10 @@
 #[cfg(windows)]
 pub mod apu;
 pub mod audio;
+// mac (`VICTORY_AUDIO_RT=1`, off by default; from WinMac): the title's sound mixer on macOS's real-time policy.
+#[cfg(windows)]
+pub(crate) mod audio_rt;
+pub(crate) mod sound_sse;
 // mac: by which functions the title learns this computer's name (log only), and
 // with `VICTORY_COMPUTER_NAME=1` (off by default) a constant one in its place.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -45,6 +49,13 @@ pub(crate) mod sleep_zero;
 pub(crate) mod sleep_yield;
 // mac (`VICTORY_PAUSE_WATCH=1` with `VICTORY_DSTORAGE_STATS=1`, log only): who wakes the title's thread that sends its reads.
 pub mod event_watch;
+// mac (`VICTORY_POOL_WAIT=1`, off by default, log only): whose work the title's main thread waits for.
+pub mod pool_wait;
+// mac (`VICTORY_SILENCE_WATCH=1`, off by default, log only): what the title's frame thread waits for between a Present and the next submission.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod silence_watch;
+// mac (`VICTORY_POOL_PRIORITY=fixed`, off by default): the title's job pool at macOS's 41, not timeshared.
+pub(crate) mod pool_fixed;
 // mac (`VICTORY_SLEEP_DIRECT=waits`, off by default, log only): the title's waits with a time limit, and how late they end.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod wait_lag;
@@ -145,6 +156,25 @@ pub(crate) fn all() -> Vec<HleModule> {
     #[cfg(windows)]
     if event_watch::on() {
         all.push(event_watch::module());
+    }
+    // mac (`VICTORY_POOL_WAIT=1`, log only): the same three imports, for
+    // whose work the title's main thread waits for; never beside the two
+    // above (it is off then, and says so).
+    #[cfg(windows)]
+    if pool_wait::on() {
+        all.push(pool_wait::module());
+    }
+    // mac (`VICTORY_POOL_PRIORITY=fixed`): `WaitForSingleObject`, for the title's pool to set its own level; off beside
+    // the three above, without it the import goes to the host as ever.
+    #[cfg(windows)]
+    if pool_fixed::on() {
+        all.push(pool_fixed::module());
+    }
+    // mac (`VICTORY_SILENCE_WATCH=1`, log only): the same calls, on the frame thread between a Present and the next
+    // submission; off beside the four above, without it the imports go to the host as ever.
+    #[cfg(windows)]
+    if silence_watch::on() {
+        all.push(silence_watch::module());
     }
     // `VICTORY_METAL_FRAME_THREAD=1` (log only): those waits by thread.
     #[cfg(windows)]

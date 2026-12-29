@@ -25,10 +25,16 @@ pub(crate) mod memory_count;
 pub(crate) mod poolheap;
 pub(crate) mod mip_keep;
 pub(crate) mod mipcard;
+// mac: a burst's streamed textures made ahead of the drain that needs them (`VICTORY_MIPS_BURST_AHEAD`, off by default).
+#[cfg(windows)]
+pub(crate) mod mip_ahead;
 pub(crate) mod pages;
 // mac: overhead wires drawn again at the output's size after the upscale (`VICTORY_WIRE_OVERLAY`, off by default).
 #[cfg(windows)]
 pub(crate) mod wire_overlay;
+// mac: falling rain goes over the picture after the upscale (`VICTORY_RAIN_LAYER=1`, off by default).
+#[cfg(windows)]
+pub(crate) mod rain_layer;
 pub(crate) mod queue;
 pub(crate) mod barrier_stats;
 // mac (`VICTORY_METAL_FENCE_DEPS=check`, log only): the title's compute counted by runs between passes.
@@ -37,6 +43,8 @@ pub(crate) mod fence_deps;
 pub(crate) mod fence_causes;
 // mac (`VICTORY_METAL_FENCE_DEPS=causes`, log only): which of those waits the title's own barriers give leave to drop.
 pub(crate) mod barrier_journal;
+// mac (`VICTORY_METAL_FENCE_DEPS=causes`, log only): the same of the picking of draws alone, which waits for geometry.
+pub(crate) mod pick_waits;
 pub(crate) mod clear_stats;
 // mac (`VICTORY_METAL_GEOMETRY_WAIT`): passes whose vertices may read what the pixels before them wrote.
 pub(crate) mod geometry_wait;
@@ -180,9 +188,36 @@ impl ThreadPort {
         self.ask(if fixed { 1 } else { 2 })
     }
 
+    /// mac (`VICTORY_AUDIO_RT=1`): puts the thread on macOS's real-time
+    /// policy with the period of the title's sound mixer; its priority then
+    /// as macOS has it, base and current. `None`: refused, or the bridge is
+    /// one that cannot.
+    pub fn set_real_time(&self) -> Option<[u32; 2]> {
+        let a = metal()?.bridge.thread_level(self.0, 8);
+        (a.error == 0 && a.how == 1 && a.base != 0 && a.current != 0).then(|| [a.base as u32 - 1, a.current as u32 - 1])
+    }
+
     /// The thread's priority as macOS has it, base and current.
     pub fn look(&self) -> Option<[u32; 2]> {
         self.ask(3)
+    }
+}
+
+/// Of each of `ports`: its Mach run state and its processor time so far
+/// (ns); 0 for both when it is gone. `false` without the Metal bridge.
+/// mac (`VICTORY_POOL_WAIT=1`, log only).
+pub fn thread_times(ports: &[u64], out: &mut [[u64; 2]]) -> bool {
+    let Some(m) = metal() else { return false };
+    let mut args = bridge::MachPollArgs { ports: ports.as_ptr() as u64, count: ports.len().min(out.len()) as u64, out: out.as_mut_ptr() as u64, ok: 0 };
+    // SAFETY: the entry's struct; `count` ports in and two words out for each, both ours.
+    unsafe { m.bridge.call(Call::MachPoll, &mut args) };
+    args.ok != 0
+}
+
+impl ThreadPort {
+    /// The port itself, its right kept for good.
+    pub fn keep(self) -> u64 {
+        std::mem::ManuallyDrop::new(self).0
     }
 }
 
@@ -381,6 +416,17 @@ impl Metal {
     /// [`Stream::small_pass`] if it is not made; whether it is there.
     pub(crate) fn small_pass_ready(&self) -> bool {
         self.bridge.small_pass_ready()
+    }
+
+    /// mac (`VICTORY_RAIN_LAYER`): makes the kernels of [`Stream::rain_resolve`] if they are not made; whether both are
+    /// there.
+    pub(crate) fn rain_ready(&self) -> bool {
+        self.bridge.layer_ready(0)
+    }
+
+    /// mac (`VICTORY_WIRE_OVERLAY`): as [`Metal::rain_ready`], those of [`Stream::wire_resolve`].
+    pub(crate) fn wires_ready(&self) -> bool {
+        self.bridge.layer_ready(1)
     }
 
     /// Wraps `len` bytes of our memory at `va` (both page-aligned) as a Metal
@@ -618,14 +664,16 @@ impl Metal {
 
     /// mac (`VICTORY_WIRE_OVERLAY`, `wire_overlay`; from WinMac 0e60f97): a vertex (or, with `mesh`, a
     /// mesh) program (a DXIL container carrying its root signature) with the library's wire coverage
-    /// fragment program (kind flag [`bridge::WIRE_OVERLAY`]): one `R16Float` target with additive
-    /// blending, no depth.
+    /// fragment program (kind flag [`bridge::WIRE_OVERLAY`]): an `R16Float` target the draws add up in
+    /// and an `R32Float` one that keeps the most, of [`wire_overlay::SAMPLES`] samples; no depth.
     pub(crate) fn wire_overlay_pipeline(&self, first: &[u8], mesh: bool, topology: u64) -> Result<Handle, String> {
         let one = 1; // MTLBlendFactorOne
         let mut colors = [0; 8];
-        colors[0] = format::mtl::R16_FLOAT;
+        colors[..2].copy_from_slice(&[format::mtl::R16_FLOAT, format::mtl::R32_FLOAT]);
         let mut blend = [0; 8];
+        let most = 4; // MTLBlendOperationMax
         blend[0] = blend_word(true, [one, one, 0], [one, one, 0], 15);
+        blend[1] = blend_word(true, [one, one, most], [one, one, most], 15);
         let mut a = bridge::GraphicsArgs {
             kind: (if mesh { 2 } else { 1 }) | bridge::WIRE_OVERLAY,
             first: first.as_ptr() as u64,
@@ -637,7 +685,7 @@ impl Metal {
             colors,
             depth: 0,
             stencil: 0,
-            samples: 1,
+            samples: u64::from(wire_overlay::SAMPLES),
             alpha_to_coverage: 0,
             topology,
             blend,
@@ -1240,7 +1288,7 @@ impl Metal {
             }
             // mac (`VICTORY_METAL_FENCE_DEPS=causes`): what the title's own barriers give leave to drop, and
             // the colour targets it may write from a shader.
-            for line in [barrier_journal::line(frames as f64), barrier_journal::colours_line(frames as f64)].into_iter().flatten() {
+            for line in [barrier_journal::line(frames as f64), barrier_journal::picks_line(frames as f64), barrier_journal::colours_line(frames as f64)].into_iter().flatten() {
                 tracing::info!("metal: {line}");
             }
             // mac (`VICTORY_HEAP_SYNC_CALLER=1`): the shares the asking thread did itself, and its wait at the end.
@@ -1257,6 +1305,10 @@ impl Metal {
             }
             // mac (`VICTORY_WIRE_OVERLAY`): the wires kept and drawn again, and the pipelines taken for wires.
             if let Some(line) = wire_overlay::line(frames as f64) {
+                tracing::info!("metal: {line}");
+            }
+            // mac (`VICTORY_MODEL_FADE`): the draws under a mask over a quad of pixels.
+            if let Some(line) = crate::model_fade::line(frames as f64) {
                 tracing::info!("metal: {line}");
             }
             // mac (`VICTORY_LIGHT_SETS`, log only): what the light's chains read and write, and where they meet.

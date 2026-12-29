@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compares what the mode "Recommended" gives the game (play-now.txt through the launch script, HDR on) with a run
+# Compares what the mode "Balanced" gives the game (play-now.txt through the launch script, HDR and generated frames on) with a run
 # that was approved: the output of that run's dry run (FORJAVI_DRY_RUN=1). Every VICTORY_ switch must be there on both
 # sides with the same value, but the folders, which are each Mac's own, and the instruments, which the mode never has.
 # Usage: tools/macos/zverdvd/compare-play-now.sh <the approved run's dry run, as a file>

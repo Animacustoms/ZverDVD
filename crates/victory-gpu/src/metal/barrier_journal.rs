@@ -58,6 +58,11 @@ pub(crate) enum Event {
     Command,
     /// A dispatch, and whether its program may write a buffer.
     Dispatch { writes: bool },
+    /// For [`super::pick_waits`] alone: the dispatch that comes next picks
+    /// draws; the pass that began last has a target of several levels or
+    /// samples, or counts visible pixels.
+    Picks,
+    Apart,
 }
 
 /// What a record is to a series.
@@ -287,6 +292,8 @@ struct Walk {
     /// Records of a series by kind; dispatches whose word was not found.
     records: [u64; KINDS],
     lost: u64,
+    /// The picking of draws, by rules of its own.
+    picks: super::pick_waits::Walk,
 }
 
 impl Walk {
@@ -304,8 +311,10 @@ impl Walk {
     fn segment(&mut self, call: u64, queue: usize, waits: bool) {
         if waits || queue != self.queue {
             self.hold(QUEUE);
+            self.picks.boundary();
         } else if call != self.call || call == 0 {
             self.hold(PAST_CALLS);
+            self.picks.boundary();
         }
         (self.call, self.queue) = (call, queue);
     }
@@ -328,6 +337,7 @@ impl Walk {
                 }
             }
             Event::Command => self.hold(1 << Kind::Command as u32),
+            Event::Picks | Event::Apart => {}
             Event::Barrier(records) => {
                 for (series, rule) in self.rules.iter_mut().zip(RULES) {
                     if series.standing && series.held == 0 && rule & ALL_RECORDS != ALL_RECORDS {
@@ -384,9 +394,10 @@ impl Walk {
             if let Event::Dispatch { writes } = event {
                 self.count_today(*writes);
             }
+            let picks = self.picks.event(event);
             let Some(bits) = self.event(event) else { continue };
             match next_told(words, &mut at) {
-                Some(word) => *word |= bits << Stream::RUN_RULES_SHIFT,
+                Some(word) => *word |= bits << Stream::RUN_RULES_SHIFT | picks << Stream::RUN_PICKS_SHIFT,
                 None => self.lost += 1,
             }
         }
@@ -515,6 +526,15 @@ pub(crate) fn line(frames: f64) -> Option<String> {
     (w.goes, w.dispatches, w.runs, w.lost) = ([0; Stream::RUN_RULES], 0, 0, 0);
     (w.by_kind, w.records) = ([[0; 2]; KINDS], [0; KINDS]);
     Some(text)
+}
+
+/// The line of [`super::pick_waits`] since the last one.
+pub(crate) fn picks_line(frames: f64) -> Option<String> {
+    if !super::fence_causes::on() || frames <= 0.0 {
+        return None;
+    }
+    let mut walk = WALK.lock().unwrap_or_else(|e| e.into_inner());
+    Some(walk.as_mut()?.picks.line(frames))
 }
 
 fn words_of(w: &Walk, frames: f64) -> String {
@@ -712,7 +732,16 @@ mod tests {
         (words[3], words[5]) = (was[3], was[5]);
         assert_eq!(words, was);
         let s = words_of(&w, 1.0);
-        assert!(s.contains("dispatches 3.0") && s.contains("first dispatches after a pass 1.0"), "{s}");
+        assert!(s.contains("dispatches 3.0") && s.contains("first dispatches after a pass 1.0"), "the one with no word too: {s}");
+        // A picking has the bits of its own rules besides.
+        let mut w = Walk::default();
+        w.segment(1, 5, false);
+        w.run(&[drawn(1), Event::Picks, DISPATCH, DISPATCH], &mut words);
+        let picks = |i: usize| words[i] >> Stream::RUN_PICKS_SHIFT;
+        assert_eq!((picks(3), picks(5)), (0b111, 0), "the first dispatch alone");
+        assert_eq!(w.lost, 0, "each has its word");
+        let s = words_of(&w, 1.0);
+        assert!(s.contains("dispatches 2.0"), "{s}");
     }
 
     #[test]

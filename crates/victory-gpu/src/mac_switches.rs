@@ -85,20 +85,64 @@ fn quick(value: Option<&str>, default: bool) -> [bool; 2] {
 /// barriers at its common blocks cannot order by themselves gets the finer
 /// order of `victory_shader::emit::lower::lds_order`
 /// (`victory_shader::emit::Options::lds_order`; `notes/cross-half-programs.md`,
-/// "Shared LDS"): only with `VICTORY_HALVES_LDS_ORDER=1`. Exact where it
-/// applies; a program it cannot order stays refused, or runs unsynced with
-/// `VICTORY_HALVES_SHARED_LDS=1`.
+/// "Shared LDS"), in every program: only with `VICTORY_HALVES_LDS_ORDER=1`.
+/// Exact where it applies; a program it cannot order stays refused, or runs
+/// unsynced with `VICTORY_HALVES_SHARED_LDS=1`. A list of shader hashes
+/// instead of `1` turns it on for those programs only ([`lds_order_for`]).
 pub(crate) fn lds_order() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = setting(std::env::var("VICTORY_HALVES_LDS_ORDER").ok().as_deref(), false);
-        if on {
-            tracing::info!(
-                "VICTORY_HALVES_LDS_ORDER=1: one-wave64 groups that share LDS get group barriers where every lane runs, when that orders the LDS exactly"
-            );
+    lds_order_rule().0
+}
+
+/// Whether the program the title's 16 digits `hash` name gets that order: with
+/// `VICTORY_HALVES_LDS_ORDER=1`, or when the variable lists it (as `shader
+/// translated` lines print it; several with commas), so that the others keep
+/// their translations and pay for no barriers. Asked by the title's pipelines
+/// (`crate::pipeline::Shader`) and the warm-up (`crate::warm_shader`), and not
+/// by `shader_cache`: that file's text is part of every translation's key.
+///
+/// The list to test, from WinMac 98853f52 (there on by default: "the
+/// brightness grid had random wrong values"): `fd46520032208bed`
+/// (`CS_ComputeLuminanceBilateralGrid`), `9809b8d965b04935`,
+/// `a2f1004f8d6d7aad` and `bdf438d5731d36cc` (`CS_MinMax_*_Parallel`).
+pub(crate) fn lds_order_for(hash: &str) -> bool {
+    let (all, only) = lds_order_rule();
+    *all || only.iter().any(|h| h == hash)
+}
+
+fn lds_order_rule() -> &'static (bool, Vec<String>) {
+    static RULE: OnceLock<(bool, Vec<String>)> = OnceLock::new();
+    RULE.get_or_init(|| {
+        let value = std::env::var("VICTORY_HALVES_LDS_ORDER").unwrap_or_default();
+        match lds_order_of(&value) {
+            Ok(rule) => {
+                if rule.0 {
+                    tracing::info!(
+                        "VICTORY_HALVES_LDS_ORDER=1: one-wave64 groups that share LDS get group barriers where every lane runs, when that orders the LDS exactly"
+                    );
+                } else if !rule.1.is_empty() {
+                    tracing::info!(
+                        programs = ?rule.1,
+                        "VICTORY_HALVES_LDS_ORDER: one-wave64 groups that share LDS get group barriers where every lane runs, when that orders the LDS exactly, in these programs only"
+                    );
+                }
+                rule
+            }
+            Err(bad) => {
+                tracing::warn!(bad, "VICTORY_HALVES_LDS_ORDER: neither 0, 1 nor a list of 16-digit hashes; no program gets the order");
+                (false, Vec::new())
+            }
         }
-        on
     })
+}
+
+/// `VICTORY_HALVES_LDS_ORDER`'s rule: every program (`1`), or those listed
+/// (none: unset, empty or `0`), or the first part that is no hash.
+fn lds_order_of(value: &str) -> Result<(bool, Vec<String>), String> {
+    match value.trim() {
+        "1" => Ok((true, Vec::new())),
+        "0" => Ok((false, Vec::new())),
+        list => hashes(list).map(|only| (false, only)),
+    }
 }
 
 /// Whether a lane read across the two 32-lane halves of a console wave64,
@@ -364,6 +408,75 @@ pub(crate) fn with_site_slots_rest<T>(translate: impl FnOnce() -> T) -> T {
     REST_NOW.set(true);
     let _back = Back;
     translate()
+}
+
+/// The least anisotropy of the title's anisotropic samplers on native Metal
+/// (`VICTORY_METAL_ANISOTROPY=2..16`, 16 for more): roads, floors and walls stay
+/// sharper at low angles. Unset, or anything else, 1: the title's own. (From
+/// WinMac, 7d2b6d9f by Petre, GPL-3.0-or-later.)
+pub(crate) fn metal_anisotropy() -> u32 {
+    static LEAST: OnceLock<u32> = OnceLock::new();
+    *LEAST.get_or_init(|| {
+        let asked = std::env::var("VICTORY_METAL_ANISOTROPY").ok();
+        let least = least_anisotropy(asked.as_deref());
+        if least > 1 {
+            tracing::info!("VICTORY_METAL_ANISOTROPY: the title's anisotropic samplers filter at {least}x at least");
+        } else if asked.is_some_and(|v| !matches!(v.trim(), "" | "0" | "1")) {
+            tracing::warn!("VICTORY_METAL_ANISOTROPY: not a number from 2 to 16; the title's own samplers");
+        }
+        least
+    })
+}
+
+fn least_anisotropy(value: Option<&str>) -> u32 {
+    value.and_then(|v| v.trim().parse().ok()).filter(|n| *n >= 2).map_or(1, |n: u32| n.min(16))
+}
+
+/// The anisotropy Metal's sampler gets for one of `D3D12_FILTER` `filter` that
+/// the title gives `own`, raised to `least`. Only a sampler that filters
+/// anisotropically already, by more than one sample: one with a single sample
+/// stands for a point sampler. Comparisons, minima and maxima read depth, not
+/// surfaces, and stay as they are.
+pub(crate) fn anisotropy(filter: u32, own: u32, least: u32) -> u64 {
+    if filter & 0x40 == 0 {
+        return 1;
+    }
+    let own = own.clamp(1, 16);
+    u64::from(if filter & 0x180 == 0 && own > 1 { own.max(least) } else { own })
+}
+
+#[cfg(test)]
+mod anisotropy_tests {
+    use super::{anisotropy, least_anisotropy};
+
+    #[test]
+    fn the_switch_takes_2_to_16() {
+        for value in [None, Some(""), Some("0"), Some("1"), Some("-4"), Some("on")] {
+            assert_eq!(least_anisotropy(value), 1, "{value:?}");
+        }
+        for (value, least) in [("2", 2), (" 8 ", 8), ("16", 16), ("64", 16)] {
+            assert_eq!(least_anisotropy(Some(value)), least, "{value}");
+        }
+    }
+
+    /// Unset, every sampler is as before: the title's own number where it
+    /// filters anisotropically, else 1.
+    #[test]
+    fn without_the_switch_samplers_are_the_titles() {
+        for own in 0..20 {
+            assert_eq!(anisotropy(0x55, own, 1), u64::from(own.clamp(1, 16)));
+            assert_eq!(anisotropy(0x15, own, 1), 1);
+        }
+    }
+
+    #[test]
+    fn only_the_titles_anisotropic_samplers_are_raised() {
+        assert_eq!([0x54, 0x55].map(|f| anisotropy(f, 4, 16)), [16, 16], "point and linear mips");
+        assert_eq!(anisotropy(0x55, 16, 8), 16, "never lowered");
+        assert_eq!(anisotropy(0x55, 1, 16), 1, "one sample: a point sampler");
+        assert_eq!([0x00, 0x14, 0x15].map(|f| anisotropy(f, 8, 16)), [1, 1, 1], "point, bilinear, trilinear");
+        assert_eq!([0xD5, 0x155, 0x1D5].map(|f| anisotropy(f, 4, 16)), [4, 4, 4], "comparison, minimum, maximum");
+    }
 }
 
 #[cfg(test)]
@@ -712,6 +825,15 @@ const GUARDED: [&str; 6] = ["922e1d0ee1e19a85", "be6ce5d849d51127", "ab5455fc6ab
 /// each, with a texture read or many reads of buffers.
 const GUARDED_MORE: [&str; 7] = ["43e24028d4a1faef", "573d1857e903fab5", "68cf7088c42fc83f", "9dcda1bc6480b5bc", "b37565055f2f7d3b", "3b47ec04e064477f", "c9da71da40af2e28"];
 
+/// The hash a list of programs has for `container`: its own, but for the copy
+/// `VICTORY_GLASS_SMOOTH` changes, which the lists know by the title's.
+fn listed(container: &[u8]) -> String {
+    #[cfg(any(windows, test))]
+    return crate::glass_smooth::listed(container);
+    #[cfg(not(any(windows, test)))]
+    return blake3::hash(container).to_hex()[..16].to_owned();
+}
+
 /// mac: `VICTORY_GUARDED_WORK` (off by default, not measured in the game): in
 /// these compute and pixel programs what only one side of a select reads runs
 /// behind a branch (`victory_shader::emit::Options::guarded_work`). `1`
@@ -728,7 +850,7 @@ pub(crate) fn guarded_work_for(container: &[u8]) -> bool {
             })
         })
         .as_ref()
-        .is_some_and(|p| p.take(&blake3::hash(container).to_hex()[..16]))
+        .is_some_and(|p| p.take(&listed(container)))
 }
 
 fn guarded_of(value: Option<&str>, more: &[&str]) -> Option<Programs> {
@@ -853,7 +975,7 @@ pub(crate) fn joint_arms_for(container: &[u8]) -> bool {
             })
         })
         .as_ref()
-        .is_some_and(|p| p.take(&blake3::hash(container).to_hex()[..16]))
+        .is_some_and(|p| p.take(&listed(container)))
 }
 
 fn joint_of(value: Option<&str>) -> Option<Programs> {
@@ -1325,6 +1447,29 @@ pub(crate) fn low_or() -> bool {
             tracing::info!("VICTORY_LOW_OR=1: buffer addresses next to one another are made by setting bits, where these are known to be 0");
         }
         on
+    })
+}
+
+/// mac: a typed buffer is read as integers whatever its format, without asking
+/// which it has (`victory_shader::emit::Options::typed_integer`, after HybridMac
+/// by bobaknabe, GPL-3.0). Only with `VICTORY_TYPED_INTEGER=1`, until measured,
+/// and only on native Metal: D3D12 does not define it.
+pub(crate) fn typed_integer() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        if !setting(std::env::var("VICTORY_TYPED_INTEGER").ok().as_deref(), false) {
+            return false;
+        }
+        #[cfg(windows)]
+        let there = crate::metal::on();
+        #[cfg(not(windows))]
+        let there = false;
+        if there {
+            tracing::info!("VICTORY_TYPED_INTEGER=1: typed buffers are read as integers whatever their format, without a branch");
+        } else {
+            tracing::warn!("VICTORY_TYPED_INTEGER does nothing: it needs VICTORY_GPU=metal");
+        }
+        there
     })
 }
 
@@ -2829,6 +2974,37 @@ pub(crate) fn f16_const() -> bool {
     })
 }
 
+/// mac: whether a first-lane read under an EXEC the program narrowed without
+/// a branch reads the first lane still on
+/// (`victory_shader::emit::Options::first_active`, 32-lane compute programs):
+/// only with `VICTORY_FIRST_ACTIVE_LANE=1`. A correction, not a speed-up; the
+/// shader cache keys on it.
+pub(crate) fn first_active() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_FIRST_ACTIVE_LANE").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_FIRST_ACTIVE_LANE=1: a first-lane read under a narrowed EXEC reads EXEC's first lane (compute programs of 32-lane waves)");
+        }
+        on
+    })
+}
+
+/// mac: whether a mesh program declares no more primitives a group than it
+/// has threads to write them (`victory_shader::emit::Options::mesh_count_fit`):
+/// only with `VICTORY_MESH_COUNT_FIT=1`. Pulled draws have no such count. The
+/// shader cache keys on it.
+pub(crate) fn mesh_count_fit() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = setting(std::env::var("VICTORY_MESH_COUNT_FIT").ok().as_deref(), false);
+        if on {
+            tracing::info!("VICTORY_MESH_COUNT_FIT=1: mesh programs declare no more primitives than their group has threads");
+        }
+        on
+    })
+}
+
 /// From notmytempo's `quad_pick` (credit ryriiiigh): whether quad
 /// permutations in pixel and mesh programs that swap lanes across X, Y or
 /// the diagonal, read one lane or none are one quad operation instead of
@@ -4109,6 +4285,77 @@ pub(crate) mod tests {
         assert_eq!(uav_size(Some("07F451A14B13FECB, 11eeb27c2d15980d")), (false, two));
         // A list with a wrong entry is no list: nothing is turned on.
         assert_eq!(uav_size(Some("07f451a14b13fecb,1")), (false, vec![]));
+    }
+
+    #[test]
+    fn the_shared_memory_order_is_all_programs_or_a_list_of_hashes() {
+        use super::lds_order_of;
+        for off in ["", " ", "0"] {
+            assert_eq!(lds_order_of(off), Ok((false, vec![])), "{off:?}");
+        }
+        assert_eq!(lds_order_of("1"), Ok((true, vec![])));
+        let two = vec!["fd46520032208bed".to_owned(), "9809b8d965b04935".to_owned()];
+        assert_eq!(lds_order_of("FD46520032208BED, 9809b8d965b04935,fd46520032208bed"), Ok((false, two)));
+        // A list with a wrong entry turns nothing on, and says which it is.
+        assert_eq!(lds_order_of("fd46520032208bed,1"), Err("1".to_owned()));
+        assert_eq!(lds_order_of("yes"), Err("yes".to_owned()));
+    }
+
+    /// `VICTORY_HALVES_LDS_ORDER=<hashes>` gives the programs listed the key
+    /// `1` gives them, and leaves every other program's key as it is without
+    /// the switch: only those are translated anew, and beside what was there.
+    /// The title's pipelines and the warm-up ask for the same. With the
+    /// profile's other switches; a process for each value, as switches are
+    /// read once.
+    #[cfg(windows)]
+    #[test]
+    fn a_list_for_the_shared_memory_order_changes_the_keys_of_its_programs_alone() {
+        const CHILD: &str = "VICTORY_TEST_LDS_ORDER_KEYS";
+        let name = "mac_switches::tests::a_list_for_the_shared_memory_order_changes_the_keys_of_its_programs_alone";
+        let programs: [&[u8]; 3] = [b"one program", b"another program", b"a third program"];
+        if std::env::var_os(CHILD).is_some() {
+            let key = |options| blake3::Hash::from(*crate::shader_cache::translation_build(options)).to_hex();
+            for (i, program) in programs.iter().enumerate() {
+                let (_, _, options) = crate::pipeline::Shader::asked_for("compute", program);
+                println!("\nkey {i} {}", key(options));
+                // (`None`: the warm-up asks as it does without the switch.)
+                if let Some(warm) = crate::warm_options(program) {
+                    assert_eq!(key(warm), key(options), "{i}");
+                } else {
+                    assert!(!options.lds_order || super::lds_order(), "{i}");
+                }
+            }
+            return;
+        }
+        let main = include_str!("../../../tools/macos/profile-zverdvd.txt");
+        let keys = |value: Option<&str>| -> Vec<String> {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", name, "--nocapture"]);
+            for (set, _) in std::env::vars().filter(|v| v.0.starts_with("VICTORY_")) {
+                child.env_remove(set);
+            }
+            for (set, value) in main.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once('=')) {
+                child.env(set, value);
+            }
+            child.env_remove("VICTORY_HALVES_LDS_ORDER");
+            if let Some(value) = value {
+                child.env("VICTORY_HALVES_LDS_ORDER", value);
+            }
+            let out = child.env("VICTORY_GPU", "metal").env(CHILD, "1").output().expect("this test run again");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{value:?}: {text}{}", String::from_utf8_lossy(&out.stderr));
+            let keys: Vec<String> = text.lines().filter_map(|l| l.trim().strip_prefix("key ")).map(str::to_owned).collect();
+            assert_eq!(keys.len(), 3, "{value:?}: {text}");
+            keys
+        };
+        let hash = |program: &[u8]| blake3::hash(program).to_hex()[..16].to_owned();
+        let (off, all) = (keys(None), keys(Some("1")));
+        assert!(off.iter().zip(&all).all(|(off, all)| off != all), "the switch is part of every key: {off:?} {all:?}");
+        assert_eq!(keys(Some("0")), off);
+        assert_eq!(keys(Some("not a list")), off);
+        let listed = keys(Some(&format!("{},{}", hash(programs[0]), hash(programs[1]))));
+        assert_eq!(listed[..2], all[..2], "the programs listed");
+        assert_eq!(listed[2..], off[2..], "the others");
     }
 
     #[test]
