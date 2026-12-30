@@ -1,0 +1,80 @@
+name: Report or suggestion
+description: A problem, your frame rates or an idea. Text only, no screenshots.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ## ⛔ Please do not add screenshots or videos
+        **Screenshots, videos and links to them are not allowed here,** in the report or in the comments. We will remove them.
+        Describe what you see in words: what it looks like, where in the game and when.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is this about?
+      options:
+        - Crash, freeze or the game does not start
+        - Wrong picture
+        - Sound
+        - Controls
+        - Low or uneven frame rate
+        - Launcher or installation
+        - My results on this Mac
+        - Suggestion
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ZverDVD version
+      placeholder: 0.6.5
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Your Mac
+      description: Chip, number of GPU cores and memory.
+      placeholder: M2 Max, 38-core GPU, 32 GB
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "27.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options:
+        - Ultra
+        - Quality
+        - Balanced
+        - Speed
+        - Other or changed settings
+        - Does not apply
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, or what do you suggest?
+      description: In words, no screenshots. For benchmark results, use **Copy the result** in the launcher and paste them here. For a problem, say where in the game it was, what you did just before and whether it happens every time.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Optional, but it helps most with crashes. You can open it from **Folders** in the launcher. Paste the last 200 lines as text. Remove your name and anything else private first.
+      render: text
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Before you send
+      options:
+        - label: There are no screenshots, videos or links to them in this report, and I will not add them in the comments.
+          required: true
