@@ -2,7 +2,7 @@
 
 **A console runtime for Macs with Apple Silicon. Made for M1 and M2, tuned on the MacBook Pro M1 Max.**
 
-**The fastest port on the M1 Max and the M2 Max, by the results on [MetalWatch](https://metalwatch-vi.github.io/), 28 December 2026.**
+**The fastest port on the M1 Max and the M2 Max, by the results on [MetalWatch](https://metalwatch-vi.github.io/)
 
 ![The ZverDVD 0.6.5 launcher](https://github.com/Animacustoms/ZverDVD_M1_Max/releases/download/zverdvd-v0.6.5/launcher-0.6.5.png)
 
