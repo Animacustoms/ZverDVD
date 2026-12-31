@@ -1055,6 +1055,8 @@ fn run(queue: This, submitted: Lists, began: std::time::Instant) {
     }
     // (What reads the lists themselves is log only, and then none is `Taken`: `super::submit_ahead::on`.)
     let lists: &[This] = if let Lists::Title(lists) = submitted { lists } else { &[] };
+    // mac (`VICTORY_SHADOW_TYPED_REFRESH`).
+    crate::descriptor::metal::refresh_shadows();
     // mac: one begun while another runs is counted (`VICTORY_MIRROR_PUT_OFF=1`).
     let _executing = crate::put_off::Executing::enter();
     // mac: this thread's time here (`VICTORY_METAL_FRAME_THREAD=1`, log only).
