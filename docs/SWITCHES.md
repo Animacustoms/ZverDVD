@@ -70,6 +70,7 @@ For whoever starts the game from Terminal, or wants to know what a mode sets. In
 | `VICTORY_METAL_RR_FRAG_WAIT=3` | Half the render passes wait only before their fragment stage | in the profile | about 0 on average (GPU −4.3 ms by day, +1.1 and +3.2 ms by night) |
 | `VICTORY_SHADOW_TYPED_EVICT=120` | Every 120 frames, frees typed-view shadow buffers no slot uses | in the profile | check run: 1,321 of 1,415 freed |
 | `VICTORY_SHADOW_TYPED_REFILL=1` | A typed-view shadow found again is copied again from game memory | in the profile | on in the same check run |
+| `VICTORY_TITLE_FLOOR=1` | The title's idle and lowest threads run at 27 on macOS, not at 22 where they can starve (from HybridMac) | in the profile | HybridMac's measurement; none of our own |
 | `VICTORY_DISK_ROOM_MS=250` | The title waits that long at most for how much a disk has free; macOS can take more than a minute (idea from WinMac #908) | in the profile | not met here |
 | `VICTORY_METAL_RT_VARIANTS=0` | Turns off pipelines made again for the formats they draw into; without them the phone's camera is coloured noise (from WinMac) | leave on | correctness |
 | `VICTORY_METAL_ATOMIC_LAYERS=1` | Layered R32 textures the title writes with atomics are made for them; before family 10 they all landed in slice 0 (from HybridMac) | in the profile | correctness |

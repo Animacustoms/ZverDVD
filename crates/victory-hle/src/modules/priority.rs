@@ -591,11 +591,27 @@ pub(crate) fn given_in(mode: Mode, asked: i32, lifted: bool) -> i32 {
         level
     } else if mode.title && asked == BELOW_NORMAL && lifted {
         ABOVE_NORMAL
+    } else if floor() && matches!(asked, IDLE | LOWEST) {
+        BELOW_NORMAL
     } else if mode.idle && asked == IDLE && lifted {
         LOWEST
     } else {
         asked
     }
+}
+
+/// mac: `VICTORY_TITLE_FLOOR=1` (off by default): none of the threads the title sets to idle (-15) or lowest (-2) runs
+/// below -1, which is 27 on macOS. HybridMac (bc88d69, `WINMAC_THREAD_FLOOR`, GPL-3.0-or-later) measured that macOS starves
+/// a thread at 22 while every core has work: one turn in 3 s, against more than 300 at 27. The title reads back what it asked.
+fn floor() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_TITLE_FLOOR").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!("VICTORY_TITLE_FLOOR=1: the title's idle and lowest threads run at -1, on macOS {}", mac_base(BELOW_NORMAL));
+        }
+        on
+    })
 }
 
 /// What the title reads back for a thread that has `now` and that we gave
@@ -606,6 +622,7 @@ fn read_back(now: i32, asked: Option<i32>) -> i32 {
     match asked {
         // (`VICTORY_TITLE_IDLE`: an idle thread given the level asked for.)
         Some(IDLE) if title_idle() == Some(now) => IDLE,
+        Some(asked @ (IDLE | LOWEST)) if now == BELOW_NORMAL && floor() => asked,
         Some(BELOW_NORMAL) if now == ABOVE_NORMAL => BELOW_NORMAL,
         Some(IDLE) if now == LOWEST => IDLE,
         // (`record`: a thread listed with normal is one lifted from it.)
@@ -635,7 +652,7 @@ fn half_words(halves: &Halves) -> String {
 /// Whether the title's priorities pass through us.
 pub(crate) fn bound() -> bool {
     // (`VICTORY_POOL_PRIORITY`: for what the title asks of its pool, [`title_highest`]. `VICTORY_LOADER_PRIORITY`: of its loader, [`at_below_normal`].)
-    mode().title || mode().log || mode().record || title_idle().is_some() || super::pool_fixed::on() || super::loader_priority::level().is_some()
+    mode().title || mode().log || mode().record || title_idle().is_some() || floor() || super::pool_fixed::on() || super::loader_priority::level().is_some()
 }
 
 /// mac (`VICTORY_TITLE_IDLE=normal|above`, off by default): every thread the
