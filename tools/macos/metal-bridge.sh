@@ -3406,7 +3406,7 @@ struct fps_hud_uniform {
     float inv_target[4];
     float color[4];
     uint32_t count, fps_chars, pad0, pad1;
-    uint8_t chars[32];
+    uint8_t chars[64];
 };
 static NSString *const PRESENT_SOURCE = @
     "#include <metal_stdlib>\n"
@@ -3507,9 +3507,9 @@ static NSString *const PRESENT_SOURCE = @
     "    float4 inv_target;\n"
     "    float4 color;\n"
     "    uint count, fps_chars, pad0, pad1;\n"
-    "    uchar chars[32];\n"
+    "    uchar chars[64];\n"
     "};\n"
-    "constant uchar kHudGlyphs[20][7] = {\n"
+    "constant uchar kHudGlyphs[27][7] = {\n"
     "    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E},\n" // 0
     "    {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},\n" // 1
     "    {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F},\n" // 2
@@ -3530,6 +3530,13 @@ static NSString *const PRESENT_SOURCE = @
     "    {0x00,0x00,0x00,0x1F,0x00,0x00,0x00},\n" // 17: -
     "    {0x00,0x00,0x00,0x04,0x00,0x00,0x00},\n" // 18: dot sep
     "    {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F},\n" // 19: G
+    "    {0x11,0x11,0x11,0x1F,0x11,0x11,0x11},\n" // 20: H (mac, 20 to 26: the shader counter)
+    "    {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11},\n" // 21: A
+    "    {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E},\n" // 22: D
+    "    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F},\n" // 23: E
+    "    {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11},\n" // 24: R
+    "    {0x10,0x10,0x10,0x10,0x10,0x10,0x1F},\n" // 25: L
+    "    {0x1F,0x04,0x04,0x04,0x04,0x04,0x04},\n" // 26: T
     "};\n"
     "static inline bool hud_hit(int2 gp, constant FpsHud &h, thread uint &ci_out) {\n"
     "    if (gp.x < 0 || gp.y < 0 || gp.y >= 7) return false;\n"
@@ -3537,7 +3544,7 @@ static NSString *const PRESENT_SOURCE = @
     "    uint gx = uint(gp.x) % 6u;\n"
     "    if (ci >= h.count || gx >= 5u) return false;\n"
     "    uchar g = h.chars[ci];\n"
-    "    if (g >= 20u) return false;\n"
+    "    if (g >= 27u) return false;\n"
     "    ci_out = ci;\n"
     "    return ((kHudGlyphs[g][gp.y] >> (4u - gx)) & 1u) != 0u;\n"
     "}\n"
@@ -3611,12 +3618,30 @@ static uint8_t hud_char_code(char ch)
     case '-': return 17;
     case '|': return 18;
     case 'G': return 19;
+    case 'H': return 20;
+    case 'A': return 21;
+    case 'D': return 22;
+    case 'E': return 23;
+    case 'R': return 24;
+    case 'L': return 25;
+    case 'T': return 26;
     default:  return 11;
     }
 }
 
 static int fg_on(void);
 static double fg_real_fps(void);
+// (mac) The title's pipelines made and still to be made, told by the program when either changes (`make_pipeline`,
+// kind 0xA00). They stand in the counter while any is left, and for 2 s after the last. VICTORY_SHADER_COUNTER=0: never.
+static _Atomic u64 hud_waiting, hud_made, hud_waited_at;
+static int hud_shaders(char *to, size_t room, u64 now)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("VICTORY_SHADER_COUNTER"); on = !e || strcmp(e, "0") != 0; }
+    const u64 left = atomic_load(&hud_waiting), at = atomic_load(&hud_waited_at);
+    if (!on || !at || (!left && now - at > 2000000000ull)) return 0;
+    return snprintf(to, room, " | SHADERS %llu | LEFT %llu", atomic_load(&hud_made) % 1000000, left > 999999 ? 999999ull : left);
+}
 static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float target_h)
 {
     static u64 ts[64];
@@ -3648,7 +3673,7 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float targ
         }
     }
 
-    char buf[32];
+    char buf[64];
     int fps_len = 8;
     if (disp_fps >= 0.0) {
         double f = disp_fps > 999.9 ? 999.9 : disp_fps;
@@ -3658,10 +3683,11 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float targ
     } else {
         snprintf(buf, sizeof(buf), "--.- FPS | --.- ms");
     }
+    hud_shaders(buf + strlen(buf), sizeof(buf) - strlen(buf), now);
 
     memset(hud, 0, sizeof(*hud));
     uint32_t len = (uint32_t)strlen(buf);
-    if (len > 32) len = 32;
+    if (len > 64) len = 64;
     for (uint32_t i = 0; i < len; i++) hud->chars[i] = hud_char_code(buf[i]);
     hud->count = len;
     hud->fps_chars = (uint32_t)fps_len;
@@ -8943,6 +8969,12 @@ static NTSTATUS make_pipeline(void *p)
     }
     if (a->kind == 0x700) { // its encoders are counted apart (VICTORY_METAL_BARRIER_RUNS_OF; `threads_x` the title's hash)
         br_watch(a->handle, a->threads_x);
+        a->ok = 1;
+        return 0;
+    }
+    if (a->kind == 0xA00) { // (mac) the pipelines still to be made and made (`hud_shaders`; `threads_x`, `threads_y`)
+        if (atomic_exchange(&hud_waiting, a->threads_x) || a->threads_x) atomic_store(&hud_waited_at, now_ns());
+        atomic_store(&hud_made, a->threads_y);
         a->ok = 1;
         return 0;
     }
