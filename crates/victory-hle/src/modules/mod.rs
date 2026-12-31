@@ -39,6 +39,7 @@ pub mod net;
 #[cfg(windows)]
 pub(crate) mod number_locale;
 pub mod priority;
+pub(crate) mod disk_room;
 pub mod read_stats;
 pub mod rpcrt4;
 /// mac (`VICTORY_SLEEP_DIRECT=audio|1|log`, off by default; from WinMac

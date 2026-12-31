@@ -106,19 +106,24 @@ pub(crate) fn disk_free(dir: &Path) -> u64 {
     {
         use std::os::windows::ffi::OsStrExt;
         let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
-        let mut free = 0;
-        let null = std::ptr::null_mut();
-        // SAFETY: a NUL-terminated path and a valid output.
-        let ok = unsafe {
-            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut free,
-                null,
-                null,
-            )
-        };
-        if ok != 0 {
-            return free;
+        let asked = wide.clone();
+        // mac (`VICTORY_DISK_ROOM_MS`).
+        let answer = super::disk_room::within(2, &wide, [super::disk_room::GUESS[0]; 4], move || {
+            let mut free = 0;
+            let null = std::ptr::null_mut();
+            // SAFETY: a NUL-terminated path and a valid output.
+            let ok = unsafe {
+                windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                    asked.as_ptr(),
+                    &mut free,
+                    null,
+                    null,
+                )
+            };
+            super::disk_room::Answer { ok, error: 0, values: [free; 4] }
+        });
+        if answer.ok != 0 {
+            return answer.values[0];
         }
     }
     let _ = dir;
