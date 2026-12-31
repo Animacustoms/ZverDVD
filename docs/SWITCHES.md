@@ -129,7 +129,7 @@ For whoever starts the game from Terminal, or wants to know what a mode sets. In
 | `VICTORY_DS_HAPTICS=1` | Haptic feedback through the pad's USB audio endpoint, USB only (`VICTORY_DS_HAPTICS_GAIN_DB`) | optional | — |
 | `VICTORY_PROMPTS=playstation` or `=auto` | PlayStation button pictures (`auto`: when a PlayStation pad is open) | in the profile (`auto`) | — |
 | `VICTORY_AUTO_DRIVE=0` | Turns off the keyboard's driving mode that switches itself on from the trigger rumble; with a pad it is not needed | in the profile | — |
-| `VICTORY_PAD_REARM=1` | A pad whose packets stop arriving has its read armed again | in the profile | — |
+| `VICTORY_PAD_REARM=1` | A pad whose packets stop arriving has its read armed again | optional | on 0.6.5 a trigger held still for 3 s set it off, and the game stood for 5 to 17 s after 4 of 5 (M2 Max) |
 | `VICTORY_MOUSE=0` | Leaves out the mouse as the right stick and triggers | in the profile | — |
 | `VICTORY_MOUSE=direct` | The mouse straight to the camera, the menus and the map, beside the pad (from Florida; see [docs/macos.md](macos.md#the-mouse-victory_mouse)) | optional, not yet tried in the game | not measured |
 | `VICTORY_PAD_RUMBLE=0` | The title's rumble does not go to an Xbox pad (a guard against a hang of the input); `1` lets it through | in the profile | — |
