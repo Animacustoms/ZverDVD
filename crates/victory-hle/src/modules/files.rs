@@ -284,7 +284,7 @@ pub extern "system" fn CreateFileW(
     template: Handle,
 ) -> Handle {
     let p = wide(path);
-    host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
+    let handle = host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
         access,
         share,
@@ -292,7 +292,13 @@ pub extern "system" fn CreateFileW(
         disposition,
         flags,
         template,
-    )
+    );
+    if !path.is_null() {
+        // SAFETY: the title passes a NUL-terminated path.
+        let name = unsafe { std::slice::from_raw_parts(path, (0..).take_while(|&i| *path.add(i) != 0).count()) };
+        super::read_ahead::opened(name, handle);
+    }
+    handle
 }
 
 pub extern "system" fn CreateFileA(
@@ -304,7 +310,7 @@ pub extern "system" fn CreateFileA(
     flags: u32,
     template: Handle,
 ) -> Handle {
-    match narrow(path) {
+    let handle = match narrow(path) {
         Some(p) => {
             host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
                 p.as_ptr(),
@@ -327,7 +333,13 @@ pub extern "system" fn CreateFileA(
                 template,
             )
         }
+    };
+    if !path.is_null() {
+        // SAFETY: the title passes a NUL-terminated path; the names compared are ASCII.
+        let name: Vec<u16> = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes().iter().map(|&b| u16::from(b)).collect();
+        super::read_ahead::opened(&name, handle);
     }
+    handle
 }
 
 /// Used by Bink.
@@ -339,13 +351,19 @@ pub extern "system" fn CreateFile2(
     params: *const c_void,
 ) -> Handle {
     let p = wide(path);
-    host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
+    let handle = host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
         p.ptr(),
         access,
         share,
         disposition,
         params,
-    )
+    );
+    if !path.is_null() {
+        // SAFETY: the title passes a NUL-terminated path.
+        let name = unsafe { std::slice::from_raw_parts(path, (0..).take_while(|&i| *path.add(i) != 0).count()) };
+        super::read_ahead::opened(name, handle);
+    }
+    handle
 }
 
 pub extern "system" fn DeleteFileA(path: *const c_char) -> i32 {

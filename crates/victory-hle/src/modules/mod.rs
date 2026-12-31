@@ -39,6 +39,8 @@ pub mod net;
 #[cfg(windows)]
 pub(crate) mod number_locale;
 pub mod priority;
+#[cfg(windows)]
+mod read_ahead;
 pub(crate) mod disk_room;
 pub mod read_stats;
 pub mod rpcrt4;
