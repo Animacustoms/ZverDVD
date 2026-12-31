@@ -459,6 +459,8 @@ pub(crate) struct Recording {
     pending_clears: Vec<PendingClear>,
     /// Render state already emitted in the open pass (reset when a pass opens/ends).
     pass_rpipe: Option<(Handle, Handle)>,
+    /// mac (`VICTORY_METAL_RT_VARIANTS`): the Metal formats of the open pass's colour attachments (0: none).
+    pass_formats: [u64; 8],
     /// mac (`VICTORY_RAIN_LAYER`, `crate::metal::rain_layer`): the open pass, and its draws of raindrops, drawn into
     /// their layer when it ends.
     pass_shape: crate::metal::rain_layer::Shape,
@@ -2764,6 +2766,7 @@ impl Recording {
         } else {
             Vec::new()
         };
+        self.pass_formats = std::array::from_fn(|i| color_meta.get(i).and_then(Option::as_ref).map_or(0, |c| c.3));
         let mut colors = Vec::with_capacity(color_meta.len());
         for entry in color_meta {
             let (a, clear_color) = match entry {
@@ -3176,6 +3179,7 @@ impl Recording {
             Some(h) if self.rect_draw => h,
             _ => pull.map_or(p.handle, |q| q.render),
         };
+        let handle = p.handle_for(&self.pass_formats, handle, self.rect_draw && p.rect_vertex.is_some(), pull.is_some());
         if self.pass_rpipe != Some((handle, p.depth)) {
             s.render_pipeline(handle, p.depth);
             self.pass_rpipe = Some((handle, p.depth));
@@ -7793,6 +7797,8 @@ mod tests {
             depth: 0,
             wire: None,
             drops: None,
+            variant_src: None,
+            variants: Default::default(),
             raster: Default::default(),
             layout,
             stages: vec![(shader, Visibility::All)],
@@ -7910,6 +7916,8 @@ mod tests {
                 depth: 0,
                 wire: None,
                 drops: None,
+                variant_src: None,
+                variants: Default::default(),
                 raster: Default::default(),
                 layout,
                 stages: vec![(crate::pipeline::Shader::for_test("compute", translated), Visibility::All)],
@@ -7999,6 +8007,8 @@ mod tests {
             depth: 0,
             wire: None,
             drops: None,
+            variant_src: None,
+            variants: Default::default(),
             raster: Default::default(),
             layout,
             stages: vec![(shader, Visibility::All)],

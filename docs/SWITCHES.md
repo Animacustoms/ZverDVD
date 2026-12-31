@@ -70,6 +70,8 @@ For whoever starts the game from Terminal, or wants to know what a mode sets. In
 | `VICTORY_METAL_RR_FRAG_WAIT=3` | Half the render passes wait only before their fragment stage | in the profile | about 0 on average (GPU −4.3 ms by day, +1.1 and +3.2 ms by night) |
 | `VICTORY_SHADOW_TYPED_EVICT=120` | Every 120 frames, frees typed-view shadow buffers no slot uses | in the profile | check run: 1,321 of 1,415 freed |
 | `VICTORY_SHADOW_TYPED_REFILL=1` | A typed-view shadow found again is copied again from game memory | in the profile | on in the same check run |
+| `VICTORY_METAL_RT_VARIANTS=0` | Turns off pipelines made again for the formats they draw into; without them the phone's camera is coloured noise (from WinMac) | leave on | correctness |
+| `VICTORY_METAL_ATOMIC_LAYERS=1` | Layered R32 textures the title writes with atomics are made for them; before family 10 they all landed in slice 0 (from HybridMac) | in the profile | correctness |
 | `VICTORY_SHADOW_TYPED_REFRESH=1` | Typed-view shadows are copied again before a submission where the title rewrote their memory (idea from WinMac) | in the profile | a car's lamps went out in 29 % of the frames, now in none; about 0.3 ms of CPU a frame |
 | `VICTORY_SHADOW_SLICE_ARRAY=1` | A lamp's 16-bit shadow map of one slice is written as an array of that slice, as the title's copy programs want it; through a flat view the write is lost on M1 to M4 (from HybridMac) | in the profile | the dark square around the car and shadows of things not there are gone; strong jumps of the road's light 5.9 to 0.9 % (M2 Max) |
 | **Textures and streaming** | | | |
