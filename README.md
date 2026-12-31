@@ -78,18 +78,16 @@ Quality and Balanced follow the modes of the same names in [WinMac](https://gith
 
 ## Frame rates
 
-### Version 0.6.5, 28 December 2026
+### Version 0.6.9, 31 December 2026
 
-These are the figures of 0.6.5. There is no table for 0.6.9 yet.
-
-MacBook Pro M1 Max, 32 GB, macOS 27.3, HDR on, frame generation off. One run of each mode, one after another, after a restart of the Mac. Real frames only.
+MacBook Pro M1 Max, 32 GB, macOS 27.3, HDR on, frame generation off. One run of each mode, one after another. Real frames only.
 
 | Mode | Average fps | Fastest 10 % of frames (about) | Best 5 s | Best 10 % of 5 s windows | Worst 10 % of 5 s windows | 1% low | GPU a frame |
 |---|---|---|---|---|---|---|---|
-| **Ultra** | **21.2** | **28.0** | 23.9 | **23.6** | 18.6 | 15.0 | 43.4 ms |
-| **Quality** | **23.1** | **31.6** | 24.8 | **24.7** | 20.9 | 16.9 | 41.8 ms |
-| **Balanced** | **24.1** | **32.8** | 26.0 | **25.9** | 22.0 | 17.1 | 39.4 ms |
-| **Speed** | **25.7** | **33.6** | 29.8 | **29.2** | 23.1 | 18.2 | 34.9 ms |
+| **Ultra** | **21.2** | **28.1** | 24.2 | **23.9** | 18.5 | 15.3 | 42.3 ms |
+| **Quality** | **24.0** | **32.0** | 26.2 | **25.6** | 21.6 | 17.7 | 40.8 ms |
+| **Balanced** | **25.3** | **33.0** | 28.0 | **27.8** | 22.3 | 18.4 | 37.5 ms |
+| **Speed** | **26.8** | **34.8** | 31.0 | **30.8** | 23.5 | 18.9 | 34.0 ms |
 
 The benchmark is Rush Hour, of the [VODKA project](https://github.com/mathiash98/vodka-macos), which adapted it from PengVIn. We thank both for making it open.
 
@@ -107,6 +105,7 @@ All on the same M1 Max, real frames only. Until 20 December the scenes differ fr
 | 25 Dec | **0.5.0**, benchmark, Max | 1920x1080 | 19.4 | 48.4 ms |
 | 28 Dec | **0.6.0**, benchmark, Quality | 1920x1080 | 21.4 | 44.1 ms |
 | 28 Dec | **0.6.5**, benchmark, Ultra | 1920x1080 | 21.2 | 43.4 ms |
+| 31 Dec | **0.6.9**, benchmark, Ultra | 1920x1080 | 21.2 | 42.3 ms |
 
 Max, Quality of 0.6.0 and Ultra are three names of one mode: 1280x720 with the game's own distance, people and vehicles. The benchmark is another scene than the play above it, so do not compare across that line. The 0.5.0 and 0.6.0 runs had HDR off and the 30 fps limit.
 
