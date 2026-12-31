@@ -147,6 +147,9 @@ pub(crate) struct MetalTexture {
     /// Set when a new SRV lowers `min_viewed_mip` after initial upload so the
     /// newly exposed finer mips upload without waiting for a memory write.
     needs_mip_upload: AtomicBool,
+    /// mac (`VICTORY_METAL_BG_WAIT_REWRITTEN=1`): the last frame a look found its memory rewritten after an upload,
+    /// times 256, and how many such frames there were in a row, each within [`REWRITE_GAP`] frames of the one before.
+    rewrites: AtomicU64,
     views: RwLock<HashMap<ViewKey, Object>>,
     /// Finest mip levels the title has that this texture leaves out
     /// (`VICTORY_METAL_TEX_MIP_DROP`, memory on small Macs): level `n` of the
@@ -1190,6 +1193,8 @@ fn refresh_untried_taken(frame: u64, stream: &mut Stream) -> Vec<Staging> {
     if work.is_empty() {
         return Vec::new();
     }
+    // mac: a video's planes, first uploaded here, belong among those looked at before each submission from now on.
+    note_rewritten(&work, frame);
     super::upload_stats::add(Stat::UntriedTextures, work.len() as u64);
     super::upload_stats::add(Stat::UntriedFirst, work.iter().filter(|dw| !dw.tried).count() as u64);
     detile_in_turn(&work, stream)
@@ -1463,6 +1468,90 @@ pub(crate) fn viewed_with_watch(size: (u32, u32)) -> [usize; 4] {
     out
 }
 
+/// mac: the most frames between two rewritings of a texture the title keeps rewriting (a video of 30 frames a second
+/// over three textures at 60 fps: 6).
+const REWRITE_GAP: u64 = 12;
+
+/// mac: [`MetalTexture::rewrites`] once more, in frame `frame`.
+fn rewritten_again(was: u64, frame: u64) -> u64 {
+    let (last, row) = (was >> 8, was & 0xff);
+    let row = if row != 0 && frame.saturating_sub(last) <= REWRITE_GAP { (row + 1).min(0xff) } else { 1 };
+    frame << 8 | row
+}
+
+/// mac: whether `rewrites` says so in frame `frame`: twice in a row or more, and lately.
+fn often(rewrites: u64, frame: u64) -> bool {
+    rewrites & 0xff >= 2 && frame.saturating_sub(rewrites >> 8) <= REWRITE_GAP
+}
+
+/// mac: the textures the title keeps rewriting ([`often`]), for [`refresh_rewritten`].
+static REWRITTEN: Mutex<Vec<Arc<MetalTexture>>> = Mutex::new(Vec::new());
+
+/// mac (`VICTORY_METAL_BG_WAIT_REWRITTEN=1`): a look in frame `frame` found the memory of these rewritten.
+fn note_rewritten(work: &[DirtyWork], frame: u64) {
+    if !background::wait_rewritten() {
+        return;
+    }
+    for t in work.iter().filter(|dw| dw.tried || dw.tex.like_a_video()).map(|dw| &dw.tex) {
+        let was = t.rewrites.load(Ordering::Relaxed);
+        if was >> 8 == frame && was != 0 {
+            continue;
+        }
+        // (A video's from its first upload on: that may be of the zeros before its first frame.)
+        let now = if t.like_a_video() { frame << 8 | 2 } else { rewritten_again(was, frame) };
+        t.rewrites.store(now, Ordering::Relaxed);
+        if often(now, frame) {
+            let mut listed = REWRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+            if !listed.iter().any(|l| Arc::ptr_eq(l, t)) {
+                static SAID: AtomicU64 = AtomicU64::new(0);
+                if SAID.fetch_add(1, Ordering::Relaxed) < 24 {
+                    tracing::info!(
+                        frame,
+                        format = t.console_format,
+                        w = t.width,
+                        h = t.height,
+                        mips = t.mips,
+                        video = t.like_a_video(),
+                        "VICTORY_METAL_BG_WAIT_REWRITTEN: a texture the title keeps rewriting (the first 24 said)"
+                    );
+                }
+                listed.push(t.clone());
+            }
+        }
+    }
+}
+
+/// mac (`VICTORY_METAL_BG_WAIT_REWRITTEN=1`): before a submission, the textures the title keeps rewriting are looked
+/// at once more: what it wrote since the frame's look walked by goes in front of the submission that shows it. A video's
+/// planes are done some time in the frame, now before that walk and now after it, and showed the video's frame before
+/// in the second case. (After the frame's look was taken: two uploads of one texture go in the order of their pages.)
+pub(crate) fn refresh_rewritten(frame: u64, stream: &mut Stream) -> Vec<Staging> {
+    if !background::wait_rewritten() {
+        return Vec::new();
+    }
+    let listed: Vec<Arc<MetalTexture>> = {
+        let mut listed = REWRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+        listed.retain(|t| often(t.rewrites.load(Ordering::Relaxed), frame));
+        listed.clone()
+    };
+    if listed.is_empty() {
+        return Vec::new();
+    }
+    background::wait_if_shared(&listed);
+    let work: Vec<DirtyWork> = listed
+        .iter()
+        .filter_map(|t| {
+            let (tracked, tried, copy, zero, sum) = t.take_dirty_inner(frame, true)?;
+            Some(DirtyWork { tex: t.clone(), tracked, tried, copy, zero, sum })
+        })
+        .collect();
+    if work.is_empty() {
+        return Vec::new();
+    }
+    note_rewritten(&work, frame);
+    detile_in_turn(&work, stream)
+}
+
 pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
     refresh_viewed_as(frame, stream, false)
 }
@@ -1559,7 +1648,7 @@ fn refresh_viewed_as(frame: u64, stream: &mut Stream, background: bool) -> Vec<S
     // this look to leave it running, before any dirty page is taken.
     if background {
         super::late_textures::look(frame, &todo);
-        background::scanned(&todo);
+        background::scanned(&todo, frame);
     }
     let taking = std::time::Instant::now();
     // Phase 1 (single-threaded): attach trackers and take dirty pages without
@@ -1594,6 +1683,7 @@ fn refresh_viewed_as(frame: u64, stream: &mut Stream, background: bool) -> Vec<S
         work = take_dirty_batch(frame, &picked);
     }
     super::upload_stats::since(Stat::Phase1Ns, taking);
+    note_rewritten(&work, frame);
     let first = work.iter().filter(|dw| !dw.tried).count() as u64;
     super::upload_stats::add(Stat::Work, work.len() as u64);
     super::upload_stats::add(Stat::First, first);
@@ -1767,18 +1857,41 @@ pub(crate) mod background {
     static SCANNED: Mutex<Option<Scanned>> = Mutex::new(None);
 
     /// The running look's walk has ended with `todo` to look at.
-    pub(super) fn scanned(todo: &[std::sync::Arc<super::MetalTexture>]) {
+    pub(super) fn scanned(todo: &[std::sync::Arc<super::MetalTexture>], frame: u64) {
         if !no_wait() {
             return;
         }
+        let rewritten = wait_rewritten();
         let must_wait = todo
             .iter()
-            .any(|t| !t.tried.load(Ordering::Relaxed) || t.needs_mip_upload.load(Ordering::Acquire));
+            .any(|t| {
+                !t.tried.load(Ordering::Relaxed)
+                    || t.needs_mip_upload.load(Ordering::Acquire)
+                    || (rewritten && t.rewritten_often(frame))
+            });
         let textures = todo.iter().map(|t| std::sync::Arc::as_ptr(t) as usize).collect();
         *SCANNED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Scanned { must_wait, textures });
         // Under the look's lock, so a submission waiting for the walk is not missed.
         let _state = look();
         CHANGED.notify_all();
+    }
+
+    /// mac: `VICTORY_METAL_BG_WAIT_REWRITTEN=1` (off by default, for `VICTORY_METAL_BG_NO_WAIT=1`): a submission
+    /// also waits for a look that goes through a texture the title keeps rewriting.
+    ///
+    /// Why: a video's planes are rewritten for each of its frames, in turns over a few textures. At 60 fps the
+    /// first of the two frames that show one went before the upload and the second after it, or the other way round,
+    /// so the title's opening went back two frames of the video and forth again in every other frame (424 of the 544
+    /// frames with movement, on an M2 Max).
+    pub(super) fn wait_rewritten() -> bool {
+        static ON: OnceLock<bool> = OnceLock::new();
+        *ON.get_or_init(|| {
+            let on = no_wait() && crate::switch::on("VICTORY_METAL_BG_WAIT_REWRITTEN");
+            if on {
+                tracing::info!("VICTORY_METAL_BG_WAIT_REWRITTEN=1: a submission waits for a look that goes through a texture the title keeps rewriting (a video's)");
+            }
+            on
+        })
     }
 
     /// What is known of the running look for a submission with the textures
@@ -2674,6 +2787,7 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, key: Option<(MemoryKey
         tried: AtomicBool::new(false),
         min_viewed_mip: AtomicU8::new(u8::MAX),
         needs_mip_upload: AtomicBool::new(false),
+        rewrites: AtomicU64::new(0),
         checked: AtomicU64::new(u64::MAX),
         sum: AtomicU64::new(0),
         uploading: AtomicBool::new(false),
@@ -3779,6 +3893,7 @@ impl MetalTexture {
                         tried: AtomicBool::new(true),
                         min_viewed_mip: AtomicU8::new(0),
                         needs_mip_upload: AtomicBool::new(false),
+                        rewrites: AtomicU64::new(0),
                         checked: AtomicU64::new(u64::MAX),
                         sum: AtomicU64::new(0),
                         uploading: AtomicBool::new(false),
@@ -4017,6 +4132,21 @@ impl MetalTexture {
             stream.upload(c.buf, c.offset, c.row, c.image, c.tex, c.mip, c.slice, c.origin, c.size);
         }
         batch.finish()
+    }
+
+    /// mac: whether the title keeps rewriting its memory, as it does a video's planes.
+    fn rewritten_often(&self, frame: u64) -> bool {
+        self.like_a_video() || often(self.rewrites.load(Ordering::Relaxed), frame)
+    }
+
+    /// mac: a large picture of one level and of one or two channels of 8 bits, as a video's planes are.
+    fn like_a_video(&self) -> bool {
+        // R8_TYPELESS, R8_UNORM, R8G8_TYPELESS, R8G8_UNORM.
+        matches!(self.console_format, 48 | 49 | 60 | 61)
+            && self.mips == 1
+            && self.depth_or_layers <= 1
+            && self.width >= 480
+            && self.height >= 270
     }
 
     fn take_dirty(self: &Arc<Self>, frame: u64) -> Option<DirtyWork> {
@@ -4761,6 +4891,17 @@ pub(crate) fn from_memory() -> [u64; 3] {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_texture_rewritten_twice_in_a_row_is_one_the_title_keeps_rewriting() {
+        let once = super::rewritten_again(0, 100);
+        assert!(!super::often(once, 101), "once");
+        let twice = super::rewritten_again(once, 104);
+        assert!(super::often(twice, 105) && super::often(twice, 104 + super::REWRITE_GAP));
+        assert!(!super::often(twice, 105 + super::REWRITE_GAP), "not any more");
+        let later = super::rewritten_again(twice, 105 + super::REWRITE_GAP);
+        assert!(!super::often(later, 106 + super::REWRITE_GAP), "from the start again");
+    }
+
     /// `VICTORY_MIPS_ON_CARD` asked for and not applied: a large texture made
     /// from then on leaves out two levels or more, whatever
     /// `VICTORY_METAL_TEX_MIP_DROP` says; before, as many as it says. In a
@@ -5090,6 +5231,7 @@ mod tests {
             tried: AtomicBool::new(false),
             min_viewed_mip: AtomicU8::new(u8::MAX),
             needs_mip_upload: AtomicBool::new(false),
+            rewrites: AtomicU64::new(0),
             views: RwLock::new(HashMap::new()),
             drop: 0,
             twin: OnceLock::new(),

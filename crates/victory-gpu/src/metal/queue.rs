@@ -1275,6 +1275,25 @@ fn upload_viewed() {
         super::mipcard::tick();
     }
     let late = (crate::descriptor::metal::late_pending() || super::mipcard::pending()).then(hold_late);
+    // mac (`VICTORY_METAL_BG_WAIT_REWRITTEN=1`): a video's planes, written after that look walked by.
+    let rewritten = {
+        let mut stream = super::Stream::default();
+        let staging = super::texture::refresh_rewritten(frame, &mut stream);
+        // (A look left running that shared one of them was waited for: its uploads go first.)
+        if !stream.is_empty() {
+            if let Some((stream, staging)) = background::take_done()
+                && !stream.is_empty()
+            {
+                enqueue_submit(SubmitJob::Uploads { seq: 0, stream, staging, since: super::hole_lists::uploads() });
+            }
+            Some((stream, staging))
+        } else {
+            None
+        }
+    };
+    if let Some((stream, staging)) = rewritten {
+        enqueue_submit(SubmitJob::Uploads { seq: 0, stream, staging, since: super::hole_lists::uploads() });
+    }
     if !full && late.is_none() && !super::texture::has_untried() {
         count_late(running);
         return;
