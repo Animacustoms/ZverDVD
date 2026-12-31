@@ -59,6 +59,8 @@ pub(crate) struct Pending {
     screen: bool,
     /// A draw the title makes once (mac, see [`once`]): a screen pass too.
     once: once::Once,
+    /// mac (`VICTORY_RESOLVE_NO_WAIT`, [`super::no_wait`]): no frame waits for it, and it is made behind all others.
+    quiet: bool,
     /// Its shader named by `VICTORY_SKIP_PIPELINES`, if one is: it has no
     /// host pipeline and is never queued.
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
@@ -86,7 +88,9 @@ impl Pending {
         skip_hashes: &[String],
     ) -> Pending {
         let once = once::on() && once::drawn_once(&shaders);
-        Self::with_once(shaders, graphics, skip_hashes, once)
+        let mut p = Self::with_once(shaders, graphics, skip_hashes, once);
+        p.quiet = !p.screen && super::no_wait::names(p.shaders.iter().map(|s| s.hash.as_str()));
+        p
     }
 
     /// [`Pending::new`]; `once`: as a draw the title makes once.
@@ -115,6 +119,7 @@ impl Pending {
         Pending {
             screen: screen::budget().is_some() && (over_screen || once),
             once: once::Once::new(once),
+            quiet: false,
             key,
             shaders,
             graphics,
@@ -217,6 +222,13 @@ impl Pending {
         done.notify_all();
     }
 
+    /// mac: the pre-build's ([`super::ahead`]): made now, on this thread, with all the forms a run makes with it; whether Metal
+    /// has it.
+    pub(super) fn make_ahead(&self) -> bool {
+        self.make();
+        self.metal.get().is_some_and(Option::is_some)
+    }
+
     /// mac (`VICTORY_MODEL_FADE`): whether it draws into no colour target.
     fn depth_alone(&self) -> bool {
         self.graphics.as_ref().is_some_and(|g| g.targets.NumRenderTargets == 0)
@@ -259,6 +271,12 @@ impl Pending {
     /// mac (`super::short_first`): whether a worker took it (it may be in a queue still).
     pub(super) fn is_taken(&self) -> bool {
         self.taken.load(Ordering::Relaxed)
+    }
+
+    /// Tests: as `VICTORY_RESOLVE_NO_WAIT=1` has a program of its.
+    #[cfg(test)]
+    fn quiet_for_test(self) -> Pending {
+        Pending { quiet: true, ..self }
     }
 
     /// Tests: as if a worker took it.
@@ -439,15 +457,18 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         // draw waits for goes to the workers before any guess; the start
         // below then does nothing.
         if p.made.get().is_none() {
-            start(p, true);
+            start(p, !p.quiet);
         }
         super::related::used(p);
         #[cfg(feature = "diagnostics")]
         log("used", &p.key, String::new);
     }
+    // (mac: one that is `quiet` neither goes ahead of others nor holds the frame.)
     if p.made.get().is_none() {
-        start(p, true);
-        wait(p, crate::frame::current());
+        start(p, !p.quiet);
+        if !p.quiet {
+            wait(p, crate::frame::current());
+        }
     }
     // mac (`VICTORY_COMPUTE_WAIT_BURST`; one load without it, for a dispatch).
     if p.graphics.is_none() {
@@ -880,7 +901,11 @@ fn queue(p: Arc<Pending>, now: bool) {
     // mac (`VICTORY_SHORT_FIRST`; one load without it): screen passes, with workers of their own, keep their order.
     let mode = if kind == 0 { short_first::mode() } else { short_first::Mode::Off };
     let (lock, work) = &QUEUES[kind];
-    lock.lock().unwrap_or_else(|e| e.into_inner()).push(p, now, mode);
+    {
+        let mut lines = lock.lock().unwrap_or_else(|e| e.into_inner());
+        // (One an earlier run used is started early as ever, before it is asked for.)
+        if p.quiet && p.used.load(Ordering::Relaxed) { lines.push_quiet(p) } else { lines.push(p, now, mode) }
+    }
     work.notify_one();
 }
 
@@ -941,7 +966,11 @@ fn work(kind: usize) {
                 }
             }
         };
+        let quiet = next.quiet;
         if next.p.taken.swap(true, Ordering::Relaxed) {
+            if quiet && lock.lock().unwrap_or_else(|e| e.into_inner()).quiet_done() {
+                work.notify_one();
+            }
             continue; // its other queue entry
         }
         next.begins();
@@ -955,6 +984,10 @@ fn work(kind: usize) {
         p.make();
         if raised {
             set_priority(windows::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL);
+        }
+        // (Another is woken for the next quiet one: this worker may find one to make that goes before it.)
+        if quiet && lock.lock().unwrap_or_else(|e| e.into_inner()).quiet_done() {
+            work.notify_one();
         }
         if p.screen {
             screen::made();
@@ -1046,6 +1079,29 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(matches!(p.made.get(), Some(None)));
+    }
+
+    /// mac (`VICTORY_RESOLVE_NO_WAIT`): a quiet pipeline is queued once, not among those draws wait for, and is not
+    /// waited for, however often it is asked for; it is made all the same. Started early before, it stays where it is.
+    #[test]
+    fn a_quiet_pipeline_is_made_and_not_waited_for() {
+        let p = Arc::new(Pending::new(Vec::new(), None, &[]).quiet_for_test());
+        let started = Instant::now();
+        while p.made.get().is_none() && started.elapsed() < Duration::from_secs(10) {
+            assert!(ready(&p).is_none());
+            std::thread::yield_now();
+        }
+        assert!(matches!(p.made.get(), Some(None)), "made by a worker");
+        assert!(!p.now.load(Ordering::Relaxed), "never put ahead");
+        assert_eq!(p.waited_us.load(Ordering::Relaxed), 0, "never waited for");
+
+        let early = Arc::new(Pending::new(Vec::new(), None, &[]).quiet_for_test());
+        assert_eq!(enqueue(&early, false), Some(false), "started early");
+        // (Counted as waiting by `enqueue`, never handed to a worker: so it is never made, and would be waited for.)
+        assert!(ready(&early).is_none() && ready(&early).is_none());
+        assert!(!early.now.load(Ordering::Relaxed));
+        assert_eq!(early.waited_us.load(Ordering::Relaxed), 0);
+        WAITING.fetch_sub(1, Ordering::Relaxed);
     }
 
     /// A pipeline no worker makes (never queued here) is waited for one

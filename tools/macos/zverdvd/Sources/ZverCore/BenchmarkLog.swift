@@ -41,6 +41,8 @@ public struct BenchmarkLog: Sendable {
     var render: String?
     var output: String?
     public private(set) var commit: String?
+    /// ARM or x86, by the script's own line.
+    public private(set) var runs: HowItRuns.Kind?
 
     public init() {}
 
@@ -82,6 +84,8 @@ public struct BenchmarkLog: Sendable {
             // What was really upscaled: the colour texture's size, and the output's (the last).
             let numbers = line[r.upperBound...].prefix { $0 != "s" }.split { !$0.isNumber }.compactMap { Int($0) }
             if numbers.count >= 15 { render = "\(numbers[1])x\(numbers[2])"; output = "\(numbers[13])x\(numbers[14])" }
+        } else if runs == nil, let said = HowItRuns.Kind(line: line) {
+            runs = said
         } else if commit == nil, line.hasPrefix("forjavi-play: commit ") {
             commit = String(line.dropFirst("forjavi-play: commit ".count))
         } else if commit == nil, line.hasPrefix("forjavi-play: engine ") {
@@ -200,6 +204,7 @@ public struct BenchmarkResult: Equatable, Sendable {
     public var render: String?
     public var output: String?
     public var commit: String?
+    public var runs: HowItRuns.Kind?
 }
 
 extension BenchmarkLog {
@@ -219,7 +224,7 @@ extension BenchmarkLog {
                                low1: low1(counted.map(\.report)), sections: sections,
                                firstRun: translated + misses >= Self.firstRunFrom, disturbed: realInput > 0, refused: refused,
                                skipped: counted.map(\.report.skipped).max() ?? 0,
-                               render: render, output: output, commit: commit)
+                               render: render, output: output, commit: commit, runs: runs)
     }
 
     /// The reports that lie wholly between two times, each with its frames and its length.

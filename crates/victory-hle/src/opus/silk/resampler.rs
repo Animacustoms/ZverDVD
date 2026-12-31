@@ -1,3 +1,4 @@
+use crate::opus::silk::lean;
 use crate::opus::silk::macros::*;
 
 const RESAMPLER_DOWN_ORDER_FIR2: usize = 36;
@@ -27,6 +28,8 @@ const SILK_RESAMPLER_FRAC_FIR_12: [[i16; 4]; 12] = [
 
 const RESAMPLER_MAX_BATCH_SIZE_MS: i32 = 10;
 const RESAMPLER_ORDER_FIR_12: usize = 8;
+/// The most a batch takes in of SILK's own rates: 10 ms at 16 kHz.
+const LEAN_BATCH: usize = 160;
 
 /// Contiguous 8-tap coefficients per fractional phase, `[phase][tap]`, laid out
 /// exactly as the scalar interpolator consumes them:
@@ -112,6 +115,9 @@ pub struct SilkResampler {
     inv_ratio_q16: i32,
 
     mode: ResamplerMode,
+
+    /// ZverDVD (`VICTORY_OPUS_LEAN`): one short buffer for all blocks. Kept by [`Self::init`].
+    pub lean: bool,
 }
 
 impl Default for SilkResampler {
@@ -126,6 +132,7 @@ impl Default for SilkResampler {
             batch_size: 0,
             inv_ratio_q16: 0,
             mode: ResamplerMode::Copy,
+            lean: false,
         }
     }
 }
@@ -143,7 +150,10 @@ fn rate_id(rate_hz: i32) -> usize {
 
 impl SilkResampler {
     pub fn init(&mut self, fs_hz_in: i32, fs_hz_out: i32) -> i32 {
-        *self = Self::default();
+        *self = Self {
+            lean: self.lean,
+            ..Self::default()
+        };
 
         let in_id = rate_id(fs_hz_in);
         let out_id = rate_id(fs_hz_out);
@@ -276,9 +286,51 @@ impl SilkResampler {
         rest: &[i16],
         rest_len: i32,
     ) {
+        if self.lean && self.batch_size as usize <= LEAN_BATCH {
+            let mut buf = [0i16; 2 * LEAN_BATCH + RESAMPLER_ORDER_FIR_12];
+            let first = &first_block[..first_len.max(0) as usize];
+            let out_idx = self.iir_fir_lean(out, 0, first, &mut buf);
+            self.iir_fir_lean(out, out_idx, &rest[..rest_len.max(0) as usize], &mut buf);
+            return;
+        }
         // libopus calls silk_resampler_private_IIR_FIR once per block; so do we.
         let out_idx = self.iir_fir_block(out, 0, first_block, first_len);
         self.iir_fir_block(out, out_idx, rest, rest_len);
+    }
+
+    /// ZverDVD: [`Self::iir_fir_block`] in a buffer of the caller's, which is
+    /// filled as far as it is read, and with `lean::dot8`.
+    fn iir_fir_lean(
+        &mut self,
+        out: &mut [i16],
+        mut out_idx: usize,
+        input: &[i16],
+        buf: &mut [i16; 2 * LEAN_BATCH + RESAMPLER_ORDER_FIR_12],
+    ) -> usize {
+        for input in input.chunks(self.batch_size as usize) {
+            let end = 2 * input.len();
+            buf[..RESAMPLER_ORDER_FIR_12].copy_from_slice(&self.s_fir);
+            silk_resampler_private_up2_hq(
+                &mut self.s_iir,
+                &mut buf[RESAMPLER_ORDER_FIR_12..],
+                input,
+                input.len() as i32,
+            );
+            let most = (input.len() as i32) << 17;
+            let mut index_q16 = 0i32;
+            while index_q16 < most && out_idx < out.len() {
+                let phase = silk_smulwb(index_q16 & 0xFFFF, 12) as usize;
+                let at = (index_q16 >> 16) as usize;
+                let taps: &[i16; 8] = buf[at..at + 8].try_into().expect("eight");
+                let res_q15 = lean::dot8(taps, &FIR_COEFS_12_8[phase]);
+                out[out_idx] = silk_sat16(silk_rshift_round(res_q15, 15)) as i16;
+                out_idx += 1;
+                index_q16 += self.inv_ratio_q16;
+            }
+            self.s_fir
+                .copy_from_slice(&buf[end..end + RESAMPLER_ORDER_FIR_12]);
+        }
+        out_idx
     }
 
     /// Resample one contiguous input block, appending at `out_idx` and

@@ -89,7 +89,14 @@ fn parse(value: Option<&str>) -> [Option<String>; 2] {
 /// `VICTORY_COMPUTE_MOVES`, which read their dispatches by the same
 /// translations: `super::chain_places`, `super::frame_seam`, `super::moves`.)
 pub(crate) fn on() -> bool {
-    sets_on() || super::chain_places::on() || super::frame_seam::on()
+    sets_on() || super::chain_places::on() || super::frame_seam::lists_heap()
+}
+
+/// Whether the lists' dispatches, draws and commands are read: [`on`], or for
+/// `VICTORY_QUEUE_ORDER=2`, which does without the listed heap resources and
+/// leaves the translations and their key as they are.
+pub(crate) fn reads() -> bool {
+    on() || super::frame_seam::on()
 }
 
 /// Whether the switch itself names a program.

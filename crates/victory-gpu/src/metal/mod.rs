@@ -7,6 +7,7 @@
 //! zero-copy via `MTLResidencySet` / shared `MTLHeap`s, and command lists
 //! stream directly into Metal command buffers and `CAMetalLayer`.
 
+pub(crate) mod apart;
 pub(crate) mod bridge;
 pub(crate) mod buffer_sources;
 pub(crate) mod discards;
@@ -48,6 +49,9 @@ pub(crate) mod pick_waits;
 pub(crate) mod clear_stats;
 // mac (`VICTORY_METAL_GEOMETRY_WAIT`): passes whose vertices may read what the pixels before them wrote.
 pub(crate) mod geometry_wait;
+// mac (`VICTORY_METAL_PASS_USE=1`, log only): what of the passes' targets is loaded and stored for nothing.
+#[cfg(windows)]
+pub(crate) mod pass_use;
 // mac (`VICTORY_METAL_GOVERNOR`): the device's memory against a target, looked at once a frame.
 pub(crate) mod governor;
 // mac (`VICTORY_METAL_INDIRECT_GONE=1`, log only): indirect commands submitted without their memory.
@@ -58,12 +62,15 @@ pub(crate) mod cut_before;
 pub(crate) mod rt_unordered;
 // mac (`VICTORY_METAL_CLEAR_CENSUS=1`, log only): which targets the clears with a pass of their own clear.
 pub(crate) mod clear_census;
+// mac (`VICTORY_METAL_LATE_TEXTURES=1`, log only): textures behind the title's memory at a frame's first submission.
+pub(crate) mod late_textures;
 // mac (`VICTORY_METAL_EMPTY_LEVELS`): fine levels filled after a first look at empty memory.
 pub(crate) mod empty_levels;
 // mac (`VICTORY_METAL_FOLLOW_MIPS`): uploads begin at the finest level a slot shows now.
 pub(crate) mod follow_mips;
 pub(crate) mod evict_limits;
 pub(crate) mod evict_watch;
+pub(crate) mod queue_order;
 pub(crate) mod queue_stats;
 // mac (`VICTORY_METAL_RELEASE_BATCH`, `VICTORY_METAL_REAP_MAX`): how what is due is let go at a frame's end.
 mod reap_apart;
@@ -89,6 +96,10 @@ pub(crate) mod replay_tests;
 pub(crate) mod waits;
 // mac (`VICTORY_METAL_ATOMIC_ROOM=1|2`): memory of nobody's behind small textures programs write.
 pub(crate) mod atomic_room;
+// mac (`VICTORY_METAL_ATOMIC_LAYERS=1`): atomics on 32-bit textures reach every slice and level.
+pub(crate) mod atomic_layers;
+// mac (`VICTORY_METAL_UPLOAD_ONCE=1|2`): a texture written again is read and hashed once.
+pub(crate) mod upload_once;
 // mac (`VICTORY_METAL_R8_ATOMICS=1`): R8Uint textures programs write, kept as R32Uint.
 pub(crate) mod wide_r8;
 
@@ -134,6 +145,12 @@ pub(crate) struct Metal {
 /// process's).
 pub fn thread_cpu_ns() -> Option<u64> {
     metal().map(|m| m.bridge.thread_cpu_ns()).filter(|&ns| ns != 0)
+}
+
+/// That, and the calling thread's priority as macOS has it, the base one and the one now, each plus 1 (`VICTORY_BALLAST`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn thread_cpu() -> Option<[u64; 3]> {
+    metal().map(|m| m.bridge.thread_cpu()).filter(|words| words[0] != 0)
 }
 
 /// mac (`VICTORY_MOUSE=direct`): `crate::metal_poll_mouse`.
@@ -204,13 +221,18 @@ impl ThreadPort {
 }
 
 /// Of each of `ports`: its Mach run state and its processor time so far
-/// (ns); 0 for both when it is gone. `false` without the Metal bridge.
+/// (ns); 0 for both when it is gone. `false` without the Metal bridge, or from
+/// one that does not answer: said once, since what asks is an instrument, blind then.
 /// mac (`VICTORY_POOL_WAIT=1`, log only).
 pub fn thread_times(ports: &[u64], out: &mut [[u64; 2]]) -> bool {
     let Some(m) = metal() else { return false };
     let mut args = bridge::MachPollArgs { ports: ports.as_ptr() as u64, count: ports.len().min(out.len()) as u64, out: out.as_mut_ptr() as u64, ok: 0 };
     // SAFETY: the entry's struct; `count` ports in and two words out for each, both ours.
     unsafe { m.bridge.call(Call::MachPoll, &mut args) };
+    if args.ok == 0 {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!("the Metal bridge gives no processor times of threads: the lines that need them (VICTORY_POOL_WAIT, VICTORY_SILENCE_WATCH, VICTORY_LOADER_PRIORITY) are blind"));
+    }
     args.ok != 0
 }
 
@@ -296,6 +318,15 @@ fn make() -> Result<Metal, String> {
     #[cfg(windows)]
     let _ = crate::mac_switches::recording_cheap();
     let bridge = Bridge::load()?;
+    // mac: what the menu's file changed of this start (none without the file: no call).
+    let started = crate::live::started();
+    if !started.is_empty() && bridge.library_abi() == bridge::ABI {
+        for said in started {
+            let mut args = bridge::MenuArgs { op: bridge::MenuArgs::SWITCH, text: said.as_ptr() as u64, bytes: said.len() as u64, ..Default::default() };
+            // SAFETY: the entry's struct; the bridge copies the text.
+            unsafe { bridge.call(Call::MenuLive, &mut args) };
+        }
+    }
     let mut init = InitArgs {
         abi: bridge::ABI,
         ok: 0,
@@ -412,10 +443,21 @@ impl Metal {
         self.bridge.hdr_display()
     }
 
-    /// mac (`VICTORY_METAL_SMALL_PASSES`): makes the kernel of
+    /// mac (`VICTORY_METAL_SMALL_PASSES`): makes the kernel `which` of
     /// [`Stream::small_pass`] if it is not made; whether it is there.
-    pub(crate) fn small_pass_ready(&self) -> bool {
-        self.bridge.small_pass_ready()
+    pub(crate) fn small_pass_ready(&self, which: u64) -> bool {
+        self.bridge.small_pass_ready(which)
+    }
+
+    /// The pipeline archive for the pre-build ([`bridge::ArchiveArgs`]).
+    pub(crate) fn archive(&self, op: u64, first: u64) -> bridge::ArchiveArgs {
+        self.bridge.archive(op, first)
+    }
+
+    /// mac (`VICTORY_METAL_WAKE=1`): a submission of the title's begins, and nothing of it is prepared yet: a GPU with nothing
+    /// to do since 1.5 ms is given a kernel of one thread, to be awake when the submission's own work comes.
+    pub(crate) fn wake_soon(&self) {
+        self.bridge.wake_soon();
     }
 
     /// mac (`VICTORY_RAIN_LAYER`): makes the kernels of [`Stream::rain_resolve`] if they are not made; whether both are
@@ -1078,6 +1120,30 @@ impl Metal {
         HAS_LAYER.load(Ordering::Acquire)
     }
 
+    /// mac: gives the bridge what the menu says (`crate::overlay_picture`)
+    /// and the options it asked for (`crate::live`). On the presenting
+    /// thread, under its lock.
+    fn menu(&self) {
+        use bridge::MenuArgs;
+        for (slot, value) in crate::live::take() {
+            let mut args = match value {
+                Some(value) => MenuArgs { op: MenuArgs::SET, slot, value, ..Default::default() },
+                None => MenuArgs { op: MenuArgs::LOOK, slot, ..Default::default() },
+            };
+            // SAFETY: the entry's struct.
+            unsafe { self.bridge.call(Call::MenuLive, &mut args) };
+            crate::live::answered(slot, args.value, args.ok != 0);
+        }
+        if let Some(menu) = crate::overlay_picture::take() {
+            let mut args = match &menu {
+                Some(says) => MenuArgs { op: MenuArgs::SAYS, text: says.as_ptr() as u64, bytes: says.len() as u64, ..Default::default() },
+                None => MenuArgs { op: MenuArgs::GONE, ..Default::default() },
+            };
+            // SAFETY: the entry's struct; the words live until the call returns, and the bridge copies them.
+            unsafe { self.bridge.call(Call::MenuLive, &mut args) };
+        }
+    }
+
     /// Shows title frame `frame`, whose shown plane is `size` (width,
     /// height) when known, in VIctory's window. `pq`: that plane is the
     /// title's HDR10 one (`crate::hdr`). `refit`: the layer is given the
@@ -1088,6 +1154,10 @@ impl Metal {
             return;
         }
         HAS_LAYER.store(true, Ordering::Release);
+        // mac: the menu over the game and what it changed, ahead of the present that shows them; two loads without it.
+        if crate::live::pending() || crate::overlay_picture::pending() {
+            self.menu();
+        }
         let mut args = PresentArgs { frame, refit: u64::from(refit), texture, overlay, pq: u64::from(pq), ..Default::default() };
         let presenting = Instant::now();
         // SAFETY: the entry's struct.
@@ -1145,12 +1215,16 @@ impl Metal {
             // mac: `VICTORY_METAL_ROOM=1`'s line; nothing without it.
             room::log(frames);
             queue::packets::log(frames);
+            // mac: `VICTORY_METAL_COMPUTE_APART=1`'s lines; nothing without it.
+            apart::log(frames);
             // mac: `VICTORY_METAL_HELD_POLL=1`'s line; nothing without it.
             queue::held_poll_log();
             // mac: `VICTORY_SLOT_LATE`'s line; nothing without it.
             crate::descriptor::slot_late::log(frames);
             // mac: `VICTORY_SLOT_RUN`'s line; nothing without it.
             crate::list::metal::slot_run::log(frames);
+            // mac: `VICTORY_TABLE_REPEATS=1`'s lines; nothing without it.
+            crate::table_repeats::log();
             // mac: `VICTORY_DRAW_LEAN`'s line; nothing without it.
             crate::list::metal::draw_lean::log(frames);
             // mac: `VICTORY_BUILDING_LANES=1`'s line; nothing without it.
@@ -1171,6 +1245,8 @@ impl Metal {
             atomic_room::log();
             upload_stats::log(frames);
             upload_repeats::log(frames);
+            // mac: `VICTORY_METAL_LATE_TEXTURES`'s lines; nothing without it.
+            late_textures::log();
             viewed_mips::log(frames);
             follow_mips::log(frames);
             empty_levels::log();
@@ -1257,6 +1333,10 @@ impl Metal {
             if let Some(line) = crate::watch::take_lean(frames) {
                 tracing::info!("metal: {line}");
             }
+            // mac (`VICTORY_WRITING_SHARED=1`): the writes that did not take the guards' lock alone.
+            if let Some(line) = crate::watch::shared_writes::line(frames) {
+                tracing::info!("metal: {line}");
+            }
             // mac (`VICTORY_GUARD_LIFT=count`): from here on a thread of its own looks at who holds the guards' lock.
             crate::watch::lift::start();
             // mac (`VICTORY_GUARD_SHARDS=1`, `=count`): the guards' lock, whole or in parts by address.
@@ -1329,6 +1409,10 @@ impl Metal {
             }
             // mac (`VICTORY_SLOT_DIRECT`): the slots made from their records' words, and those given to the usual way.
             if let Some(line) = crate::descriptor::metal::direct_line(frames) {
+                tracing::info!("metal: {line}");
+            }
+            // mac (`VICTORY_SLOT_LIGHT`): the slots written with their own words alone.
+            if let Some(line) = crate::descriptor::metal::light::line(frames) {
                 tracing::info!("metal: {line}");
             }
             // mac (`VICTORY_SLOT_CACHE`): the wraps named in the records of buffer views.

@@ -18,7 +18,8 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 
 use super::mipcard::Hosted;
 
-/// Textures that wait for a drain, from which on they are made ahead of it (a usual drain brings some fifty).
+/// Uploads that wait for a drain, from which on their textures are made ahead of it (a usual drain brings some fifty).
+/// Uploads and not textures: one read each, and several may be of one texture.
 const BURST: usize = 128;
 
 /// Whether the switch is on (read once); its thread is started here.

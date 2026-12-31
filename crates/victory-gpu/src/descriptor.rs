@@ -38,6 +38,8 @@ pub(crate) mod slots;
 mod inline;
 // mac: one table by number for every thread (`VICTORY_SHAPES_SHARED`).
 mod shared;
+// mac: a shape's number by its hash alone (`VICTORY_SHAPES_LEAN`).
+mod shape_index;
 
 const HEAP_IIDS: [Iid; 4] = [
     guid(
@@ -560,19 +562,20 @@ pub(crate) fn sync_told_at_close() {
             continue;
         }
         let (Some(twin), Some(step)) = (heap.metal_made(), increment(heap.desc.kind)) else { continue };
-        let (from, step) = (std::time::Instant::now(), u64::from(step));
+        let (from, step) = (slot_late::Timed::now(slot_late::Both::Close), u64::from(step));
         // (Slots in memory that is not mapped keep their marks: the submission passes them by.)
         let Some(mut closing) = reports::early(start) else { continue };
         let (ranges, _) = mapped_ranges(std::mem::take(&mut closing.runs), start, step, heap.desc.count);
         if ranges.is_empty() {
             continue;
         }
-        let (made, busy, locks) = slot_late::hold(|| twin.make_told(&ranges, start, step));
+        let told = slot_late::hold(|| twin.make_told(&ranges, start, step));
         let record = |index: u32| start + u64::from(index) * step;
-        // (Where BUILDING was busy the next closing list tries again what this one would have made: no texture's slot.)
-        let again = |index| busy != 0 && metal::plain_buffer(record(index));
+        // (Where BUILDING was busy, or a stripe another's, the next closing list tries again what this one would have made:
+        // no texture's slot.)
+        let again = |index| told.busy + told.left != 0 && metal::plain_buffer(record(index));
         reports::made_early(start, &closing, &ranges, again, |index| !twin.unmade(index, record(index)));
-        slot_late::closed(made, busy, locks, from);
+        slot_late::closed(&told, from);
     }
 }
 
@@ -1497,6 +1500,27 @@ static VIEWS: std::sync::RwLock<Views> = std::sync::RwLock::new(Views {
     free: Vec::new(),
 });
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
+
+/// mac (`VICTORY_TABLE_REPEATS=1`, log only): what the record in a slot of the title's names.
+#[cfg(windows)]
+pub(crate) fn record_class([tag, i, generation]: [u32; 3]) -> crate::table_repeats::Class {
+    use crate::table_repeats::Class;
+    if tag != VIEW_TAG || (i, generation) == (0, 0) {
+        return Class::Empty;
+    }
+    if inline::constant(i, generation).is_some() {
+        return Class::Constant;
+    }
+    // (Of the view table's entries, and of a mip handle's view, which are no placed ones, nearly all are textures.)
+    let Some((_, number)) = inline::placed(i, generation) else { return Class::Texture };
+    if metal::goes_direct(number) {
+        return Class::Buffer;
+    }
+    match inline::placed_view(number, 0) {
+        Some(View::Placed(_, resource, _)) if resource[0] == 1 => Class::Usual,
+        _ => Class::Texture,
+    }
+}
 
 /// mac: since the last views line ([`log_views`]): waits for [`VIEWS`] that
 /// was not free, shared and alone, and their nanoseconds; new table

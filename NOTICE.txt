@@ -115,7 +115,9 @@ crates/victory-loader/src/far_trees.rs.
 From WinMac (GPL-3.0-or-later): a texture row's bounds from its two ends (#497),
 in crates/victory-formats/src/texture.rs; a frame's letting go on a thread of its
 own (#498), in crates/victory-gpu/src/metal/reap_apart.rs; the survey of tile
-sizes (e94c844a, by Rasmus), in tools/macos/metal-bridge.sh.
+sizes (e94c844a, by Rasmus), in tools/macos/metal-bridge.sh; a long command
+buffer sent in parts (its EARLY_COMMIT, tools/metal/bridge/mtl4-cmd-submit.h), in
+tools/macos/metal-bridge-m4.sh (VICTORY_METAL4_EARLY).
 From skuza-oss/vodka (LARP_SUBMIT_AHEAD, there from LarpCity #5706;
 GPL-3.0-or-later): submissions on a thread of their own, in
 crates/victory-gpu/src/metal/submit_ahead.rs.
@@ -154,6 +156,12 @@ The fault VICTORY_ROAD_GRADIENTS is for, the program and its four reads, and tha
 the gradients belong where the coordinates are made, are from vodka-macos
 (643a8c3c by skuzadev, adapted from #1566 by @rison1337, GPL-3.0). The code in
 crates/victory-gpu/src/road_gradients.rs is our own.
+
+That the title's lamps can be drawn larger into its light grid in their four
+vertex programs, before the first use of the radius, is from vodka-macos (pull
+request 65 by tyomechka, light_vs.rs, GPL-3.0; for HybridMac and WinMac #643
+before it). How much larger, where the half ball and the cone begin, and the code
+in crates/victory-gpu/src/light_grow.rs are our own.
 
 Contains parts of larp-macos, https://git.gtahub.st/baghdady92usa/larp-macos
 (GPL-3.0-or-later; taken and changed on 26 December 2026: which seat of a
@@ -388,6 +396,13 @@ TeamConceptKR), in crates/victory-shader/src/ir/walk.rs; numbers of normalized
 formats as two products (after c497761, Alexey), in
 crates/victory-shader/src/emit/lower/buffer.rs.
 
+After WinMac 9628ba74 (GPL-3.0-or-later): crates/victory-gpu/src/live.rs and
+overlay_picture.rs and tools/macos/metal-bridge-menu.sh (the menu over the game
+and what it changes while the title runs), crates/victory-hle/src/settings/ and
+modules/gameinput_panel.rs (how that menu is worked), first_person.rs there (the
+title's first-person view), and the curve of VICTORY_HDR_SHADOWS in
+tools/macos/metal-bridge.sh.
+
 In the Metal bridge, tools/macos/metal-bridge.sh, from WinMac or after it: the
 priority of the thread that takes page faults under Rosetta (#625,
 mattvicemusic); the picture fitted to a screen of another shape (6d9fb03,
@@ -588,7 +603,9 @@ Contains further parts of WinMac, https://github.com/sahib453/WinMac
   Farhan Akhtar; descriptor/inline.rs: a96774a and #149;
 - crates/victory-gpu/src/ambient_estimate_set.rs, the noise that moves: #616,
   2660660 by 2vv22mchg6-star, and the keeping of #233;
-- crates/victory-gpu/src/texback.rs, the phone's photo: #533 by bgrishin;
+- crates/victory-gpu/src/texback.rs, the phone's photo: #533 by bgrishin; the
+  water of rivers and pools, with the layout of a render target in
+  crates/victory-formats/src/texture.rs: #353, 512e1402 by 5ame-24, 684a6f8a;
 - crates/victory-gpu/src/pager.rs, metal/memory.rs, the app's and the game
   crate's pager.rs, crates/victory-hle/src/modules/sleep_direct.rs, and the
   staging of commands in dstorage.rs beside it: ab1d7f8;
@@ -813,6 +830,25 @@ Contains a part of WinMac (GPL-3.0-or-later; taken from 03c87e1b and changed on 
 December 2026: 16-bit samples made eight at once, in
 crates/victory-formats/src/xma/sse.rs.)
 
+Contains further parts of HybridMac by bobaknabe,
+https://github.com/TheHandsomeShr3k/HybridMac
+(GPL-3.0-or-later, with the additional terms of its NOTICE; taken and changed on
+29 December 2026):
+- converted shaders used in their files, without a copy in memory (1c0692c), in
+  tools/macos/metal-bridge.sh and tools/macos/tests/shader-files.sh;
+- a draw without a whole primitive runs nothing (bad93e5), in
+  tools/macos/metal-bridge.sh and tools/macos/tests/whole-primitives.sh;
+- the title's functions that read numbers, with a locale of their own
+  (9bc3a55), in crates/victory-hle/src/modules/number_locale.rs and
+  tests/number_locale.rs;
+- atomics on 32-bit textures reach every slice and level (e6d74b9), in
+  crates/victory-gpu/src/metal/atomic_layers.rs and texture.rs.
+
+Contains a part of WinMac, https://github.com/sahib453/WinMac, pull request 874 by
+Coderunner07 (GPL-3.0-or-later; taken from 05e9e8af and changed on 29 December
+2026): a texture written again is read and hashed once, in
+crates/victory-gpu/src/metal/upload_once.rs and texture.rs.
+
 What the compilers put into victory.exe and victory_metal.dll (not in here; in a
 program that is built, and so in a ready-made engine):
 - start-up code and libraries of mingw-w64 (https://www.mingw-w64.org), in every
@@ -829,6 +865,32 @@ program that is built, and so in a ready-made engine):
   Rust's own library: MIT, Apache-2.0, BSD-3-Clause and other permissive terms.
   Which they are, and their licences: tools/macos/licences/Rust-packages.txt
   (written by tools/macos/rust-licences.py), in an engine RUST-LICENSES.txt.
+
+Contains further parts of WinMac by sahib453 and the WinMac contributors,
+https://github.com/sahib453/WinMac (0fe7aa29, GPL-3.0-or-later; taken and
+changed on 29 December 2026): from its Metal 4 command path (tools/metal/bridge/
+mtl4-cmd-state.h and mtl4-cmd-submit.h) the start and its conditions, the ring of
+command buffers, the classes of GPU faults and the halt after them, the limits of
+waits, the order between a Metal 4 and a Metal 3 queue, and the place turned over
+before an indirect mesh draw; and from mtl4-fx.h there MetalFX's upscaler inside
+the command buffer, with the encoder before it and the barrier after it, and the
+order of a present on a Metal 4 queue, in
+tools/macos/metal-bridge-m4.sh. That on M1 to M4 every encoder waits with all
+stages is the setting of HybridMac by bobaknabe (f8344f65, GPL-3.0-or-later)
+there; no code of it is taken. The encoders that answer Metal 3's calls, the way
+back to Metal 3 and the log are our own.
+
+Contains further parts of Florida Driving Sim (florida-driving-sim) v1.5.1,
+https://codeberg.org/RobinWithoutBatman/florida-driving-sim (GPL-3.0-or-later;
+taken and changed on 30 December 2026), from apps/fds-run/src/prebuild.rs,
+crates/fds-formats/src/shaderpack_stream.rs and crates/fds-gpu/src/pipeline.rs:
+the pre-build of the title's pipelines on Metal before the game, which files are
+read first, which pipelines are worth making without a list, how a record's
+program is told from another that starts alike, and the usual raster and depth
+states of a record whose own are not named, in apps/victory/src/prebuild.rs,
+apps/victory/src/prebuild/metal.rs and crates/victory-gpu/src/pipeline/ahead.rs.
+Its list of pipelines is not taken. The rounds, the marks of what is done and the
+limits of threads and disk are our own.
 
 The last section: where the licences were read (27 December 2026). In a copy on
 the author's disk, each with the text of GPL version 3 in LICENSE and

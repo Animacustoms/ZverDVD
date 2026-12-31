@@ -113,8 +113,8 @@ fn bias() -> Option<f32> {
 
 /// The container to keep for the one passed, whose BLAKE3 is `digest`: itself,
 /// or with the switch on and for the one program, its changed copy. (The two of
-/// [`crate::shadow_tile`], the one of [`crate::glass_smooth`] and the two of
-/// [`crate::rain_drops`] too, with switches of their own: this is the one place both
+/// [`crate::shadow_tile`], the one of [`crate::glass_smooth`], the two of
+/// [`crate::rain_drops`] and the four of [`crate::light_grow`] too, with switches of their own: this is the one place both
 /// the title's pipelines and the warm-up ask.)
 pub(crate) fn container<'a>(bytes: &'a [u8], digest: &blake3::Hash) -> Cow<'a, [u8]> {
     if let Some(changed) = crate::shadow_tile::container(bytes, digest) {
@@ -124,6 +124,9 @@ pub(crate) fn container<'a>(bytes: &'a [u8], digest: &blake3::Hash) -> Cow<'a, [
         return Cow::Owned(changed);
     }
     if let Some(changed) = crate::rain_drops::container(bytes, digest) {
+        return Cow::Owned(changed);
+    }
+    if let Some(changed) = crate::light_grow::container(bytes, digest) {
         return Cow::Owned(changed);
     }
     let (n, gradients) = (bias(), crate::road_gradients::asked());

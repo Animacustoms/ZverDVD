@@ -11,3 +11,8 @@ VICTORY_FAR_TREES=0
 # Detailed models of the world reach half of the title's distance, 525 m of 1000 (the owner's decision of 28 December 2026; the
 # profile says 0.7).
 VICTORY_LOD_SCALE=0.5
+# The main list's two priorities, which zverdvd_eco leaves out: this mode was driven with them on an M1 Max (29 December 2026). A test
+# compares them with that list. "max:": on a chip that is a Max or an Ultra alone; on others, where it has not run, the launch script
+# and ZverDVD take the line for not there.
+VICTORY_THREAD_CLASS=max:submit=49,completion=49,xma=45
+VICTORY_HEAP_SYNC_PRIORITY=max:high

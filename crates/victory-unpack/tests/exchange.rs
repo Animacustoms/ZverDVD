@@ -147,6 +147,42 @@ fn came(lent: Lent, plain: &[u8]) -> bool {
     right
 }
 
+/// The bytes of a job that is settled stay as they are while others come and go, until they are dropped, on another thread;
+/// meanwhile a wait for the next job is a wait.
+#[test]
+fn settled_bytes_stay_and_nobody_waits_for_them() {
+    let data = Data::new(1, 2, 1 << 20);
+    let link = Arc::new(link(2, 1).unwrap());
+    let named = Named::default();
+    let first = lend(&link, &named, &data, 0).unwrap();
+    while matches!(first.look(), Taken::Running) {
+        first.wait(Duration::from_millis(50), 1);
+    }
+    let settled = first.settle().expect("ended");
+    // (The whole area many times over: a place that is not free would be written.)
+    for _ in 0..300 {
+        assert!(came(lend(&link, &named, &data, 1).unwrap(), &data.streams[1].2));
+    }
+    assert!(settled.bytes() == Some(&data.streams[0].2[..]));
+    signal(link.helper(), STOP);
+    let next = lend(&link, &named, &data, 1).unwrap();
+    assert!(!next.wait(Duration::from_millis(50), 1), "woken by a job that is settled");
+    signal(link.helper(), CONT);
+    assert!(came(next, &data.streams[1].2));
+    std::thread::spawn(move || drop(settled)).join().unwrap();
+    // Its place is free again: 200 more, each kept until the next is there.
+    let mut kept = None;
+    for _ in 0..200 {
+        let lent = lend(&link, &named, &data, 0).unwrap();
+        while matches!(lent.look(), Taken::Running) {
+            lent.wait(Duration::from_millis(50), 1);
+        }
+        kept = lent.settle();
+        assert!(kept.as_ref().is_some_and(|kept| kept.bytes() == Some(&data.streams[0].2[..])));
+    }
+    drop(kept);
+}
+
 /// How long the thread that watches the helper does not look at it (in the game's run of 23 December: 11.3 s).
 const AWAY: Duration = Duration::from_secs(11);
 
@@ -488,6 +524,94 @@ fn a_helper_that_does_not_start_is_tried_again() {
     keeper.end();
     thread.join().unwrap();
     assert_eq!(*heard.lock().unwrap(), [('n', 0), ('n', 0), ('n', 0), ('s', 4)]);
+}
+
+/// A disk of its own for a test, an image of `mib` MiB: taken off and removed at the end.
+struct Disk {
+    image: PathBuf,
+    at: PathBuf,
+}
+
+impl Disk {
+    fn new(mib: usize) -> Disk {
+        let disk = Disk { image: name("disk").with_extension("dmg"), at: name("mounted") };
+        std::fs::create_dir(&disk.at).unwrap();
+        let size = format!("{mib}m");
+        hdiutil(&["create".as_ref(), "-quiet".as_ref(), "-size".as_ref(), size.as_ref(), "-fs".as_ref(), "APFS".as_ref(), "-volname".as_ref(), "victory-unpack-test".as_ref(), disk.image.as_os_str()]);
+        hdiutil(&["attach".as_ref(), "-quiet".as_ref(), "-nobrowse".as_ref(), "-mountpoint".as_ref(), disk.at.as_os_str(), disk.image.as_os_str()]);
+        disk
+    }
+
+    /// Writes `file` there until the disk is full (`most` MiB at most); the MiB it took.
+    fn fill(&self, file: &str, most: usize) -> usize {
+        let mut file = std::fs::File::create(self.at.join(file)).unwrap();
+        let piece = vec![0x5au8; 1 << 20];
+        let full = |e: std::io::Error| assert_eq!(e.kind(), std::io::ErrorKind::StorageFull, "{e}");
+        for n in 0..most {
+            if let Err(e) = file.write_all(&piece).and_then(|()| file.sync_data()) {
+                full(e);
+                return n;
+            }
+        }
+        most
+    }
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        // (A helper that is ending may hold its file there for a moment.)
+        for _ in 0..20 {
+            let off = std::process::Command::new("hdiutil").args(["detach", "-quiet", "-force"]).arg(&self.at).status();
+            if off.is_ok_and(|s| s.success()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        // (Not emptied: if the disk could not be taken off, it is left for whoever runs the test to see.)
+        let _ = (std::fs::remove_dir(&self.at), std::fs::remove_file(&self.image));
+    }
+}
+
+fn hdiutil(arguments: &[&std::ffi::OsStr]) {
+    let done = std::process::Command::new("hdiutil").args(arguments).output().unwrap();
+    assert!(done.status.success(), "hdiutil {arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
+}
+
+/// A disk with less room than the shared memory: there is no helper, the error says why, and the room is given back.
+#[test]
+fn without_room_on_the_disk_there_is_no_helper() {
+    let disk = Disk::new(64);
+    let shared = disk.at.join("shared");
+    let error = Client::start(Path::new(HOST), 2, Duration::from_secs(10), &shared, shared.as_os_str()).err().expect("no room, and a helper all the same");
+    assert_eq!(error.kind(), std::io::ErrorKind::StorageFull, "{error}");
+    assert!(!shared.exists());
+    // (The system may take a moment to give a removed file's room back.)
+    let until = Instant::now() + Duration::from_secs(10);
+    while disk.fill("after", 16) < 16 {
+        assert!(Instant::now() < until, "the room is not given back");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The disk fills up while the helper is at work: its memory has its room already, all of it, and every byte is right.
+#[test]
+fn a_disk_that_fills_up_later_takes_nothing_from_the_helper() {
+    let disk = Disk::new(320);
+    let shared = disk.at.join("shared");
+    let client = Client::start(Path::new(HOST), 4, Duration::from_secs(10), &shared, shared.as_os_str()).unwrap();
+    let filled = disk.fill("rest", 320);
+    assert!(filled < 320 - 128, "{filled} MiB beside the shared memory's 128: its room was not taken");
+    // Sixteen jobs of 8 MiB have the whole area.
+    let data = Data::new(5, 16, 8 << 20);
+    let (caller, file) = (client.caller().unwrap(), client.file(&data.path).unwrap());
+    for _ in 0..3 {
+        let jobs: Vec<Job> = (0..16).map(|n| post(&client, caller, file, &data, n)).collect();
+        for (job, (_, _, plain)) in jobs.into_iter().zip(&data.streams) {
+            assert!(right(&client, &job, plain));
+            client.done(job);
+        }
+    }
+    assert!(!client.gone());
 }
 
 /// A job that stood in the queue has half the wait from when it was begun; one that was begun at once, the whole wait.

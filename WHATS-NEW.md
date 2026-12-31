@@ -2,6 +2,32 @@
 
 Every version of ZverDVD, the newest first. The oldest entries, at the bottom, are the history of ForjaVI, the project it is a fork of. How to install and play: [README](README.md).
 
+## ZverDVD 0.6.9 (31 December 2026)
+
+This release adds things testers asked for and fixes small bugs. I am away for the weekend; a serious update is planned by 3 January.
+
+This version is about Metal 4, a menu over the game, and playing on ARM without the Terminal.
+
+- **Metal 4.** On macOS 26 and newer the game's work goes to the GPU through Metal 4. If the GPU reports a fault there, the port goes back to Metal 3 where it can, and the log says why.
+- **A menu over the game.** Press fn+F10, or View and Menu together on a pad. It has the frame-rate counter, frame generation, HDR with its brightness and dark areas, the light of the sky, the screen effects and the mouse's speed. Each row says whether it takes effect at once or at the next start. Your choices are kept beside your saves; the saves are not touched. In English, Russian, Ukrainian and Portuguese.
+- **A key for the frame-rate counter:** fn+F9.
+- **Frame generation and displays.** It now goes by the refresh rate of the display the game's window is on, not of the main one. On a 60 Hz display frames are generated up to a higher frame rate than before.
+- **The window on a second display.** If `VICTORY_WINDOW_SECONDARY` finds no display to go to, the window opens on the main one, and the log says what to write.
+- **Rivers and pools.** The game now gets the real water around you, which should stop pools and rivers from dragging everything in them one way. From WinMac.
+- **Fast unpacking in every mode and on every Mac.** Streamed data is unpacked by a helper built for Apple silicon. Speed, and Balanced on a Mac with 24 GB or less, went without it until now. If it cannot start, the game unpacks by itself as before.
+- **Build for ARM.** If you play from the sources on macOS 27 or newer, the launcher builds the ARM version itself: it checks what your Mac lacks, shows the stage, and leaves what you play with in place until the new build has been tried. Your saves stay where they are.
+- **A hint about the game's files.** Under **Folders** the launcher says if large files of the game are missing or look unfinished. It never stops you from playing and leaves mods alone.
+- **Mouse and keyboard on ARM.** They no longer need the x86 version. This is new, and we have not tried it in the game ourselves: please tell us how it goes. To go back to the x86 version for a run, start the game from Terminal with `FORJAVI_EXE=x86_64`.
+- **Sound** is decoded with less work.
+
+We have not measured a full table for this version yet; the one in the README is of 0.6.5.
+
+**Not looked at closely yet:** the menu over the game, the key for the counter, a second display, and rivers and pools have not been checked by eye in the game. If something is wrong with them, please tell us.
+
+**Known:** with Metal 4, one long frame now and then, as when the scene changes; we have not found the cause yet. While the menu over the game is there, View or Menu pressed alone reaches the game up to 80 ms later; `VICTORY_MENU=0` among the extra flags under **Advanced** takes the menu away. On chips other than Max this set of settings has not been run yet, and on macOS 15 to 26 we have not tested this version ourselves. Of the problems of 0.6.5 there still are the second crash of Wine at the start, a start that hangs without a window, and in the sound short clicks and music that can seem a little strained.
+
+**The first run is long, and the screen stays black for several minutes. This is normal:** the game's shaders are being translated. Do not close the game: the picture comes in part by part. It happens once, and again after an update. Judge the speed by the second run.
+
 ## ZverDVD 0.6.5 (29 December 2026)
 
 This version is about sound, a safer start and modes that can be compared with other ports. The game may also run above 30 fps now.

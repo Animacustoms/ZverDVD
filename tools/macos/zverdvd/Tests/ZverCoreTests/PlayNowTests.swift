@@ -61,8 +61,8 @@ final class PlayNowTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(Settings.self, from: JSONEncoder().encode(s)), s)
     }
 
-    /// Generated frames turned on in this mode bring every line that is for them, and no other: the rest of the list as
-    /// it is in the repository reaches the game the same, here and on a small Mac. Off until then.
+    /// Generated frames turned on in this mode bring the one switch that turns them on, and nothing else: the lines beside it
+    /// are passed either way, for the menu over the game. Off until then. Here and on a small Mac.
     func testGeneratedFramesCanBeTurnedOn() throws {
         let values = try XCTUnwrap(PlayNow.load(root: root, bundled: nil))
         for small in [false, true] {
@@ -70,14 +70,19 @@ final class PlayNowTests: XCTestCase {
             let given = { (s: Settings) in Dictionary(uniqueKeysWithValues: PlayNow.environment(s, list: list, prefix: "/p", hdrScreen: true)) }
             var s = Settings()
             let off = given(s)
-            XCTAssertFalse(off.keys.contains { $0.contains("FRAMEGEN") || $0.contains("HDR") })
+            XCTAssertNil(off[PlayNow.frameSwitch])
+            XCTAssertFalse(off.keys.contains { $0.contains("HDR") })
+            // (Off, a run is what it was before those lines were passed, and those lines.)
+            let beside = PlayNow.frameGeneration(values).filter { $0.key != PlayNow.frameSwitch }
+            XCTAssertEqual(off.filter { $0.key.hasPrefix("VICTORY_FRAMEGEN") }, beside)
+            XCTAssertGreaterThan(beside.count, 3)
             // (What is chosen for the other modes is nothing to it, either way.)
             s.frameGen = true
             XCTAssertEqual(given(s), off)
             s.playFrameGen = true
             let on = given(s)
             XCTAssertEqual(on["VICTORY_FRAMEGEN"], "mvfg")
-            XCTAssertEqual(on.filter { !$0.key.hasPrefix("VICTORY_FRAMEGEN") }, off)
+            XCTAssertEqual(on.filter { $0.key != PlayNow.frameSwitch }, off)
             XCTAssertEqual(on.filter { $0.key.hasPrefix("VICTORY_FRAMEGEN") }, PlayNow.frameGeneration(values))
         }
     }
@@ -184,7 +189,7 @@ final class PlayNowTests: XCTestCase {
         let build = { (s: Settings) in
             Dictionary(uniqueKeysWithValues: EnvBuilder.build(s, prefix: "/p", numeric: [], renderSizeOK: false, frameGeneration: PlayNow.frameGeneration(self.list)))
         }
-        XCTAssertFalse(build(s).keys.contains { $0.hasPrefix("VICTORY_FRAMEGEN") })
+        XCTAssertEqual(build(s).filter { $0.key.hasPrefix("VICTORY_FRAMEGEN") }, ["VICTORY_FRAMEGEN_PACE": "1"])
         s.frameGen = true
         XCTAssertEqual(build(s).filter { $0.key.hasPrefix("VICTORY_FRAMEGEN") }, ["VICTORY_FRAMEGEN": "mvfg", "VICTORY_FRAMEGEN_PACE": "1"])
         s.flags = ["VICTORY_FRAMEGEN_PACE": "0"]

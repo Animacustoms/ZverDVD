@@ -22,6 +22,9 @@
 //!   shading" though pixels alone read it, so this gives back most of what the
 //!   overlap won: for a comparison of the picture.
 //!
+//! Every mode has a line more for the two programs of [`WATCHED`], whatever
+//! their pairs' counts are: the first line has room for the most frequent alone.
+//!
 //! The groups of a call are read for this alone; the barrier recorded stays the
 //! one for everything it always was, and nothing is ever left out for it.
 
@@ -166,6 +169,25 @@ pub(crate) struct Seen {
 
 const MOST: usize = 4;
 
+/// The vertex programs with a line of their own: the glow of a lamp
+/// (`VS_corona`) and what an eye gives back of one
+/// (`VS_corona_eye_retroreflection`), which read the depth for how much of the
+/// lamp is seen.
+const WATCHED: [&str; 2] = ["9453de2c1f865e27", "cc6fad3e96a90a14"];
+
+/// What was seen of one of them.
+#[derive(Default)]
+struct Watched {
+    /// How often a pass went over to a pipeline of it (its draws in a row are one).
+    taken: u64,
+    /// Of these, in passes with no such barrier since the pass before, by what lay between.
+    unnamed: [u64; 3],
+    /// The others, in all their pairs (one is in as many as its pass has kinds of barriers).
+    pairs: HashMap<Pair, u64>,
+}
+
+static WATCH: Mutex<Option<[Watched; WATCHED.len()]>> = Mutex::new(None);
+
 impl Seen {
     /// The title's barrier with these records; what is the most it says.
     pub(crate) fn barrier(&mut self, records: &[Raw]) -> Says {
@@ -205,6 +227,10 @@ impl Seen {
     /// A draw of the open pass runs other programs: the geometry's, whether it
     /// reads anything but its own indices and root constants, and the last one.
     pub(crate) fn drawn(&mut self, geometry: &str, reads: bool, last: &str) {
+        if let Some(i) = WATCHED.iter().position(|w| *w == geometry) {
+            let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+            self.watched(&mut watch.get_or_insert_with(Default::default)[i], geometry);
+        }
         if reads && !self.open.is_empty() {
             let mut pairs = PAIRS.lock().unwrap_or_else(|e| e.into_inner());
             let pairs = pairs.get_or_insert_with(HashMap::new);
@@ -218,6 +244,19 @@ impl Seen {
         if self.last != last {
             self.last.clear();
             self.last.push_str(last);
+        }
+    }
+}
+
+impl Seen {
+    /// [`Seen::drawn`] for one of [`WATCHED`], whatever it reads.
+    fn watched(&self, of: &mut Watched, geometry: &str) {
+        of.taken += 1;
+        if self.open.is_empty() {
+            of.unnamed[self.open_behind as usize] += 1;
+        }
+        for &(says, sides) in &self.open {
+            *of.pairs.entry((says, self.open_behind, sides, self.before.clone(), geometry.to_owned())).or_insert(0) += 1;
         }
     }
 }
@@ -249,35 +288,61 @@ pub(crate) fn presented() {
          many did not wait): {}",
         shown(pairs)
     );
+    let watch = WATCH.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+    tracing::info!("geometry wait, the lamps' glow (5 s): {}", shown_watched(watch));
 }
 
-/// The pairs with nothing but barriers between first, of them those that name
-/// the vertices, then by count: at most 24.
+/// Each of [`WATCHED`] with all its pairs, in the order of [`shown`].
+fn shown_watched(watch: [Watched; WATCHED.len()]) -> String {
+    let each = WATCHED.iter().zip(watch).map(|(name, of)| {
+        if of.taken == 0 {
+            return format!("{name} not drawn");
+        }
+        let [barriers, unknown, work] = of.unnamed;
+        let mut pairs: Vec<(Pair, u64)> = of.pairs.into_iter().collect();
+        sort(&mut pairs);
+        let pairs: Vec<String> = pairs.iter().map(|(pair, n)| one(pair, *n)).collect();
+        format!(
+            "{name} taken {} times; without such a barrier {} (right after a pass {barriers}, list or piece begins {unknown}, work between {work}); pairs: {}",
+            of.taken,
+            barriers + unknown + work,
+            if pairs.is_empty() { "none".to_owned() } else { pairs.join("; ") }
+        )
+    });
+    each.collect::<Vec<_>>().join(" | ")
+}
+
+/// Those with nothing but barriers between first, of them those that name the
+/// vertices, then by count.
+fn sort(pairs: &mut [(Pair, u64)]) {
+    pairs.sort_by(|(a, m), (b, n)| a.1.cmp(&b.1).then(b.0.cmp(&a.0)).then(n.cmp(m)).then_with(|| a.cmp(b)));
+}
+
+/// A pair as the lines have it.
+fn one((says, between, (syncs, accesses), before, geometry): &Pair, n: u64) -> String {
+    format!(
+        "{} {} {n}x sync {:#x}>{:#x} access {:#x}>{:#x} {} -> {geometry}",
+        match between {
+            Between::Barriers => "barriers alone:",
+            Between::Unknown => "list or piece begins:",
+            Between::Work => "work between:",
+        },
+        if *says == Says::Named { "named" } else { "within" },
+        syncs.0,
+        syncs.1,
+        accesses.0,
+        accesses.1,
+        if before.is_empty() { "(another list)" } else { before.as_str() },
+    )
+}
+
+/// The pairs in the order of [`sort`]: at most 24.
 fn shown(pairs: HashMap<Pair, u64>) -> String {
     let all = pairs.len();
     let alone: u64 = pairs.iter().filter(|(p, _)| p.1 == Between::Barriers).map(|(_, n)| n).sum();
     let mut pairs: Vec<(Pair, u64)> = pairs.into_iter().collect();
-    pairs.sort_by(|(a, m), (b, n)| a.1.cmp(&b.1).then(b.0.cmp(&a.0)).then(n.cmp(m)).then_with(|| a.cmp(b)));
-    let mut text = String::new();
-    for ((says, between, (syncs, accesses), before, geometry), n) in pairs.into_iter().take(24) {
-        use std::fmt::Write;
-        let _ = write!(
-            text,
-            "{}{} {} {n}x sync {:#x}>{:#x} access {:#x}>{:#x} {} -> {geometry}",
-            if text.is_empty() { "" } else { "; " },
-            match between {
-                Between::Barriers => "barriers alone:",
-                Between::Unknown => "list or piece begins:",
-                Between::Work => "work between:",
-            },
-            if says == Says::Named { "named" } else { "within" },
-            syncs.0,
-            syncs.1,
-            accesses.0,
-            accesses.1,
-            if before.is_empty() { "(another list)" } else { &before },
-        );
-    }
+    sort(&mut pairs);
+    let text = pairs.iter().take(24).map(|(pair, n)| one(pair, *n)).collect::<Vec<_>>().join("; ");
     if text.is_empty() { "none".into() } else { format!("{alone} with barriers alone between; {text} ({all} kinds in all)") }
 }
 
@@ -369,5 +434,35 @@ mod tests {
              work between: named 30x sync 0x10>0x8 access 0x10>0x80 p -> u (3 kinds in all)"
         );
         assert_eq!(shown(HashMap::new()), "none");
+    }
+
+    /// One of the watched programs is counted whether or not a barrier is before
+    /// its pass, and all its pairs are in the line: with `VICTORY_METAL_GEOMETRY_WAIT=1` those that name the vertices
+    /// alone, as nothing else is waited for then ([`Seen::barrier`]).
+    #[test]
+    fn the_watched_programs_have_a_line_with_all_their_pairs() {
+        assert_eq!(shown_watched(Default::default()), "9453de2c1f865e27 not drawn | cc6fad3e96a90a14 not drawn");
+        let mut watch: [Watched; 2] = Default::default();
+        let mut seen = Seen::default();
+        seen.pass(Some(true));
+        seen.watched(&mut watch[0], WATCHED[0]);
+        assert_eq!(
+            shown_watched(std::mem::take(&mut watch)),
+            "9453de2c1f865e27 taken 1 times; without such a barrier 1 (right after a pass 1, list or piece begins 0, work between 0); pairs: none \
+             | cc6fad3e96a90a14 not drawn"
+        );
+        seen.last = "p".to_owned();
+        assert_eq!(seen.barrier(&[record((0x10, 0x8), (UAV, SRV)), record((0x40, 0x1000), (RT, SRV))]), Says::Named);
+        seen.pass(Some(false));
+        seen.watched(&mut watch[1], WATCHED[1]);
+        seen.watched(&mut watch[1], WATCHED[1]);
+        let within = if mode() == Mode::Named { "" } else { "; work between: within 2x sync 0x40>0x1000 access 0x8>0x80 p -> cc6fad3e96a90a14" };
+        assert_eq!(
+            shown_watched(watch),
+            format!(
+                "9453de2c1f865e27 not drawn | cc6fad3e96a90a14 taken 2 times; without such a barrier 0 (right after a pass 0, list or piece begins 0, \
+                 work between 0); pairs: work between: named 2x sync 0x10>0x8 access 0x10>0x80 p -> cc6fad3e96a90a14{within}"
+            )
+        );
     }
 }

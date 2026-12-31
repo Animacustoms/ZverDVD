@@ -2408,6 +2408,9 @@ pub(crate) mod chain_places;
 // mac: whether a frame's beginning touches what the end of the one before uses (`VICTORY_FRAME_SEAM`, log only).
 #[cfg(windows)]
 pub(crate) mod frame_seam;
+// mac: what graphics lists read before a late compute list has written it (`VICTORY_QUEUE_ORDER=2`, log only).
+#[cfg(windows)]
+pub(crate) mod queue_reads;
 // mac: which compute between two passes could stand beside other compute (`VICTORY_COMPUTE_MOVES`, log only).
 #[cfg(windows)]
 pub(crate) mod moves;

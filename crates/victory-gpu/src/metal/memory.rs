@@ -2629,6 +2629,22 @@ pub(crate) fn tests_release_buried(handles: &std::collections::HashSet<super::Ha
     found.len()
 }
 
+/// The pre-build's: releases every buried object now. It draws nothing, so no list or submission names one, and no
+/// frame ends that would let them go ([`reap`]). (As Florida Driving Sim 1.5.1's `drain_buried_for_prebuild`.)
+pub(crate) fn release_buried_of_prebuild() {
+    let mut objects = Vec::new();
+    GRAVE.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, item)| match item {
+        Gone::Object(h) => {
+            objects.push(*h);
+            false
+        }
+        Gone::Memory(_) => true,
+    });
+    if let Some(m) = super::metal() {
+        objects.iter().for_each(|h| m.release(*h));
+    }
+}
+
 /// Frames a gone object waits before its release.
 const GRAVE_FRAMES: u64 = 4;
 
@@ -2691,6 +2707,17 @@ impl Pins {
     #[cfg(test)]
     pub(crate) fn holds(&self, handle: super::Handle) -> bool {
         self.handles.contains(&handle)
+    }
+
+    /// Tests: unpins `handle` here, if it is pinned: whether it is pinned again tells who does it.
+    #[cfg(test)]
+    pub(crate) fn let_go(&mut self, handle: super::Handle) {
+        if self.last == Some(handle) {
+            self.last = None;
+        }
+        if self.handles.remove(&handle) {
+            unpin_handles([handle]);
+        }
     }
 
     /// mac (`VICTORY_SLOT_LATE=close`, log only): how many are pinned here.

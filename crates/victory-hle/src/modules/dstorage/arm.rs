@@ -33,8 +33,10 @@
 //!   is started, half a second later at first, a minute at most. Reads and
 //!   files' numbers belong to the helper they were given to; the new one has
 //!   shared memory of its own. Until it is there, reads are unpacked here;
-//! - `check` found other bytes, or the collector panicked: the helper is
-//!   not used again in the run.
+//! - `check` found other bytes, the collector panicked, or the disk has no
+//!   room for the shared memory (it is a file there, and its whole room is
+//!   taken before the helper is started): the helper is not used again in the
+//!   run.
 //!
 //! It ends when its input ends: with this process, however this process ends.
 //!
@@ -57,7 +59,7 @@ use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use victory_unpack::KIND_ZLIB;
-use victory_unpack::batch::{Client, Clocks, Moments, Taken, ZLIB_NO_ADLER, host_name_of, host_name_wide};
+use victory_unpack::batch::{Client, Clocks, Moments, Taken, ZLIB_NO_ADLER, host_name_of, host_name_wide, remove_left, shared_name};
 use victory_unpack::keeper::{Keeper, LOST_RUN, Late, Lent, Link, Patience, SILENCE, Said, Turn, Watch};
 
 use super::{BCPACK, File, HRESULT, Instance, Job, MEMORY_SOURCE, PAGE_DESTINATION, Request, Scheduler, ZLIB};
@@ -210,7 +212,7 @@ const OURS: [(Ours, &str); 10] = [
     (Ours::NoRoom, "no room in the shared memory"),
     (Ours::NotReady, "the helper not ready or stopped"),
     (Ours::NoFile, "file not named to the helper"),
-    (Ours::Cache, "the inflate cache's"),
+    (Ours::Cache, "kept from before"),
     (Ours::NotPlain, "not plain zlib from a file"),
     (Ours::Small, "smaller"),
 ];
@@ -336,7 +338,14 @@ pub(super) fn start(scheduler: &'static Scheduler) {
             raise("dstorage unpack");
             collect(scheduler)
         })
-        .and_then(|_| named("unpack keeper").spawn(|| KEEPER.run(begin, say)));
+        .and_then(|_| named("unpack keeper").spawn(|| {
+            // (Before the first helper's file takes its room.)
+            let left = remove_left(&std::env::temp_dir());
+            if left != 0 {
+                tracing::info!("dstorage unpack: {left} shared files of runs that were killed are removed from the temporary folder");
+            }
+            KEEPER.run(begin, say)
+        }));
     if let Err(error) = started {
         KEEPER.end();
         tracing::warn!(%error, "dstorage unpack: no thread for the collector or the helper's keeper; zlib streams are unpacked here");
@@ -356,6 +365,11 @@ fn say(said: Said) {
             add(&run.started, 1);
             tracing::info!("dstorage unpack: helper {generation} is started, after {} ms without one; reads go to it, with files' numbers and shared memory of its own", ms(without));
         }
+        // (`begin` ended it: the disk is full.)
+        Said::NotStarted { why, .. } if KEEPER.ended() => {
+            add(&run.failed, 1);
+            tracing::warn!("dstorage unpack: the helper did not start ({why}); zlib streams are unpacked here for the rest of the run");
+        }
         Said::NotStarted { why, again } => {
             add(&run.failed, 1);
             tracing::warn!("dstorage unpack: the helper did not start ({why}); zlib streams are unpacked here, and it is tried again in {} ms", ms(again));
@@ -369,11 +383,12 @@ fn say(said: Said) {
 
 /// `VICTORY_DSTORAGE_UNPACK_PRIORITY=high`: the calling thread, `part`, runs
 /// at highest from here on (a read the helper ends is heard by one of these
-/// two threads and taken back by the other).
+/// two threads and taken back by the other); then `VICTORY_DSTORAGE_LEVEL`'s, where it names them.
 fn raise(part: &'static str) {
     if settings().high {
         crate::modules::priority::unpack_thread(part);
     }
+    crate::modules::priority::hold_unpack(part);
 }
 
 /// Starts the run's helper `generation`, with a shared file of its own.
@@ -382,11 +397,18 @@ fn begin(generation: u32) -> Result<Link, String> {
         Some(named) => PathBuf::from(named),
         None => std::env::current_exe().map_err(|e| e.to_string())?.parent().ok_or("this program has no folder")?.join("victory-unpack-host"),
     };
-    let shared = std::env::temp_dir().join(format!("victory-unpack-{}-{generation}.shared", std::process::id()));
+    let shared = std::env::temp_dir().join(shared_name(std::process::id(), generation));
     // (Left by a run that ended before its helper had it.)
     let _ = std::fs::remove_file(&shared);
     let named = host_name_of(&shared).ok_or("the shared file has no name on the host")?;
-    let client = Client::start_with(&program, settings().threads, Duration::from_secs(5), &shared, &named, || raise("unpack replies")).map_err(|e| format!("{}: {e}", program.display()))?;
+    let client = Client::start_with(&program, settings().threads, Duration::from_secs(5), &shared, &named, || raise("unpack replies")).map_err(|e| {
+        // Not tried again: each try writes what room there is full before it gives it back, and a save of the title's
+        // could meet that.
+        if e.kind() == std::io::ErrorKind::StorageFull {
+            KEEPER.end();
+        }
+        format!("{}: {e}", program.display())
+    })?;
     if !client.native() {
         // (Dropped here: its connection closes, and it ends.)
         return Err(format!("{}: not built for Apple silicon, it would unpack no faster than we do", program.display()));
@@ -419,8 +441,10 @@ pub(super) fn offer(job: Job, started: Instant) -> Result<(), Job> {
         if size < settings.from {
             break 'ours Ours::Small;
         }
-        // (As `execute_as` asks: such a read is the inflate cache's.)
-        if request.options == ZLIB && super::inflate_cache::Key::fits(size) && super::inflate_cache::shard_budget() > 0 {
+        // (`VICTORY_DSTORAGE_INFLATE_CACHE`: one it has is written from there by the worker, in less than the way to the helper takes.)
+        if let Some((cache, key)) = super::kept_key(request)
+            && cache.has(&key)
+        {
             break 'ours Ours::Cache;
         }
         // (This one helper from here on: another that takes its place meanwhile has no part in this read.)
@@ -508,6 +532,7 @@ fn collect(scheduler: &'static Scheduler) -> ! {
             // (In `hands` while it is worked on: see `Hands::drop`.)
             let flying = hands.now.insert(flying);
             let request = &flying.job.request;
+            let mut keep = None;
             let result = match flying.lent.look() {
                 Taken::Running => {
                     let taken = flying.lent.taken();
@@ -552,6 +577,15 @@ fn collect(scheduler: &'static Scheduler) -> ! {
                     let seen = Instant::now();
                     let moments = flying.lent.times().map(|[taken, ended]| Moments { posted: nanos(flying.before), taken, ended, seen: nanos(seen) });
                     let result = land(request, bytes, settings.mode == Mode::Check, &mut input);
+                    // mac (`VICTORY_DSTORAGE_INFLATE_CACHE`): to be kept, if the place was read before (not where `check` compares the
+                    // helper's bytes). Asked here, while the title has the file open; copied by a thread of the cache's own, below.
+                    if result.is_ok()
+                        && settings.mode == Mode::Arm
+                        && let Some((cache, key)) = super::kept_key(request)
+                        && cache.wants(&key, bytes.len())
+                    {
+                        keep = Some((cache, key, moments.as_ref().map_or(0, |m| m.ended.saturating_sub(m.taken))));
+                    }
                     if let Some(watch) = watch.as_mut().filter(|w| w.link().generation() == flying.lent.link().generation()) {
                         watch.came(true);
                     }
@@ -559,6 +593,10 @@ fn collect(scheduler: &'static Scheduler) -> ! {
                         && waits.len() < 1 << 16
                     {
                         waits.push(flying.at.elapsed().as_secs_f32() * 1e3);
+                    }
+                    // mac (`VICTORY_DSTORAGE_AGAIN`): the helper's time at it, by its own clock, its reading of the file with it.
+                    if super::again::on() {
+                        super::again::at_the_helper(moments.as_ref().map_or(0, |m| m.ended.saturating_sub(m.taken)));
                     }
                     if let Some(moments) = moments
                         && let Ok(mut times) = counts().times.lock()
@@ -584,10 +622,20 @@ fn collect(scheduler: &'static Scheduler) -> ! {
                     continue;
                 }
             };
-            let Some(flying) = hands.now.take() else { continue };
-            flying.lent.done();
+            let Some(Flying { job, lent, started, .. }) = hands.now.take() else { continue };
+            let keep = match keep {
+                Some(keep) => lent.settle().map(|bytes| (keep, bytes)),
+                None => {
+                    lent.done();
+                    None
+                }
+            };
             FLYING.fetch_sub(1, Ordering::AcqRel);
-            drop(super::complete(scheduler, &flying.job, result, flying.started, super::read_halves::By::Helper));
+            drop(super::complete(scheduler, &job, result, started, super::read_halves::By::Helper));
+            // (The title has its read by now.)
+            if let Some(((cache, key, ns), bytes)) = keep {
+                cache.later(key, ns, bytes);
+            }
             ended = true;
         }
         if let Some(watch) = &mut watch {

@@ -118,6 +118,20 @@ pub fn enter(kind: OwnThread) {
     }
 }
 
+/// For `victory_hle`'s `VICTORY_ORDERER_PRIORITY`: whether `level` is one of the fifteen macOS priorities a thread can be
+/// given here.
+pub fn is_level(level: u8) -> bool {
+    (1..=15).any(|nt| mac(nt) == level)
+}
+
+/// Gives the calling thread macOS's priority `level`, one of Wine's fifteen ([`is_level`]); whether it has it. The next
+/// `SetThreadPriority` of the thread undoes it.
+pub fn set_current(level: u8) -> bool {
+    let Some(nt) = (1..=15).find(|&nt| mac(nt) == level) else { return false };
+    let (_, status, after) = set(nt);
+    status >= 0 && after == Some(nt)
+}
+
 /// Gives the calling thread NT's priority `nt`: the one it had, the call's status, the one it has.
 #[cfg(windows)]
 fn set(nt: u8) -> (Option<u8>, i32, Option<u8>) {

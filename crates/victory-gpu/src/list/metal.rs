@@ -16,7 +16,8 @@
 //! compute (`crate::metal::pages`). Render passes follow the render targets.
 //!
 //! Not recorded yet, and counted ([`dropped`]): indirect calls of other
-//! signatures, texture copies of depth, resolves, unordered-access clears,
+//! signatures, texture copies of depth between two formats (but for
+//! [`depth_planes`]), resolves, unordered-access clears,
 //! draws in topologies Metal has not, and what needs a page table where a
 //! view heap's twin has none (root views read through the heap, title
 //! memory).
@@ -39,6 +40,10 @@ use crate::queue::Written;
 use victory_shader::emit::root::{ParamKind, Visibility};
 use victory_shader::native::RootType;
 
+/// mac (log only): the texture copies left out, and why.
+mod copy_lost;
+/// mac (`VICTORY_METAL_DEPTH_PLANE_COPY`): texture copies of one plane of a depth texture.
+mod depth_planes;
 pub(crate) mod draw_lean;
 /// mac (`VICTORY_METAL_INT_CLEARS`): integer targets cleared with integers.
 mod int_clears;
@@ -216,6 +221,11 @@ pub(crate) struct Segment {
     pub(crate) journal: Vec<crate::metal::barrier_journal::Event>,
     pub(crate) call: std::sync::atomic::AtomicU64,
     pub(crate) queue: std::sync::atomic::AtomicUsize,
+    /// Whether that queue is one of the title's for compute alone.
+    /// (Kept with `VICTORY_METAL_COMPUTE_APART=1` too.)
+    pub(crate) compute_queue: std::sync::atomic::AtomicBool,
+    /// mac (`VICTORY_METAL_COMPUTE_APART=1`): it is its queue's first since that waited for a fence.
+    pub(crate) behind_fence: std::sync::atomic::AtomicBool,
     /// mac (`VICTORY_HOLE_LISTS=1`, log only; empty without it): how its
     /// list was written (with the list's last segment), and the call that
     /// submitted it last.
@@ -485,6 +495,8 @@ pub(crate) struct Recording {
     /// mac (`VICTORY_METAL_GEOMETRY_WAIT`): the title's barriers since the
     /// last pass that geometry waits for, and the programs around them.
     geometry: crate::metal::geometry_wait::Seen,
+    /// mac (`VICTORY_METAL_PASS_USE`, log only): what the open pass's draws do with its targets.
+    pass_use: crate::metal::pass_use::Open,
     /// mac (`VICTORY_LIGHT_SETS`, log only): the chain of the light's dispatches under way.
     light: super::light_sets::Chain,
     /// mac (`VICTORY_CHAIN_PLACES`, log only): the list's dispatches, place by place, in a frame that is read.
@@ -1361,6 +1373,8 @@ impl Recording {
         }
         if self.pass.take().is_some() {
             self.current.stream.end_pass();
+            // mac (`VICTORY_METAL_PASS_USE`, log only; one look at the list without it).
+            self.pass_use.end();
             self.reset_pass_state();
             // mac (`VICTORY_RAIN_LAYER`).
             if !self.pass_drops.is_empty() {
@@ -1828,18 +1842,22 @@ impl Recording {
         if !self.texback_targets.is_empty() {
             crate::metal::barrier_stats::other(crate::metal::barrier_stats::Other::Texback, 2);
             self.current.stream.barrier();
+            self.current.stream.ours(true);
             for target in self.texback_targets.drain(..) {
                 if let Some((back, tex)) = crate::texback::record_metal(&mut self.current.stream, target) {
                     self.current.texbacks.push(back);
                     self.current.keep.push(tex);
                 }
             }
+            self.current.stream.ours(false);
             self.current.stream.barrier();
         }
         self.stands.flush();
         self.wrap_cache = [None; 8];
         self.root_cache = [None; 16];
         self.cache_epoch = 0;
+        // mac (`VICTORY_QUEUE_ORDER=2`, log only; one load without it): its pieces end here.
+        self.light.seam.segment_ends();
         let mut segment = std::mem::take(&mut self.current);
         segment.twin_uses = self.twin_uses.drain().map(|(_, u)| u).collect();
         segment.uploads = uploads;
@@ -2096,7 +2114,7 @@ impl Recording {
         let roots_i = usize::from(compute);
         // mac (`VICTORY_LIGHT_SETS`, log only; one load without it): a dispatch of a chain of the light, read.
         let mut light =
-            if super::light_sets::on() { self.light.dispatch(compute, shader.hash.as_str(), &mut self.current.stream) } else { None };
+            if super::light_sets::reads() { self.light.dispatch(compute, shader.hash.as_str(), &mut self.current.stream) } else { None };
         // mac (`VICTORY_CHAIN_PLACES`, log only; one load without it): read by the same hand, for that one too or alone.
         let (for_light, for_places) = (light.is_some(), self.chain_places.wants(compute, shader.hash.as_str()));
         // mac (`VICTORY_FRAME_SEAM`, log only; one load without it): and for the seam of two frames.
@@ -2484,6 +2502,13 @@ impl Recording {
                     (now.resource, now.unmade)
                 },
             );
+            // mac (`VICTORY_QUEUE_ORDER=2`, log only): the translation lists no heap resources, so that it takes some is told.
+            if t.heap && t.heap_uses.is_empty() && !super::light_sets::on() {
+                d.stop(super::queue_reads::HEAP_READ.to_owned());
+                if t.heap_writes {
+                    d.stop(super::queue_reads::HEAP_WRITE.to_owned());
+                }
+            }
             if for_places || for_seam {
                 let memory = [binding.memory.is_some(), binding.memory_dirty.is_some()];
                 let d = self.with_root_views(d.clone(), translated, roots_i);
@@ -2619,7 +2644,7 @@ impl Recording {
     #[inline]
     fn pass_seen(&mut self) {
         // mac (`VICTORY_LIGHT_SETS`, log only; one load without it): W's pass targets, written.
-        if super::light_sets::on() {
+        if super::light_sets::reads() {
             use super::light_sets::Access;
             let targets: Vec<(u64, Access)> =
                 self.colors.iter().flatten().map(|r| r.resource).chain(self.depth.map(|r| r.resource)).map(|r| (r as usize as u64, Access::Written)).collect();
@@ -2891,6 +2916,20 @@ impl Recording {
             let between = self.current.stream.between_passes();
             self.geometry.pass(between);
         }
+        // mac (`VICTORY_METAL_PASS_USE`, log only; one load without it): its targets, and which of them it loads.
+        if crate::metal::pass_use::on() {
+            let target = |r: &RtvRecord, is_depth: bool, loads: bool| {
+                let (_, t, _, _, format) = attachment(r, is_depth)?;
+                Some(crate::metal::pass_use::Target { format, samples: t.samples, loads })
+            };
+            let drawn = std::array::from_fn(|i| {
+                let (a, _) = colors.get(i).filter(|(a, _)| a.texture != 0)?;
+                target(self.colors.get(i)?.as_ref()?, false, a.load == 0)
+            });
+            let tested = depth.as_ref().and_then(|(d, ..)| target(self.depth.as_ref()?, true, d.load == 0));
+            let stencil = depth.as_ref().and_then(|(_, _, s)| s.as_ref()).map(|(s, _)| s.load == 0);
+            self.pass_use.begin(size, layers, drawn, tested, stencil);
+        }
         self.current.stream.pass(
             &colors,
             depth.as_ref().map(|&(d, dval, _)| (d, dval)),
@@ -3126,6 +3165,12 @@ impl Recording {
                 expanded_slots.push((slot, buf.handle, v.stride));
             }
         }
+        // mac (`VICTORY_METAL_PASS_USE`, log only; one load without it).
+        if crate::metal::pass_use::on() {
+            let vertex = &self.vertex;
+            let at = |slot: u32| vertex.get(slot as usize)?.as_ref().filter(|v| v.address != 0).map(|v| (v.address, v.stride));
+            self.pass_use.drawn(p, fade.is_some(), &self.viewports, &self.scissors, at);
+        }
         let s = &mut self.current.stream;
         let handle = match p.rect_vertex {
             Some(h) if self.rect_draw => h,
@@ -3354,12 +3399,14 @@ impl Recording {
         }
         let stream = &mut self.current.stream;
         stream.barrier();
+        stream.ours(true);
         stream.fill(place.handle, place.offset, size, 0);
         stream.fix_place(0, 1, va, size);
+        stream.ours(false);
         stream.barrier();
         self.current.gpu_writes.push((va as usize, size as usize));
         // mac (`VICTORY_LIGHT_SETS`, log only): our own clear in W.
-        if super::light_sets::on() {
+        if super::light_sets::reads() {
             self.light.wrote("clear", &[], &[(va, size, super::light_sets::Access::Written)]);
         }
         static SAID: std::sync::Once = std::sync::Once::new();
@@ -3397,6 +3444,7 @@ impl Recording {
             crate::alpha_light_set::Mode::Clear => (7u64, [0u32; 4]),
             crate::alpha_light_set::Mode::Scale(s) => (10u64, [s.to_bits(), 0, 0, 0]),
         };
+        self.current.stream.ours(true);
         self.current.stream.clear_uav(
             op_mode,
             t.handle,
@@ -3405,6 +3453,7 @@ impl Recording {
             u64::from(t.depth_or_layers.max(1)),
             values,
         );
+        self.current.stream.ours(false);
         self.current.keep.push(t);
     }
 }
@@ -3562,7 +3611,7 @@ extern "system" fn close(this: This) -> crate::object::HRESULT {
         // mac (`VICTORY_ARGS_PLAN`, log only): the list's calls made by the plan.
         plan::count(std::mem::take(&mut r.planned));
         // mac (`VICTORY_LIGHT_SETS`, log only): a chain of the light under way ends with the list.
-        if crate::list::light_sets::on() {
+        if crate::list::light_sets::reads() {
             r.light.list_closed(&mut r.current.stream);
             r.chain_places.list_closed();
         }
@@ -3969,7 +4018,10 @@ extern "system" fn draw(this: This, vertices: u32, instances: u32, first: u32, f
     super::count_masked(this);
     with(this, |r| {
         r.note_asked(crate::asked::Draw::Vertices(u64::from(vertices) * u64::from(instances)));
+        // mac (`VICTORY_METAL_PASS_USE`, log only): the draw's shape, for the first of a pass.
+        r.pass_use.direct(Some(crate::metal::pass_use::Direct { topology: r.topology, vertices, instances, first, indexed: false }));
         r.counted_draw(|r| r.draw(vertices, instances, first, first_instance));
+        r.pass_use.direct(None);
     });
 }
 
@@ -3999,7 +4051,9 @@ extern "system" fn draw_indexed(this: This, indices: u32, instances: u32, first:
     super::count_masked(this);
     with(this, |r| {
         r.note_asked(crate::asked::Draw::Vertices(u64::from(indices) * u64::from(instances)));
+        r.pass_use.direct(Some(crate::metal::pass_use::Direct { topology: r.topology, vertices: indices, instances, first, indexed: true }));
         r.counted_draw(|r| r.draw_indexed(indices, instances, first, base, first_instance));
+        r.pass_use.direct(None);
     });
 }
 
@@ -4569,8 +4623,13 @@ extern "system" fn clear_rtv(this: This, handle: u64, color: *const [f32; 4], co
     let rects = if count > 0 && !rects.is_null() { unsafe { std::slice::from_raw_parts(rects, count as usize) } } else { &[] };
     with_state(this, |r| {
         // mac (`VICTORY_LIGHT_SETS`, log only): W's clears of targets out of a pass, written (N-560).
-        if super::light_sets::on() {
+        if super::light_sets::reads() {
             r.light.wrote("clear", &[(record.resource as usize as u64, super::light_sets::Access::Written)], &[]);
+        }
+        // mac (`VICTORY_WATER_RIVERS=1`; one load without it): a target of a kind copied back that is cleared is written
+        // too (calm water is a clear).
+        if crate::texback::rivers() {
+            r.note_texback(record.resource);
         }
         r.clear_target(&record, colour, rects)
     });
@@ -4586,7 +4645,7 @@ extern "system" fn clear_dsv(this: This, handle: u64, flags: u32, depth: f32, st
     }
     with_state(this, |r| {
         // mac (`VICTORY_LIGHT_SETS`, log only): W's clears of targets out of a pass, written (N-560).
-        if super::light_sets::on() {
+        if super::light_sets::reads() {
             r.light.wrote("clear", &[(record.resource as usize as u64, super::light_sets::Access::Written)], &[]);
         }
         r.end_pass();
@@ -4670,7 +4729,7 @@ extern "system" fn copy_memory(this: This, dst: u64, src: u64, len: u64, _flags:
         r.current.stream.fix_place(2, 3, dst, bytes);
         r.current.gpu_writes.push((dst as usize, bytes as usize));
         // mac (`VICTORY_LIGHT_SETS`, log only): W's copies.
-        if super::light_sets::on() {
+        if super::light_sets::reads() {
             use super::light_sets::Access;
             r.light.wrote("copy", &[], &[(dst, bytes, Access::Written), (src, bytes, Access::Read)]);
         }
@@ -5138,6 +5197,17 @@ fn texture_at(resource: This, index: u32) -> Option<(Arc<MetalTexture>, u32, u32
     (plane == 0 && level >= t.drop).then_some((t.clone(), level - t.drop, slice, desc.format))
 }
 
+/// mac (`VICTORY_METAL_DEPTH_PLANE_COPY`): what [`texture_at`] gives, and the
+/// plane `index` names in place of the title's format; none for a level left
+/// out, for which nothing is made again here ([`texture_at`] does that).
+fn plane_at(resource: This, index: u32) -> Option<(Arc<MetalTexture>, u32, u32, u32)> {
+    let t = crate::metal::texture::texture(resource)?;
+    let (mips, layers) = (t.mips.max(1), if t.kind == 7 { 1 } else { t.depth_or_layers.max(1) });
+    let (level, slice, plane) = (index % mips, index / mips % layers, index / mips / layers);
+    let level = level.checked_sub(t.drop)?;
+    Some((t, level, slice, plane))
+}
+
 /// mac: the texture of `resource` made again with every level after
 /// `keep_all_mips` forgot `cut`, none if it is not one (made with levels
 /// left out, by another thread before the forgetting, or not made).
@@ -5232,8 +5302,9 @@ impl Recording {
     /// `CopyTextureRegion` on the GPU: texture to texture, buffer rows to a
     /// texture (title memory, read as the GPU runs the copy) and a texture
     /// to buffer rows (written into title memory, which the title reads
-    /// after its fence). False if it cannot be (counted): depth and stencil
-    /// textures, formats of different texel sizes, regions past a wrap.
+    /// after its fence). False if it cannot be (counted, `copy_lost`): depth
+    /// and stencil textures (but for those of [`depth_planes`]), formats of
+    /// different texel sizes, regions past a wrap.
     fn copy_region(&mut self, dst: &super::CopyLocation, at: [u32; 3], src: &super::CopyLocation, source_box: Option<[u32; 6]>) -> bool {
         self.copy_region_inner(dst, at, src, source_box, true)
     }
@@ -5256,6 +5327,7 @@ impl Recording {
             false
         };
         match (src.kind == FOOTPRINT, dst.kind == FOOTPRINT) {
+            (false, false) if depth_planes::on() && self.copy_plane(dst, at, src, source_box) => true,
             (false, false) => {
                 let (Some((from, level, slice, from_format)), Some((to, to_level, to_slice, to_format))) =
                     (texture_at(src.resource, src.footprint.offset as u32), texture_at(dst.resource, dst.footprint.offset as u32))
@@ -5465,7 +5537,7 @@ impl Recording {
                     self.current.gpu_writes.push(((base as u64 + offset) as usize, bytes as usize));
                     s.barrier();
                     // mac (`VICTORY_LIGHT_SETS`, log only): W's copies into title memory.
-                    if super::light_sets::on() {
+                    if super::light_sets::reads() {
                         self.light.wrote("copy", &[], &[(base as u64 + offset, bytes, super::light_sets::Access::Written)]);
                     }
                 } else {
@@ -5493,18 +5565,84 @@ impl Recording {
         }
     }
 
-    /// `CopyResource` of two textures: every level and slice the two share.
-    fn copy_whole(&mut self, dst: This, src: This) -> bool {
-        let (Some(from), Some(to)) = (crate::metal::texture::texture(src), crate::metal::texture::texture(dst)) else {
+    /// mac (`VICTORY_METAL_DEPTH_PLANE_COPY=1`): a copy of a depth or stencil
+    /// plane that is not between textures of one format, through the colour
+    /// twin of the depth texture ([`depth_planes`]). False, with nothing
+    /// recorded, for any other copy. (The clears of both that waited were
+    /// flushed before it.)
+    fn copy_plane(&mut self, dst: &super::CopyLocation, at: [u32; 3], src: &super::CopyLocation, source_box: Option<[u32; 6]>) -> bool {
+        use crate::metal::texture::{DEPTH, TWIN};
+        let (Some((from, level, slice, plane)), Some((to, to_level, to_slice, to_plane))) =
+            (plane_at(src.resource, src.footprint.offset as u32), plane_at(dst.resource, dst.footprint.offset as u32))
+        else {
             return false;
         };
-        let (mips, layers) = (from.mips.min(to.mips), if from.kind == 7 { 1 } else { from.depth_or_layers.min(to.depth_or_layers) });
-        let location = |resource, index| super::CopyLocation {
+        let (whole, room) = (level_size(&from, level), level_size(&to, to_level));
+        let (origin, size) = region(source_box, whole, whole, at, room);
+        if !depth_planes::takes((&*from, plane), (&*to, to_plane), size == room) {
+            return false;
+        }
+        if size.contains(&0) {
+            return true;
+        }
+        let (Some(source), Some(target)) = (depth_planes::colour(&from, plane), depth_planes::colour(&to, to_plane)) else {
+            return false;
+        };
+        // (The same bits in the destination's format, as `copy_region_inner` has it.)
+        let texels = if source.format == target.format {
+            source.handle
+        } else {
+            let slices = if source.kind == 7 { 1 } else { source.depth_or_layers };
+            let Some(view) = source.view((target.format, source.kind, 0, source.mips, 0, slices, 0)) else { return false };
+            view.handle
+        };
+        self.end_pass();
+        self.fresh(&from);
+        self.catch_up(&to);
+        // What was uploaded from the title's memory, just now or by a frame's
+        // refresh, is newer than a twin (which is not told): it counts as a
+        // write here, so that the twin is filled behind the upload and not
+        // ahead of the segment.
+        self.current.stream.barrier();
+        for t in [&from, &to] {
+            if t.title_fed() {
+                self.use_depth_twin(t, DEPTH, true);
+            }
+        }
+        // The twins hold what the depth textures do (a colour texture has
+        // none: nothing), the destination's besides what the copy leaves.
+        self.use_depth_twin(&from, TWIN, false);
+        self.use_depth_twin(&to, TWIN, true);
+        let s = &mut self.current.stream;
+        s.barrier();
+        s.copy_texture((texels, level, slice), origin, size, (target.handle, to_level, to_slice), at);
+        s.barrier();
+        // Back into the depth texture at once, not at the next use a list
+        // sees: a program that takes it by an index into the heap is seen by
+        // none, and behind a plain copy the texture is up to date.
+        self.use_depth_twin(&to, DEPTH, false);
+        self.current.stream.barrier();
+        to.gpu_wrote();
+        depth_planes::made((&*from, plane), (&*to, to_plane), size);
+        self.current.keep.extend([from, to]);
+        self.note_texback(dst.resource);
+        true
+    }
+
+    /// `CopyResource` of two textures: every level and slice the two share.
+    /// What of it cannot be copied is said ([`copy_lost`]).
+    fn copy_whole(&mut self, dst: This, src: This) -> bool {
+        let location = |resource, index: u32| super::CopyLocation {
             resource,
             kind: 0,
             // A subresource index shares the footprint's first dword.
             footprint: crate::resource::PlacedFootprint { offset: u64::from(index), format: 0, width: 0, height: 0, depth: 0, row_pitch: 0 },
         };
+        let (Some(from), Some(to)) = (crate::metal::texture::texture(src), crate::metal::texture::texture(dst)) else {
+            copy_lost::note("CopyResource", &location(dst, 0), [0; 3], &location(src, 0), None);
+            return false;
+        };
+        let (mips, layers) = (from.mips.min(to.mips), if from.kind == 7 { 1 } else { from.depth_or_layers.min(to.depth_or_layers) });
         self.flush_clears_for(src, ClearWhy::Copy);
         self.flush_clears_for(dst, ClearWhy::Copy);
         self.end_pass();
@@ -5514,7 +5652,12 @@ impl Recording {
         for slice in 0..layers {
             for level in 0..mips {
                 let (s, d) = (slice * from.mips + level, slice * to.mips + level);
-                all &= self.copy_region_inner(&location(dst, d), [0; 3], &location(src, s), None, false);
+                let (to_here, from_here) = (location(dst, d), location(src, s));
+                let copied = self.copy_region_inner(&to_here, [0; 3], &from_here, None, false);
+                if !copied {
+                    copy_lost::note("CopyResource", &to_here, [0; 3], &from_here, None);
+                }
+                all &= copied;
             }
         }
         self.current.stream.barrier();
@@ -5539,18 +5682,13 @@ extern "system" fn copy_texture_region(
     };
     with(this, |r| {
         // mac (`VICTORY_LIGHT_SETS`, log only): W's copies, by title resource.
-        if super::light_sets::on() {
+        if super::light_sets::reads() {
             use super::light_sets::Access;
             r.light.wrote("copy", &[(dst.resource as usize as u64, Access::Written), (src.resource as usize as u64, Access::Read)], &[]);
         }
         if !r.copy_region(dst, [x, y, z], src, b) {
-            // A copy the GPU path cannot make is dropped: counted, and named
-            // for the first 16 and every 1024th after.
-            static DROPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let n = DROPPED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n < 16 || n % 1024 == 0 {
-                tracing::warn!(n, dst_kind = dst.kind, src_kind = src.kind, "metal: a texture copy was dropped");
-            }
+            // A copy the GPU path cannot make is dropped: counted, and said with its reason.
+            copy_lost::note("CopyTextureRegion", dst, [x, y, z], src, b);
         }
     });
 }
@@ -5574,7 +5712,7 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         (Some((_, a)), Some((_, b))) => copy_buffer_region(this, dst, 0, src, 0, a.min(b)),
         _ => with(this, |r| {
             // mac (`VICTORY_LIGHT_SETS`, log only): W's copies, by title resource.
-            if super::light_sets::on() {
+            if super::light_sets::reads() {
                 use super::light_sets::Access;
                 r.light.wrote("copy", &[(dst as usize as u64, Access::Written), (src as usize as u64, Access::Read)], &[]);
             }
@@ -5617,7 +5755,7 @@ extern "system" fn clear_unordered_uint(
     // (An unordered clear, slot 53 or 54: told as 53.)
     fence_command(this, 53);
     // mac (`VICTORY_LIGHT_SETS`, log only): W's clears of textures, by title resource.
-    if super::light_sets::on() {
+    if super::light_sets::reads() {
         with(this, |r| r.light.wrote("clear", &[(_resource as usize as u64, super::light_sets::Access::Written)], &[]));
     }
     clear_unordered(this, cpu, values, false, count, rects);
@@ -5635,7 +5773,7 @@ extern "system" fn clear_unordered_float(
     // (An unordered clear, slot 53 or 54: told as 53.)
     fence_command(this, 53);
     // mac (`VICTORY_LIGHT_SETS`, log only): W's clears of textures, by title resource.
-    if super::light_sets::on() {
+    if super::light_sets::reads() {
         with(this, |r| r.light.wrote("clear", &[(_resource as usize as u64, super::light_sets::Access::Written)], &[]));
     }
     clear_unordered(this, cpu, values.cast(), true, count, rects);
@@ -5738,7 +5876,7 @@ fn clear_unordered(this: This, cpu: u64, values: *const [u32; 4], float: bool, c
             }
             r.current.gpu_writes.push((va as usize, avail as usize));
             // mac (`VICTORY_LIGHT_SETS`, log only): W's clears.
-            if super::light_sets::on() {
+            if super::light_sets::reads() {
                 r.light.wrote("clear", &[], &[(va, avail, super::light_sets::Access::Written)]);
             }
             return;
@@ -6178,6 +6316,239 @@ mod tests {
         for &buffer in &rows {
             crate::metal::memory::unwrap(buffer_bytes(buffer).unwrap().0 as usize, 0);
         }
+    }
+
+    /// `VICTORY_METAL_DEPTH_PLANE_COPY=1`: a box of a depth plane into a
+    /// colour texture, depth with a stencil to depth without and on to a
+    /// colour texture, the stencil out to a colour texture and from there into
+    /// another's (whose depth stays), and 16-bit depth beside a stencil in and
+    /// out, by its depth side; every texel checked. Without the switch each is
+    /// left out as before, nothing recorded.
+    #[test]
+    fn a_plane_of_a_depth_texture_is_copied_to_another_format() {
+        use crate::metal::texture::DEPTH;
+        use crate::resource::{test_texture_depth, test_texture_depth_of, test_texture_depth_stencil};
+        let name = "a_plane_of_a_depth_texture_is_copied_to_another_format";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        /// The switch as the process has it, whatever the test's end.
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                depth_planes::TEST_ON.set(None);
+            }
+        }
+        let _back = Back;
+        const R32_FLOAT: u32 = 41;
+        const R16_UNORM: u32 = 56;
+        const R8_UINT: u32 = 62;
+        let [both, other] = [(); 2].map(|_| test_texture_depth_stencil(64, 64));
+        // No depth target: its depth is what the title's memory holds.
+        let fed = test_texture(64, 64, 40, 1);
+        let fed_depth = |i: usize| (i % 1000) as f32 / 1000.0;
+        let (memory, _) = texture_memory(fed).expect("title memory");
+        // SAFETY: its 64 x 64 x 4 bytes, linear; nothing else has them yet.
+        let texels = unsafe { std::slice::from_raw_parts_mut(memory.cast_mut().cast::<f32>(), 64 * 64) };
+        for (i, t) in texels.iter_mut().enumerate() {
+            *t = fed_depth(i);
+        }
+        let depth = test_texture_depth(64, 64);
+        let floats = [(); 4].map(|_| test_texture(64, 64, R32_FLOAT, 1));
+        let bytes = [(); 2].map(|_| test_texture(64, 64, R8_UINT, 1));
+        // (128 texels of 16 bits: rows of 256 bytes, with nothing between them.)
+        let small = test_texture_depth_of(128, 64, crate::resource::D16_S8);
+        let halves = [(); 2].map(|_| test_texture(128, 64, R16_UNORM, 1));
+        let half = |i: usize| (i * 37 % 65536) as u16;
+        let (memory, _) = texture_memory(halves[0]).expect("title memory");
+        // SAFETY: its 128 x 64 x 2 bytes, linear; nothing else has them yet.
+        let texels = unsafe { std::slice::from_raw_parts_mut(memory.cast_mut().cast::<u16>(), 128 * 64) };
+        for (i, t) in texels.iter_mut().enumerate() {
+            *t = half(i);
+        }
+        let whole = CopyLocation::whole;
+        // (Subresource 1 of one level and one layer: plane 1.)
+        let stencil = |texture| {
+            let mut at = CopyLocation::whole(texture);
+            at.footprint.offset = 1;
+            at
+        };
+
+        depth_planes::TEST_ON.set(Some(false));
+        let mut r = Recording::default();
+        for (to, from) in [(whole(floats[0]), whole(both)), (whole(depth), whole(both)), (stencil(other), whole(bytes[0])), (whole(bytes[0]), stencil(both))] {
+            assert!(!r.copy_region(&to, [0; 3], &from, None), "{name}: without the switch");
+        }
+        assert!(r.current.stream.is_empty(), "{name}: something was recorded without the switch");
+
+        depth_planes::TEST_ON.set(Some(true));
+        let clear = |r: &mut Recording, resource: This, flags: u32, dval: f32, sval: u8| {
+            let (a, tex, size, slice_count, view_format) = attachment(&RtvRecord::whole(resource), true).expect("a depth target");
+            r.use_depth_twin(&tex, DEPTH, true);
+            r.pending_clears.push(PendingClear {
+                resource, a, tex, size, slice_count, view_format, depth: true, flags, color: [0.0; 4], dval, sval, barrier: false, past_pass: false, memory: (0, 0),
+            });
+        };
+        clear(&mut r, both, 3, 0.75, 0x5a);
+        clear(&mut r, other, 3, 0.25, 0x11);
+        clear(&mut r, depth, 1, 0.5, 0);
+        clear(&mut r, small, 3, 0.5, 0x22);
+        r.flush_pending_clears(ClearWhy::Close);
+        assert!(r.copy_region(&whole(floats[0]), [16, 0, 0], &whole(both), Some([8, 8, 0, 40, 40, 1])), "{name}: a box of depth");
+        assert!(r.copy_region(&whole(depth), [0; 3], &whole(both), None), "{name}: depth to depth");
+        assert!(r.copy_region(&whole(floats[1]), [0; 3], &whole(depth), None), "{name}: and on");
+        assert!(r.copy_region(&whole(bytes[0]), [0; 3], &stencil(both), None), "{name}: the stencil");
+        assert!(r.copy_region(&stencil(other), [0; 3], &whole(bytes[0]), None), "{name}: into a stencil");
+        assert!(r.copy_region(&whole(small), [0; 3], &whole(halves[0]), None), "{name}: into 16 bits of depth");
+        // The depth sides alone are what a pass would have left: the twins are to be made from them.
+        for texture in [depth, other, small] {
+            r.use_depth_twin(&crate::metal::texture::texture(texture).expect("a Metal texture"), DEPTH, true);
+        }
+        assert!(r.copy_region(&whole(bytes[1]), [0; 3], &stencil(other), None), "{name}: that stencil");
+        assert!(r.copy_region(&whole(floats[2]), [0; 3], &whole(other), None), "{name}: the depth beside it");
+        assert!(r.copy_region(&whole(floats[1]), [0; 3], &whole(depth), None), "{name}: the depth texture's own");
+        assert!(r.copy_region(&whole(halves[1]), [0; 3], &whole(small), None), "{name}: out of 16 bits of depth");
+        assert!(r.copy_region(&whole(floats[3]), [0; 3], &whole(fed), None), "{name}: depth from the title's memory");
+        // What would round the rest of 16-bit depth is left out.
+        let before = r.current.stream.words().len();
+        assert!(!r.copy_region(&stencil(small), [0; 3], &whole(bytes[0]), None), "{name}: a stencil beside 16 bits");
+        assert!(!r.copy_region(&whole(small), [0; 3], &whole(halves[0]), Some([0, 0, 0, 64, 64, 1])), "{name}: a part of 16 bits");
+        assert_eq!(r.current.stream.words().len(), before, "{name}: something was recorded for what was left out");
+
+        const IMAGE: usize = 64 * 256;
+        let rows = test_buffer(1 << 17);
+        let (at, len) = buffer_bytes(rows).expect("buffer memory");
+        assert_eq!(at as usize % (1 << 16), 0, "64 KiB aligned, as the wrap needs");
+        crate::metal::memory::wrap(at as usize, len as usize);
+        let outs = [
+            (floats[0], R32_FLOAT, 64), (floats[1], R32_FLOAT, 64), (floats[2], R32_FLOAT, 64),
+            (bytes[0], R8_UINT, 64), (bytes[1], R8_UINT, 64), (halves[1], R16_UNORM, 128), (floats[3], R32_FLOAT, 64),
+        ];
+        for (k, &(texture, format, width)) in outs.iter().enumerate() {
+            let footprint = PlacedFootprint { offset: (k * IMAGE) as u64, format, width, height: 64, depth: 1, row_pitch: 256 };
+            assert!(r.copy_region(&CopyLocation::placed(rows, footprint), [0; 3], &whole(texture), None));
+        }
+        r.close();
+        for segment in &r.done {
+            let serial = m.submit_words(segment.stream.words()).expect("the stream decodes");
+            assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        }
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        // SAFETY: the buffer's bytes; the GPU is done.
+        let got = unsafe { std::slice::from_raw_parts(at.cast_const(), outs.len() * IMAGE) };
+        let texel = |k: usize, bytes: usize, x: usize, y: usize| {
+            let mut word = [0u8; 4];
+            word[..bytes].copy_from_slice(&got[k * IMAGE + y * 256 + x * bytes..][..bytes]);
+            u32::from_le_bytes(word)
+        };
+        let check = |k: usize, bytes: usize, width: usize, what: &str, want: &dyn Fn(usize, usize) -> u32| {
+            let wrong: Vec<(usize, usize)> = (0..width * 64).map(|i| (i % width, i / width)).filter(|&(x, y)| texel(k, bytes, x, y) != want(x, y)).collect();
+            assert!(wrong.is_empty(), "{name}: {what}: {} texels wrong, the first at {:?}: {:#x}", wrong.len(), wrong[0], texel(k, bytes, wrong[0].0, wrong[0].1));
+        };
+        check(0, 4, 64, "a box of depth", &|x, y| if (16..48).contains(&x) && y < 32 { 0.75f32.to_bits() } else { 0 });
+        check(1, 4, 64, "depth without a stencil", &|_, _| 0.75f32.to_bits());
+        check(2, 4, 64, "the depth beside a stencil copied in", &|_, _| 0.25f32.to_bits());
+        check(3, 1, 64, "the stencil", &|_, _| 0x5a);
+        check(4, 1, 64, "the stencil copied in", &|_, _| 0x5a);
+        check(5, 2, 128, "16 bits of depth", &|x, y| u32::from(half(y * 128 + x)));
+        check(6, 4, 64, "depth from the title's memory", &|x, y| fed_depth(y * 64 + x).to_bits());
+        crate::metal::memory::unwrap(at as usize, 0);
+    }
+
+    /// `VICTORY_METAL_DEPTH_PLANE_COPY=1`, a list that draws depth and another
+    /// that copies it: the twins are filled ahead of the second, as
+    /// `metal::queue` does it (`twin_submitted`, `record_twin_sync`), also
+    /// where that list read the depth before its copy; a box copied into a
+    /// depth texture leaves what the first list drew around it.
+    #[test]
+    fn a_plane_another_list_wrote_is_copied() {
+        use crate::metal::texture::DEPTH;
+        use crate::resource::{test_texture_depth, test_texture_depth_stencil};
+        let name = "a_plane_another_list_wrote_is_copied";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        /// The switch as the process has it, whatever the test's end.
+        struct Back;
+        impl Drop for Back {
+            fn drop(&mut self) {
+                depth_planes::TEST_ON.set(None);
+            }
+        }
+        let _back = Back;
+        depth_planes::TEST_ON.set(Some(true));
+        const R32_FLOAT: u32 = 41;
+        let [first, read] = [(); 2].map(|_| test_texture_depth_stencil(64, 64));
+        let into = test_texture_depth(64, 64);
+        let floats = [(); 3].map(|_| test_texture(64, 64, R32_FLOAT, 1));
+        let whole = CopyLocation::whole;
+
+        let mut draws = Recording::default();
+        for (resource, flags, dval) in [(first, 3, 0.75), (read, 3, 0.25), (into, 1, 0.5)] {
+            let (a, tex, size, slice_count, view_format) = attachment(&RtvRecord::whole(resource), true).expect("a depth target");
+            draws.use_depth_twin(&tex, DEPTH, true);
+            draws.pending_clears.push(PendingClear {
+                resource, a, tex, size, slice_count, view_format, depth: true, flags, color: [0.0; 4], dval, sval: 7, barrier: false, past_pass: false, memory: (0, 0),
+            });
+        }
+        draws.flush_pending_clears(ClearWhy::Close);
+        draws.close();
+
+        let mut copies = Recording::default();
+        copies.use_depth_twin(&crate::metal::texture::texture(read).expect("a Metal texture"), DEPTH, false);
+        assert!(copies.copy_region(&whole(floats[0]), [0; 3], &whole(first), None), "{name}: its first use");
+        assert!(copies.copy_region(&whole(floats[1]), [0; 3], &whole(read), None), "{name}: read before");
+        assert!(copies.copy_region(&whole(into), [16, 0, 0], &whole(first), Some([0, 0, 0, 32, 32, 1])), "{name}: a box into depth");
+        assert!(copies.copy_region(&whole(floats[2]), [0; 3], &whole(into), None), "{name}: and out");
+        const IMAGE: usize = 64 * 256;
+        let rows = test_buffer(1 << 16);
+        let (at, len) = buffer_bytes(rows).expect("buffer memory");
+        assert_eq!(at as usize % (1 << 16), 0, "64 KiB aligned, as the wrap needs");
+        crate::metal::memory::wrap(at as usize, len as usize);
+        for (k, &texture) in floats.iter().enumerate() {
+            let footprint = PlacedFootprint { offset: (k * IMAGE) as u64, format: R32_FLOAT, width: 64, height: 64, depth: 1, row_pitch: 256 };
+            assert!(copies.copy_region(&CopyLocation::placed(rows, footprint), [0; 3], &whole(texture), None));
+        }
+        copies.close();
+
+        let run = |words: &[u64]| {
+            let serial = m.submit_words(words).expect("the stream decodes");
+            assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        };
+        let mut ahead = 0;
+        for segment in draws.done.iter().chain(&copies.done) {
+            let mut prelude = crate::metal::Stream::default();
+            for u in &segment.twin_uses {
+                let Some(newer) = u.depth.twin_newer() else { continue };
+                let (to_depth, after) = twin_submitted(u.first, u.late, u.last, newer.load(Ordering::Relaxed));
+                newer.store(after, Ordering::Relaxed);
+                if let Some(to_depth) = to_depth {
+                    assert!(!to_depth && u.depth.record_twin_sync(to_depth, &mut prelude), "{name}: the depth side is the newer");
+                    ahead += 1;
+                }
+            }
+            if !prelude.is_empty() {
+                run(prelude.words());
+            }
+            run(segment.stream.words());
+        }
+        assert_eq!(ahead, 3, "{name}: each twin is filled once, ahead of the list that copies");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        // SAFETY: the buffer's bytes; the GPU is done.
+        let got = unsafe { std::slice::from_raw_parts(at.cast_const().cast::<f32>(), floats.len() * 64 * 64) };
+        for (i, &texel) in got.iter().enumerate() {
+            let (k, x, y) = (i / 4096, i % 64, i % 4096 / 64);
+            let want = match k {
+                0 => 0.75,
+                1 => 0.25,
+                _ if (16..48).contains(&x) && y < 32 => 0.75,
+                _ => 0.5,
+            };
+            assert_eq!(texel.to_bits(), f32::to_bits(want), "{name}: copy {k} at {x}, {y}");
+        }
+        crate::metal::memory::unwrap(at as usize, 0);
     }
 
     /// A texture the hair's resolve named takes the rows its source had as
@@ -7673,6 +8044,8 @@ mod tests {
     const ATOMIC_MARK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-atomic-mark.dxil"));
     #[cfg(victory_dxc_metal)]
     const ATOMIC_READ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-atomic-read.dxil"));
+    #[cfg(victory_dxc_metal)]
+    const ATOMIC_VOLUME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-atomic-volume.dxil"));
 
     /// `VICTORY_METAL_R8_ATOMICS=1`: a program's atomic operations on an
     /// R8Uint texture keep every bit, seen through a read-only view of the
@@ -7835,6 +8208,79 @@ mod tests {
         for h in [heap.handle, out.handle] {
             m.release(h);
         }
+    }
+
+    /// `VICTORY_METAL_ATOMIC_LAYERS=1`: a program's atomic operations on a
+    /// volume of the title's shapes, through the shader converter and a slot
+    /// of the heap, mark every texel. Without the switch what becomes of them
+    /// is said: an M1 Max loses all or nearly all.
+    #[cfg(victory_dxc_metal)]
+    #[test]
+    fn atomic_operations_reach_every_slice_of_a_volume_made_for_them() {
+        use victory_shader::emit::root::{Param, ParamKind, RootLayout, with_root_signature};
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        let name = "atomic_operations_reach_every_slice_of_a_volume_made_for_them";
+        let Some(m) = crate::metal::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        let layout = RootLayout {
+            params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::All }],
+            samplers: Vec::new(),
+            flags: RootLayout::flags_for(true),
+        };
+        let program = match m.compute_pipeline(&with_root_signature(ATOMIC_VOLUME, &layout.serialize()).expect("container")) {
+            Ok(p) => p,
+            Err(e) if e.contains("VICTORY_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return;
+            }
+            Err(e) => panic!("pipeline: {e}"),
+        };
+        const R32_UINT: u32 = 42;
+        // SAFETY: a fresh allocation of ours, of a heap's first entries.
+        let at = unsafe { VirtualAlloc(std::ptr::null(), 1 << 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        let heap = m.wrap(at as *const u8, 1 << 16).expect("wrap the heap");
+        for [w, h, d] in [[8u32, 8, 40], [40, 23, 192], [80, 46, 68]] {
+            let texels = (w * h * d) as usize;
+            let bytes = (texels * 4).next_multiple_of(1 << 16);
+            let [zeros, out] = [0, 1].map(|_| m.new_buffer(bytes).expect("buffer"));
+            // SAFETY: a new buffer of ours, which the GPU has not seen.
+            unsafe { std::ptr::write_bytes(zeros.cpu as *mut u8, 0, bytes) };
+            for on in [false, true] {
+                crate::metal::atomic_layers::FORCED.set(Some(on));
+                let volume = crate::resource::test_volume_written(w.into(), h, d as u16, R32_UINT);
+                let made = crate::metal::texture::texture(volume).expect("a texture");
+                assert_eq!(made.usage & 0x20 != 0, on, "{name}: usage {:#x}", made.usage);
+                // Format, a volume, level 0, slices from 0 on, all of them.
+                let view = [R32_UINT, 8, 0, 0, d, 0, 0, 0, 0, 0];
+                let entry = crate::descriptor::metal::texture_entry_for_test(volume, &view, true).expect("a view");
+                crate::metal::atomic_layers::FORCED.set(None);
+                // SAFETY: the second slot of the heap above; the GPU is idle.
+                unsafe { (at as *mut [u64; 3]).add(1).write(entry) };
+                let (row, image) = (u64::from(w) * 4, u64::from(w * h) * 4);
+                let mut s = Stream::default();
+                s.upload(zeros.handle, 0, row, image, made.handle, 0, 0, [0; 3], [w, h, d]);
+                s.barrier();
+                let arguments: Vec<u8> = [1, w, h, d].iter().flat_map(|v: &u32| v.to_le_bytes()).collect();
+                s.dispatch(program.handle, program.threads, (heap.handle, 0), &arguments, [w, h, d].map(|n| n.div_ceil(4)));
+                s.barrier();
+                s.download(made.handle, 0, 0, [0; 3], [w, h, d], out.handle, 0, row, image);
+                let serial = m.submit(&mut s).expect("the stream decodes");
+                assert!(m.wait(serial, std::time::Duration::from_secs(5)) >= serial, "{name}: the GPU did not finish");
+                assert_eq!(m.errors(), 0, "{name}: a command buffer ended in an error");
+                // SAFETY: our own buffer, and the GPU is through with it.
+                let got = unsafe { std::slice::from_raw_parts(out.cpu as *const u32, texels) };
+                let right = got.iter().enumerate().filter(|&(i, &v)| v as usize == i + 1).count();
+                println!("{name}: {w}x{h}x{d}, switch {on}: {right} of {texels} texels right");
+                assert!(!on || right == texels, "{name}: {w}x{h}x{d}: {right} of {texels}");
+            }
+            for b in [zeros, out] {
+                m.release(b.handle);
+            }
+        }
+        m.release(program.handle);
+        m.release(heap.handle);
     }
 
     #[test]

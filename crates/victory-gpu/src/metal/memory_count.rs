@@ -1,11 +1,12 @@
 //! mac: `VICTORY_MEMORY_COUNT=1` (off by default; log lines only, nothing
-//! behaves otherwise): four lines at the start and each minute, for telling
+//! behaves otherwise): five lines at the start and each minute, for telling
 //! what a slow growth of the process's memory is.
 //!
 //! - What our own code holds, by the sizes it asked for, and what mimalloc
 //!   keeps for it (`victory-alloc`'s `line`, which the application hands in:
 //!   the allocator is its, not this crate's); on a line of its own the
-//!   places in the program that made the blocks of 4 MiB or more.
+//!   places in the program that made the blocks of 4 MiB or more, and on
+//!   another the blocks below 1 KiB by size, in steps of 32 bytes.
 //! - On a line of its own two tables that only grow: the shapes of placed
 //!   views with every thread's copy (`crate::descriptor`), and the threads'
 //!   buffers for textures' tiled bytes ([`Arrays`]).
@@ -39,14 +40,14 @@ pub fn on() -> bool {
     *ON.get_or_init(|| std::env::var("VICTORY_MEMORY_COUNT").is_ok_and(|v| v == "1"))
 }
 
-/// The allocator's two lines: all it holds, and its large blocks by place.
-type OurHeap = (fn() -> String, fn() -> Option<String>);
+/// The allocator's three lines: all it holds, its large blocks by place, and its smallest by size.
+type OurHeap = (fn() -> String, fn() -> Option<String>, fn() -> Option<String>);
 
 static OUR_HEAP: OnceLock<OurHeap> = OnceLock::new();
 
 /// The application's allocator in words (called on this module's thread).
-pub fn our_heap(line: fn() -> String, large: fn() -> Option<String>) {
-    let _ = OUR_HEAP.set((line, large));
+pub fn our_heap(line: fn() -> String, large: fn() -> Option<String>, tiny: fn() -> Option<String>) {
+    let _ = OUR_HEAP.set((line, large, tiny));
 }
 
 /// The arrays a kind of table has, one a thread, together: their capacity in
@@ -164,15 +165,18 @@ fn run() {
         std::thread::sleep((EVERY * minute).saturating_sub(start.elapsed()));
         let began = Instant::now();
         let w = m.ledger(lw::TASK).w;
-        let heap = OUR_HEAP.get().map_or_else(|| "our code's heap is not known here".to_owned(), |(line, _)| line());
+        let heap = OUR_HEAP.get().map_or_else(|| "our code's heap is not known here".to_owned(), |(line, ..)| line());
         let handles = crate::mips::handed_out();
         let took = began.elapsed();
         let task = std::array::from_fn(|i| w[lw::NOW + i]);
         tracing::info!("{} (read in {:.2} ms)", line(minute, &heap, &task, TEXTURES.load(Relaxed), handles), took.as_secs_f64() * 1e3);
         tracing::info!("{}", macos_malloc(&w));
         tracing::info!("{}", tables());
-        if let Some(large) = OUR_HEAP.get().and_then(|(_, large)| large()) {
+        if let Some(large) = OUR_HEAP.get().and_then(|(_, large, _)| large()) {
             tracing::info!("memory count, large blocks: {large}");
+        }
+        if let Some(tiny) = OUR_HEAP.get().and_then(|(.., tiny)| tiny()) {
+            tracing::info!("memory count, small blocks: {tiny}");
         }
     }
 }

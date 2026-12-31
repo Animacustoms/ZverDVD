@@ -51,7 +51,7 @@ pub(crate) fn on() -> bool {
             return false;
         }
         use crate::list::{chain_places, frame_seam, light_sets};
-        if light_sets::on() || chain_places::on() || frame_seam::on() || super::hole_lists::on() {
+        if light_sets::reads() || chain_places::on() || frame_seam::on() || super::hole_lists::on() {
             tracing::warn!("{SWITCH}=1 does nothing beside VICTORY_LIGHT_SETS, VICTORY_CHAIN_PLACES, VICTORY_FRAME_SEAM, VICTORY_COMPUTE_MOVES or VICTORY_HOLE_LISTS");
             return false;
         }

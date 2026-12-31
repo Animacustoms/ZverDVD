@@ -35,6 +35,9 @@ pub mod lifecycle;
 pub mod media;
 #[cfg(windows)]
 pub mod net;
+// mac (`VICTORY_NUMBER_LOCALE=1`, off by default; from HybridMac 9bc3a55): the title's strtod, strtof, atof and sscanf with a locale of their own.
+#[cfg(windows)]
+pub(crate) mod number_locale;
 pub mod priority;
 pub mod read_stats;
 pub mod rpcrt4;
@@ -56,6 +59,10 @@ pub mod pool_wait;
 pub(crate) mod silence_watch;
 // mac (`VICTORY_POOL_PRIORITY=fixed`, off by default): the title's job pool at macOS's 41, not timeshared.
 pub(crate) mod pool_fixed;
+// mac (`VICTORY_LOADER_PRIORITY=27|36|40|41`, off by default): macOS's priority of the title's thread that brings the world's memory in.
+pub mod loader_priority;
+// mac (`VICTORY_POOL_QUEUE=1` beside it, off by default, log only): how much of that stood in the pool's queue.
+pub mod pool_queue;
 // mac (`VICTORY_SLEEP_DIRECT=waits`, off by default, log only): the title's waits with a time limit, and how late they end.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod wait_lag;
@@ -176,6 +183,10 @@ pub(crate) fn all() -> Vec<HleModule> {
     if silence_watch::on() {
         all.push(silence_watch::module());
     }
+    // mac (`VICTORY_NUMBER_LOCALE=1`): Wine's strtod, strtof, atof and sscanf can end the title while another thread calls
+    // setlocale; without the switch the imports go to the host as ever.
+    #[cfg(windows)]
+    all.extend(number_locale::module());
     // `VICTORY_METAL_FRAME_THREAD=1` (log only): those waits by thread.
     #[cfg(windows)]
     victory_gpu::fence::waits_by_thread(victory_loader::amd::thread_waits);

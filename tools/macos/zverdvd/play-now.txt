@@ -28,8 +28,8 @@ VICTORY_FAR_TREES=0
 VICTORY_PRESENT_SCALE=screen
 VICTORY_PRESENT_FIT=1
 
-# Generated frames: off unless turned on in the window, and only then are the VICTORY_FRAMEGEN lines passed (the owner's
-# decision of 28 December 2026: each player decides). The switch of the same name in the other modes takes them from here too.
+# Generated frames: off unless turned on in the window or in the menu over the game (the owner's decision of 28 December
+# 2026: each player decides). Off, VICTORY_FRAMEGEN alone is not passed; the lines beside it are, and do nothing without it. The switch of the same name in the other modes takes them from here too.
 # No line but these is for generated frames alone. In a terminal: leave them out for the mode as it is at first.
 VICTORY_FRAMEGEN=mvfg
 VICTORY_FRAMEGEN_PACE=1

@@ -65,6 +65,7 @@ final class BenchmarkRun {
             } catch {
                 r.blocked = t("bench.blocked.folder", "")
             }
+            if r.blocked == nil, model.setup.tries { r.blocked = t("check.build.tries") }
             if r.blocked == nil, model.running || gameRuns() { r.blocked = t("bench.blocked.game") }
         }
         ready = r

@@ -33,6 +33,10 @@ mod neon_sse;
 mod opus;
 mod registry;
 pub mod runtime;
+// mac: `VICTORY_FIRST_PERSON`, the title's own first-person view (after WinMac, GPL-3.0-or-later).
+pub mod first_person;
+// mac: the menu over the game and what was chosen in it (after WinMac, GPL-3.0-or-later).
+pub mod settings;
 mod stream_watch;
 #[cfg(test)]
 mod title_image;

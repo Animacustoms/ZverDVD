@@ -110,6 +110,10 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
                 // (`crate::ray_skip`; nothing while it is off).
                 #[cfg(windows)]
                 crate::ray_skip::note_program(stage, &full.to_hex()[..16], bytes);
+                // mac: those no frame waits for (`no_wait`; nothing while
+                // `VICTORY_RESOLVE_NO_WAIT` is off).
+                #[cfg(windows)]
+                no_wait::note_program(stage, &full.to_hex()[..16], bytes);
                 // mac: the program `VICTORY_ALPHA_LIGHT` works after
                 // (`crate::alpha_light`; nothing while it is off).
                 #[cfg(windows)]
@@ -152,7 +156,10 @@ fn spill_path(dir: &std::path::Path, full: &[u8; 32]) -> std::path::PathBuf {
 
 /// Moves `shader`'s container to disk if spilling is on: written under a
 /// temporary name and renamed, so a file found there is whole; one already
-/// there from an earlier run is kept.
+/// there from an earlier run is kept if it is as long as the container, and
+/// written again if not (an empty or cut file after a power cut or on a full
+/// disk; after WinMac #723, GPL-3.0-or-later). If that fails, the bytes stay in
+/// memory.
 #[cfg(windows)]
 fn spill(shader: &Shader, full: &[u8; 32]) {
     if let Some(dir) = SPILL_DIR.get() {
@@ -164,10 +171,20 @@ fn spill(shader: &Shader, full: &[u8; 32]) {
 #[cfg(windows)]
 fn spill_to(dir: &std::path::Path, shader: &Shader, full: &[u8; 32]) {
     let path = spill_path(dir, full);
-    let there = std::fs::File::open(&path).is_ok();
-    if !there {
+    let mut container = shader.container.lock().unwrap_or_else(|e| e.into_inner());
+    // (To its end: cheaper under Wine than all of a file's metadata, by WinMac's measurement.)
+    let there = std::fs::File::open(&path).and_then(|mut f| std::io::Seek::seek(&mut f, std::io::SeekFrom::End(0))).ok();
+    // Another thread may have translated it already and let the bytes go: they
+    // are not needed again, and an empty file would stay for every later run.
+    if container.is_empty() && there.is_none_or(|n| n == 0) {
+        return;
+    }
+    // (By the container's own length: a program changed on its way in is not `size` long.)
+    if !container.is_empty() && there != Some(container.len() as u64) {
+        if let Some(found) = there {
+            tracing::warn!(path = %path.display(), found, wanted = container.len(), "a shader container on disk has the wrong length: written again");
+        }
         let Some(shard) = path.parent() else { return };
-        let mut container = shader.container.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         let ok = crate::make_dir(shard).is_ok()
             && std::fs::write(&tmp, &*container).is_ok()
@@ -176,10 +193,8 @@ fn spill_to(dir: &std::path::Path, shader: &Shader, full: &[u8; 32]) {
             let _ = std::fs::remove_file(&tmp);
             return;
         }
-        *container = Vec::new();
-    } else {
-        *shader.container.lock().unwrap_or_else(|e| e.into_inner()) = Vec::new();
     }
+    *container = Vec::new();
     let _ = shader.spilled.set(*full);
 }
 
@@ -2121,6 +2136,9 @@ mod shadow_pairs;
 mod library;
 #[cfg(windows)]
 mod make;
+// mac: the pre-build of the title's pipelines on Metal, before the game.
+#[cfg(windows)]
+pub mod ahead;
 // mac (`VICTORY_METAL_COMPILE_MAX`): Metal compiles the start's pipelines on every core.
 #[cfg(windows)]
 pub(crate) mod compile_max;
@@ -2141,6 +2159,9 @@ mod once;
 // mac (`VICTORY_WARM_RELATED`): pipelines made ahead because one with their shaders was drawn with.
 #[cfg(windows)]
 mod related;
+// mac (`VICTORY_RESOLVE_NO_WAIT`): the programs no frame waits for.
+#[cfg(windows)]
+mod no_wait;
 // mac (`VICTORY_SHORT_FIRST`): pipelines of small programs are made ahead of larger ones draws wait for.
 #[cfg(windows)]
 mod short_first;
@@ -2272,6 +2293,12 @@ pub fn wanted_early(key: &str) -> bool {
     library::wanted_early(key)
 }
 
+/// How many title pipelines earlier runs drew or dispatched with.
+#[cfg(windows)]
+pub fn early_listed() -> usize {
+    library::early_listed()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2336,6 +2363,38 @@ mod tests {
         let again = Shader::new("pixel", &bytes);
         spill_to(dir.path(), &again, &full);
         assert!(again.container.lock().unwrap().is_empty() && again.spilled.get() == Some(&full));
+    }
+
+    /// A file of the wrong length is written again before the bytes leave
+    /// memory; where that fails they stay.
+    #[cfg(windows)]
+    #[test]
+    fn a_spilled_container_of_the_wrong_length_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes: Vec<u8> = (0..5000u32).map(|i| (i * 31) as u8).collect();
+        let full = *blake3::hash(&bytes).as_bytes();
+        let path = spill_path(dir.path(), &full);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for bad in [&bytes[..0], &bytes[..100], &[&bytes[..], &[7]].concat()] {
+            std::fs::write(&path, bad).unwrap();
+            let s = Shader::new("pixel", &bytes);
+            spill_to(dir.path(), &s, &full);
+            assert_eq!(crate::read_file(&path).unwrap(), bytes, "{} bytes there before", bad.len());
+            assert!(s.container.lock().unwrap().is_empty() && s.spilled.get() == Some(&full));
+        }
+        // A folder where the file belongs: nothing can be written there.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let s = Shader::new("pixel", &bytes);
+        spill_to(dir.path(), &s, &full);
+        assert_eq!(*s.container.lock().unwrap(), bytes, "kept in memory");
+        assert_eq!(s.spilled.get(), None);
+        // Translated before it was written: no empty file is left.
+        std::fs::remove_dir(&path).unwrap();
+        let s = Shader::new("pixel", &bytes);
+        *s.container.lock().unwrap() = Vec::new();
+        spill_to(dir.path(), &s, &full);
+        assert!(!path.exists());
     }
 
     fn shaders(p: This) -> Vec<(&'static str, Vec<u8>)> {

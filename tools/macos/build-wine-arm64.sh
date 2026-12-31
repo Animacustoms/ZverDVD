@@ -4,6 +4,7 @@
 #
 #   DEPS=<prefix with arm64 FreeType and SDL2> tools/macos/build-wine-arm64.sh
 #   tools/macos/build-wine-arm64.sh --fetch     only gets and checks what it is made from (exit 3: it is not to be had)
+#   ZV_WINE_TO=<name> puts it into target/<name> instead: setup.sh makes a new one beside the one that is played with.
 #   tools/macos/build-wine-arm64.sh --stamp     prints what setup.sh compares with target/wine-arm64/.victory-patches
 #
 # DEPS: as `tools/macos/build-deps.sh <prefix> arm64` builds it. What it does not add is Apple's: setup.sh takes D3DMetal and
@@ -50,7 +51,7 @@ mkdir -p "$ALIAS" "$ROOT/target"
 ln -sfn "$ROOT/target" "$ALIAS/target"
 GOT="$ALIAS/target/deps-src"
 WORK="$ALIAS/target/wine-arm64-build"
-DEST="$ALIAS/target/wine-arm64"
+DEST="$ALIAS/target/${ZV_WINE_TO:-wine-arm64}"
 BREW="${HOMEBREW_PREFIX:-/opt/homebrew}"
 mkdir -p "$GOT"
 
@@ -73,7 +74,7 @@ fi
 if ! source_is_good; then
   echo "downloading $SOURCE (45 MB)"
   # (Under a name of its own until it is known to be the right one; what is left of a download cut off is written over.)
-  curl -fL --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --connect-timeout 20 -o "$GOT/$SOURCE.part" "$SOURCE_AT" ||
+  curl -q -fL --proto '=https' --proto-redir '=https' --retry 5 --retry-all-errors --connect-timeout 20 -o "$GOT/$SOURCE.part" "$SOURCE_AT" ||
     { echo "$SOURCE could not be downloaded from $SOURCE_AT" >&2; exit 3; }
   mv -f "$GOT/$SOURCE.part" "$GOT/$SOURCE"
   source_is_good || { echo "$SOURCE from $SOURCE_AT is not the file this was made for (another SHA-256)" >&2; exit 3; }
@@ -99,7 +100,7 @@ class Remote(io.RawIOBase):
         n = last - first + 1
         # (--max-filesize: from a server that does not send parts all of the archive would come. Into a file, not a pipe: a
         # second attempt writes over the first.)
-        done = subprocess.run(['/usr/bin/curl', '-fsSL', '--proto', '=https', '--proto-redir', '=https', '--retry', '5',
+        done = subprocess.run(['/usr/bin/curl', '-q', '-fsSL', '--proto', '=https', '--proto-redir', '=https', '--retry', '5',
             '--retry-all-errors', '--connect-timeout', '20', '--speed-limit', '1000', '--speed-time', '30', '--max-filesize', str(n),
             '-r', '%d-%d' % (first, last), '-o', piece, '-w', '%{http_code} %header{content-range}', address], stdout=subprocess.PIPE, text=True)
         if done.returncode:
@@ -236,10 +237,10 @@ done
 loader_is_good "$NEW/$U/wine.app" || { echo "the start program was changed as it was copied" >&2; exit 1; }
 # Apple's files that setup.sh put into the one before.
 for f in lib/external $U/libcrossarchitecture.so $N/libcrossarchitecture.dll; do
-  [[ ! -e $DEST/$f || -e $NEW/$f ]] || ditto "$DEST/$f" "$NEW/$f"
+  [[ ! -e $ALIAS/target/wine-arm64/$f || -e $NEW/$f ]] || ditto "$ALIAS/target/wine-arm64/$f" "$NEW/$f"
 done
 stamp > "$NEW/.victory-patches"
 [[ ! -e $DEST ]] || mv "$DEST" "$WORK/before"
 mv "$NEW" "$DEST"
 rm -rf "${WORK:?}"
-echo "the ARM64 Wine is in target/wine-arm64"
+echo "the ARM64 Wine is in target/${DEST:t}"

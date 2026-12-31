@@ -1,5 +1,6 @@
 #[cfg(target_arch = "x86_64")]
 use super::have_avx2_fma;
+use crate::opus::celt::lean::{self, BandScratch, MAX_NORM};
 use crate::opus::celt::modes::CeltMode;
 use crate::opus::celt::pvq::*;
 use crate::opus::celt::rate::{bits2pulses, get_pulses, pulses2bits};
@@ -27,6 +28,18 @@ pub struct BandCtx<'a, 'b> {
     /// buffer is created once per frame rather than once per partition. See
     /// [`crate::opus::celt::pvq::alg_quant`].
     pub pulses: &'a mut [i32],
+    /// ZverDVD (`VICTORY_OPUS_LEAN`): room to reorder a band in; none without
+    /// the switch.
+    pub order: Option<&'a mut [f32]>,
+}
+
+/// [`haar1`], or with the switch the way that takes the pairs together.
+fn haar(together: bool, x: &mut [f32], n0: usize, stride: usize) {
+    if together {
+        lean::haar1(x, n0, stride);
+    } else {
+        haar1(x, n0, stride);
+    }
 }
 
 #[inline]
@@ -1118,6 +1131,7 @@ pub fn quant_partition(
                     b_blocks as usize,
                     ctx.rc,
                     gain,
+                    ctx.order.is_some(),
                 )
             }
         } else {
@@ -1158,9 +1172,21 @@ pub fn quant_partition(
 }
 
 pub fn deinterleave_hadamard(x: &mut [f32], n0: usize, stride: usize, hadamard: bool) {
-    let n = n0 * stride;
-
     let mut tmp_buf = [0.0f32; MAX_PVQ_N];
+    deinterleave_hadamard_in(&mut tmp_buf, x, n0, stride, hadamard);
+}
+
+/// ZverDVD: with the caller's room, each place of which is written before it is
+/// read.
+#[inline(always)]
+fn deinterleave_hadamard_in(
+    tmp_buf: &mut [f32],
+    x: &mut [f32],
+    n0: usize,
+    stride: usize,
+    hadamard: bool,
+) {
+    let n = n0 * stride;
     let tmp = &mut tmp_buf[..n];
     if hadamard {
         let offset = match stride {
@@ -1187,8 +1213,20 @@ pub fn deinterleave_hadamard(x: &mut [f32], n0: usize, stride: usize, hadamard: 
 }
 
 pub fn interleave_hadamard(x: &mut [f32], n0: usize, stride: usize, hadamard: bool) {
-    let n = n0 * stride;
     let mut tmp_buf = [0.0f32; MAX_PVQ_N];
+    interleave_hadamard_in(&mut tmp_buf, x, n0, stride, hadamard);
+}
+
+/// ZverDVD: as [`deinterleave_hadamard_in`].
+#[inline(always)]
+fn interleave_hadamard_in(
+    tmp_buf: &mut [f32],
+    x: &mut [f32],
+    n0: usize,
+    stride: usize,
+    hadamard: bool,
+) {
+    let n = n0 * stride;
     let tmp = &mut tmp_buf[..n];
     if hadamard {
         let offset = match stride {
@@ -1279,6 +1317,7 @@ pub fn quant_band(
     let n0 = n;
     let b0 = b_blocks;
     let long_blocks = b0 == 1;
+    let together = ctx.order.is_some();
 
     if n == 1 {
         return quant_band_n1(ctx, x, None, lowband_out);
@@ -1304,7 +1343,7 @@ pub fn quant_band(
             haar1(x, n >> k, 1 << k);
         }
         if let Some(ref mut lb) = lowband_buf {
-            haar1(lb, n >> k, 1 << k);
+            haar(together, lb, n >> k, 1 << k);
         }
         fill = (BIT_INTERLEAVE_TABLE[(fill & 0xF) as usize] as u32)
             | ((BIT_INTERLEAVE_TABLE[(fill >> 4) as usize] as u32) << 2);
@@ -1317,7 +1356,7 @@ pub fn quant_band(
             haar1(x, n_b, b_blocks as usize);
         }
         if let Some(ref mut lb) = lowband_buf {
-            haar1(lb, n_b, b_blocks as usize);
+            haar(together, lb, n_b, b_blocks as usize);
         }
         fill |= fill << b_blocks;
         b_blocks <<= 1;
@@ -1339,12 +1378,11 @@ pub fn quant_band(
             );
         }
         if let Some(ref mut lb) = lowband_buf {
-            deinterleave_hadamard(
-                lb,
-                n_b >> recombine as usize,
-                (b_blocks << recombine) as usize,
-                long_blocks,
-            );
+            let (n0, stride) = (n_b >> recombine as usize, (b_blocks << recombine) as usize);
+            match ctx.order.as_deref_mut() {
+                Some(tmp) => deinterleave_hadamard_in(tmp, lb, n0, stride, long_blocks),
+                None => deinterleave_hadamard(lb, n0, stride, long_blocks),
+            }
         }
     }
 
@@ -1358,12 +1396,11 @@ pub fn quant_band(
         let mut cm = cm;
 
         if b_blocks > 1 {
-            interleave_hadamard(
-                x,
-                n_b >> recombine as usize,
-                (b0_after << recombine) as usize,
-                long_blocks,
-            );
+            let (n0, stride) = (n_b >> recombine as usize, (b0_after << recombine) as usize);
+            match ctx.order.as_deref_mut() {
+                Some(tmp) => interleave_hadamard_in(tmp, x, n0, stride, long_blocks),
+                None => interleave_hadamard(x, n0, stride, long_blocks),
+            }
         }
 
         let mut n_b_undo = n_b0;
@@ -1372,7 +1409,7 @@ pub fn quant_band(
             b_undo >>= 1;
             n_b_undo <<= 1;
             cm |= cm >> b_undo;
-            haar1(x, n_b_undo, b_undo as usize);
+            haar(together, x, n_b_undo, b_undo as usize);
         }
 
         static BIT_DEINTERLEAVE_TABLE: [u8; 16] = [
@@ -1381,7 +1418,7 @@ pub fn quant_band(
         ];
         for k in 0..recombine {
             cm = BIT_DEINTERLEAVE_TABLE[cm as usize & 0xF] as u32;
-            haar1(x, n0 >> k, 1 << k);
+            haar(together, x, n0 >> k, 1 << k);
         }
         let mut b_final = b_undo;
         b_final <<= recombine;
@@ -1793,6 +1830,7 @@ pub fn quant_all_bands(
     resynth: bool,
     disable_inv: bool,
     seed: &mut u32,
+    scratch: Option<&mut BandScratch>,
 ) {
     let mut balance_val = *balance;
     let b_blocks = if short_blocks { 1 << lm } else { 1 };
@@ -1802,19 +1840,47 @@ pub fn quant_all_bands(
     let norm_offset = m_val * (m.e_bands[start] as usize);
     let norm_size = m_val * (m.e_bands[m.nb_ebands - 1] as usize) - norm_offset;
 
-    const MAX_NORM_SIZE: usize = 800;
+    const MAX_NORM_SIZE: usize = MAX_NORM;
     debug_assert!(norm_size <= MAX_NORM_SIZE);
 
-    let mut norm_buf = [0.0f32; MAX_NORM_SIZE];
-    let norm = &mut norm_buf[..norm_size];
-    let mut norm2_buf = [0.0f32; MAX_NORM_SIZE];
-    let norm2 = &mut norm2_buf[..norm_size];
-
-    let mut lowband_scratch_buf = [0.0f32; MAX_PVQ_N];
-
+    let mut norm_buf: [f32; MAX_NORM_SIZE];
+    let mut norm2_buf: [f32; MAX_NORM_SIZE];
+    let mut lowband_scratch_buf: [f32; MAX_PVQ_N];
     // PVQ's pulse vector, once per frame instead of once per partition; the
     // decoder fills it before reading it, so its contents here do not matter.
-    let mut pvq_pulses = [0i32; MAX_PVQ_N];
+    let mut pvq_pulses_buf: [i32; MAX_PVQ_N];
+    let norm: &mut [f32];
+    let norm2: &mut [f32];
+    let lowband_scratch: &mut [f32];
+    let pvq_pulses: &mut [i32];
+    let mut order: Option<&mut [f32]>;
+    match scratch {
+        // ZverDVD (`VICTORY_OPUS_LEAN`): the decoder's own room, with only what
+        // may be read unwritten cleared. The second channel's is read with
+        // `dual_stereo` alone, which is never switched on below.
+        Some(room) => {
+            norm = &mut room.norm[..norm_size];
+            norm2 = &mut room.norm2[..norm_size];
+            norm.fill(0.0);
+            if *dual_stereo {
+                norm2.fill(0.0);
+            }
+            lowband_scratch = &mut room.lowband;
+            pvq_pulses = &mut room.pulses;
+            order = Some(&mut room.order);
+        }
+        None => {
+            norm_buf = [0.0f32; MAX_NORM_SIZE];
+            norm = &mut norm_buf[..norm_size];
+            norm2_buf = [0.0f32; MAX_NORM_SIZE];
+            norm2 = &mut norm2_buf[..norm_size];
+            lowband_scratch_buf = [0.0f32; MAX_PVQ_N];
+            lowband_scratch = &mut lowband_scratch_buf;
+            pvq_pulses_buf = [0i32; MAX_PVQ_N];
+            pvq_pulses = &mut pvq_pulses_buf;
+            order = None;
+        }
+    }
 
     let mut lowband_offset: usize = 0;
     let mut update_lowband = true;
@@ -1924,7 +1990,8 @@ pub fn quant_all_bands(
             avoid_split_noise,
             disable_inv,
             seed: ctx_seed,
-            pulses: &mut pvq_pulses,
+            pulses: &mut *pvq_pulses,
+            order: order.as_deref_mut(),
         };
 
         let x_slice = &mut x[offset..offset + n];
@@ -1944,7 +2011,7 @@ pub fn quant_all_bands(
 
             let (lb_x, lb_out_x) = prepare_lowband_views(
                 norm,
-                &mut lowband_scratch_buf,
+                lowband_scratch,
                 allow_lowband_scratch,
                 effective_lowband,
                 norm_pos,
@@ -1966,7 +2033,7 @@ pub fn quant_all_bands(
 
             let (lb_y, lb_out_y) = prepare_lowband_views(
                 norm2,
-                &mut lowband_scratch_buf,
+                lowband_scratch,
                 allow_lowband_scratch,
                 effective_lowband,
                 norm_pos,
@@ -1989,7 +2056,7 @@ pub fn quant_all_bands(
             let y_slice = &mut y_all[offset..offset + n];
             let (lb, lb_out) = prepare_lowband_views(
                 norm,
-                &mut lowband_scratch_buf,
+                lowband_scratch,
                 allow_lowband_scratch,
                 effective_lowband,
                 norm_pos,
@@ -2013,7 +2080,7 @@ pub fn quant_all_bands(
         } else {
             let (lb, lb_out) = prepare_lowband_views(
                 norm,
-                &mut lowband_scratch_buf,
+                lowband_scratch,
                 allow_lowband_scratch,
                 effective_lowband,
                 norm_pos,

@@ -12,6 +12,11 @@
 //! (The crate's fast ways want AVX, which a program under an ARM64 Wine is
 //! not told of.)
 //!
+//! With `VICTORY_OPUS_LEAN=1` as well (off by default; `OpusDecoder::set_lean`) the decoder does less for the same
+//! samples: `celt/lean.rs` and `silk/lean.rs`, which are ours, and in the crate's files, each marked, the buffers that
+//! are not cleared where every place is written before it is read, and CELT's postfilter in the decode buffer itself,
+//! as libopus has it. Without the switch each of these files goes the crate's way.
+//!
 //! A copy as a module, not a crate of the workspace: the shader translator's
 //! `SOURCE_HASH` takes in `Cargo.lock`, and with another lock file every
 //! player's shader cache would be made again. The crate itself decodes

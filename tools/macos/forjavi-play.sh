@@ -50,8 +50,18 @@ engine="$R/target/engine/engine.json"
 [ -f "$engine" ] && [ ! -e "$R/.git" ] || engine=
 mend="run ./setup.sh in $R"
 [ -z "$engine" ] || mend="install the engine again (ZverDVD, Setup)"
+# "max:<value>" (two lines of zverdvd/speed.txt): the value on a Max or an Ultra chip; on any other the switch is as if it had not been
+# given, and the profile's line counts. (ZverDVD does the same with that list before it shows it: PlayNow.swift, `speed`.)
+case "$(sysctl -n machdep.cpu.brand_string 2>/dev/null)" in "Apple M"*" Max"|"Apple M"*" Ultra") max_chip=1 ;; *) max_chip= ;; esac
+for name in VICTORY_THREAD_CLASS VICTORY_HEAP_SYNC_PRIORITY; do
+    eval "value=\${$name-}"
+    case "$value" in max:*) if [ -n "$max_chip" ]; then export "$name=${value#max:}"; else unset "$name"; fi ;; esac
+done
 # The switches given from outside, for the log, before the profile is added.
 given=$(env | grep '^VICTORY_' | sort | tr '\n' ' ')
+# Their names, for the menu over the game (docs/macos.md, VICTORY_MENU): these win over what was chosen in it, the profile's
+# lines do not. The launcher names them itself: what a mode of its sets was not given by the player.
+[ -n "${VICTORY_GIVEN+x}" ] || export VICTORY_GIVEN="$(env | sed -n 's/^\(VICTORY_[A-Z0-9_]*\)=.*/\1/p' | sort | tr '\n' ' ')"
 # The log's text with the home folder as "~", as a Mac path and as Wine's name for it (Z:\Users\<name>\..): it holds the
 # account's name, and logs are attached to bug reports. The game does the same with its own lines (victory-core's
 # logging.rs). Only what is printed: the paths things are opened by stay whole, and so does a dry run's output.
@@ -83,16 +93,31 @@ take() {
         d "$name" "${line#*=}"
     done < "$1"
 }
+# What ./setup.sh had made and was putting in its place when it was cut off is put there first. (3: the game is running; the wait
+# for the run before is further down. 4: it could not be, and what was here before is whole again: the run goes on with that.)
+if [ -z "$engine" ] && [ "${FORJAVI_DRY_RUN:-0}" != 1 ] && [ -f "$R/target/setup-place" ]; then
+    placed=0; sh "$R/tools/macos/setup-place.sh" || placed=$?
+    case $placed in
+        0|3|4) ;;
+        75) echo "forjavi-play: NOT STARTED: a build is putting what it made in its place and has not come to an end: wait for it, or stop it (ZverDVD: Build for ARM, Cancel), and start again" >&2; exit 4 ;;
+        *) echo "forjavi-play: NOT STARTED: what ./setup.sh built could not be put in its place (see above)" >&2; exit 4 ;;
+    esac
+fi
 # Which Wine, where nobody said it. (A ready-made engine is told by the launcher.) WINE and WINEPREFIX have always meant the Wine
 # under Rosetta 2 here: whoever names one of them goes on with that.
 if [ -z "${FORJAVI_WINE:-}${WINE:-}${WINEPREFIX:-}$engine" ]; then
     major=$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)
     if [ "${major:-0}" -lt 27 ]; then :
-    elif [ -x "$R/target/wine-arm64/bin/wine" ]; then
+    # (Its Wine folder is what ./setup.sh puts in place last: one without it is not finished, and the other goes on meanwhile.)
+    elif [ -x "$R/target/wine-arm64/bin/wine" ] && { grep -qs 'libcrossarchitecture\.dll' "$R/target/wineprefix-arm64/system.reg" || [ ! -x "$R/target/wine-cx/bin/wine" ]; }; then
         FORJAVI_WINE=arm64
         echo "forjavi-play: in the ARM64 Wine (FORJAVI_WINE=rosetta: in the one under Rosetta 2, if it was built)" >&2
     elif [ -x "$R/target/wine-cx/bin/wine" ]; then
-        echo "forjavi-play: in the Wine under Rosetta 2: on macOS 27 and newer ./setup.sh builds the ARM64 one, which is made for it" >&2
+        if [ -x "$R/target/wine-arm64/bin/wine" ]; then
+            echo "forjavi-play: in the Wine under Rosetta 2: the ARM64 one is built, but its Wine folder (target/wineprefix-arm64) is not ready: ./setup.sh makes it" >&2
+        else
+            echo "forjavi-play: in the Wine under Rosetta 2: on macOS 27 and newer ./setup.sh builds the ARM64 one, which is made for it" >&2
+        fi
     fi
 fi
 # FORJAVI_WINE=arm64 (rosetta: nothing here is touched): an ARM64 Wine, in which Apple's
@@ -170,29 +195,22 @@ if [ "$profile" = zverdvd_eco ]; then
     take "$R/tools/macos/profile-zverdvd_eco.txt"
 fi
 # Which victory.exe. In the ARM64 Wine the native one (ARM64EC: this program's own code is the Mac's, only the game's is
-# translated), under Rosetta 2 the x86-64 one. That one runs in the ARM64 Wine too, all of it translated, and is taken there
-# for the mouse, for the time being (`not_yet`). FORJAVI_EXE=native or x86_64 says it outright. The
-# native one does not run under Rosetta 2. Chosen here, once the switches that decide it are known, and before the list, over
-# which the native one has a line of its own.
-# What the native one is not ready for: the mouse, in any way. It has not been tried with it in the game. (Unset, the list's 0
-# comes.) The condition goes when it has, here and in the launcher, which shows what this comes to (ScriptProfile.swift,
-# `lines(of:given:)`; a test compares the two).
-not_yet() {
-    [ "$(printf '%s' "${VICTORY_MOUSE-0}" | tr -d ' \t')" != 0 ]
-}
+# translated), under Rosetta 2 the x86-64 one. That one runs in the ARM64 Wine too, all of it translated, but only when asked
+# for: FORJAVI_EXE=native or x86_64 says it outright. The native one does not run under Rosetta 2. Chosen here, before the
+# list, over which the native one has a line of its own. The launcher shows what this comes to (ScriptProfile.swift,
+# `lines(of:exe:)`, and HowItRuns.swift; tests compare them with this).
 exe_given=${FORJAVI_EXE:-}
 case "$exe_given" in
     '')
         FORJAVI_EXE=x86_64
-        if [ -z "$arm" ]; then :
-        elif not_yet; then
-            echo "forjavi-play: the x86-64 victory.exe in the ARM64 Wine: the native one is not ready to serve the mouse yet" >&2
-        else FORJAVI_EXE=native; fi ;;
+        [ -z "$arm" ] || FORJAVI_EXE=native ;;
     native) [ -n "$arm" ] || { echo "forjavi-play: NOT STARTED: FORJAVI_EXE=native: that victory.exe is ARM64 code and runs in the ARM64 Wine alone, on macOS 27 and newer (FORJAVI_WINE=arm64); leave FORJAVI_EXE out for the one that runs under Rosetta 2" >&2; exit 4; } ;;
     x86_64) ;;
     *) echo "forjavi-play: FORJAVI_EXE=$FORJAVI_EXE: unknown (native, x86_64)" >&2; exit 2 ;;
 esac
 export FORJAVI_EXE
+# (For the log; ZverDVD puts it into the performance test's report: HowItRuns.swift, `parts`.)
+runs_as="forjavi-play: runs as: victory.exe $FORJAVI_EXE, Wine ${arm:+arm64}"; [ -n "$arm" ] || runs_as="${runs_as}rosetta"
 # - The native one unpacks the title's textures with HybridMac's decoder, which is written for the Mac's own processor (the
 #   owner's decision of 27 December 2026). The x86-64 one goes by the list, in either Wine.
 [ "$FORJAVI_EXE" != native ] || d VICTORY_BCPACK_FAST wide
@@ -347,7 +365,8 @@ judge() {
 }
 # `stamp exe|bridge <file> <commit> <tree state>`: written after a build that succeeded.
 stamp() { printf 'commit=%s\ntree=%s\nbuilt=%s\n' "$3" "$4" "$(date '+%Y-%m-%d %H:%M:%S')" > "$2"; }
-# With the ARM64 Wine both victory.exe are built, for the mode decides which one runs; FORJAVI_EXE from outside: that one alone.
+# With the ARM64 Wine both victory.exe are built: the native one runs, the x86-64 one is there to be asked for. FORJAVI_EXE from
+# outside: that one alone.
 rebuild() {
     head=$(g rev-parse HEAD)
     chosen=$FORJAVI_EXE
@@ -412,6 +431,7 @@ engine_verdict() {
     done
     warning=
     header="forjavi-play: engine $version, commit $(of commit), victory.exe $FORJAVI_EXE: $n files are those it was made with
+$runs_as
 forjavi-play: Wine $wine; shader converter $VICTORY_MSC_LIB
 forjavi-play: time step: $(time_step)
 "
@@ -437,23 +457,50 @@ ${problems}forjavi-play: =======================================================
     header="forjavi-play: commit $commit
 forjavi-play: sources of victory.exe: $tree; of the bridge: $btree
 forjavi-play: built $exe_line ($FORJAVI_EXE)
+$runs_as
 forjavi-play: built victory_metal.dll $(built "$dll_built"), $so_line
 forjavi-play: Wine $wine; shader converter $VICTORY_MSC_LIB
 forjavi-play: time step: $(time_step)
 "
 }
 
+# The screen effects that are off in this run, a line each: they change the shaders. As the game takes them (victory-hle's
+# settings/choices.rs): a variable given for the start, then the menu's choice (menu.ini in the data folder), then the profile.
+ahead_effects() {
+    ini=
+    case "$(printf '%s' "${VICTORY_MENU:-}" | tr -d ' \t')/$(printf '%s' "${VICTORY_RUSH:-}" | tr -d ' \t')" in
+        0/*) ;;
+        */|*/0)
+            if [ -n "${VICTORY_DATA_DIR:-}" ]; then ini="$(ahead_unix "$VICTORY_DATA_DIR")/menu.ini"
+            else for ini in "${WINEPREFIX:-$R/target/wineprefix-play}"/drive_c/users/*/AppData/Local/victory/data/menu.ini; do [ ! -f "$ini" ] || break; done; fi ;;
+    esac
+    for effect in depth_of_field:DOF vignette:VIGNETTE dark_edges:DARK_EDGES heat_haze:HEAT_HAZE; do
+        name=VICTORY_POSTFX_${effect#*:}
+        eval "value=\${$name-}; is_set=\${$name+x}"
+        value=$(printf '%s' "$value" | tr -d ' \t')
+        case "$is_set $VICTORY_GIVEN " in
+            x*" $name "*) ;;
+            *)
+                chosen=
+                [ ! -r "$ini" ] || chosen=$(sed -n "s/^[[:space:]]*${effect%%:*}[[:space:]]*=[[:space:]]*\([^[:space:]]*\)[[:space:]]*\$/\1/p" "$ini" | tail -1)
+                case "$chosen" in 0|1) value=$chosen ;; esac ;;
+        esac
+        [ "$value" != 0 ] || echo "without ${effect%%:*}"
+    done
+}
+
 # ZV_TRANSLATE_AHEAD=1. A note in target/translate-ahead/, named by what it was made for (victory.exe, the game's file with
-# its size and time, the prefix and every VICTORY_ switch but those of the start itself), says how the last translation
-# for it went: the folder the translations lie in (there is nothing to do while the mark of the same name is in it: a
-# cache that was emptied, and filled a little by the game since, has none), "failed" (it ended with an error, or stood
+# its size and time, the prefix, every VICTORY_ switch but those of the start itself and what the menu over the game is told,
+# and the screen effects as that menu has them), says how the last translation for it went: the folder the
+# translations lie in (there is nothing to do while the mark of the same name is in it: a cache that was emptied, and filled a little by the game since, has none), "failed" (it ended with an error, or stood
 # still, or the Mac did: it is tried once more) or "gave up" (twice in a row: not tried again, so that no start waits for
 # it; the file removed, it is).
 ahead_key() {
     {
         shasum -a 256 < "$exe_built" 2>/dev/null
         printf '%s\n' "$exe" "$(stat -f '%z %m' "$(ahead_unix "$exe")" 2>/dev/null)" "${WINEPREFIX:-$R/target/wineprefix-play}"
-        env | grep '^VICTORY_' | grep -Ev '^VICTORY_(CPU_LOAD|APP|APP_NAME|QOS|PADS)=' | LC_ALL=C sort
+        env | grep '^VICTORY_' | grep -Ev '^VICTORY_(CPU_LOAD|APP|APP_NAME|QOS|PADS|GIVEN|LANG|MODE_NAME|POSTFX_(DOF|VIGNETTE|DARK_EDGES|HEAT_HAZE))=' | LC_ALL=C sort
+        ahead_effects
     } | shasum -a 256 | cut -d' ' -f1
 }
 ahead_state() {

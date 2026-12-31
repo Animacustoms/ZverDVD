@@ -294,6 +294,8 @@ struct Walk {
     lost: u64,
     /// The picking of draws, by rules of its own.
     picks: super::pick_waits::Walk,
+    /// The queues with a wait before whose next command nothing told yet.
+    behind: Vec<usize>,
 }
 
 impl Walk {
@@ -317,6 +319,22 @@ impl Walk {
             self.picks.boundary();
         }
         (self.call, self.queue) = (call, queue);
+    }
+
+    /// A segment's first command says that a wait of the title's stands
+    /// before it on its queue: its own, or one of a segment before it that
+    /// had no commands.
+    fn tell_wait(&mut self, words: &mut [u64], queue: usize, waits: bool) {
+        let owed = self.behind.iter().position(|&q| q == queue);
+        match (words.first_mut(), owed) {
+            (Some(word), Some(at)) => {
+                self.behind.swap_remove(at);
+                *word |= Stream::BEHIND_BIT;
+            }
+            (Some(word), None) if waits => *word |= Stream::BEHIND_BIT,
+            (None, None) if waits => self.behind.push(queue),
+            _ => {}
+        }
     }
 
     /// An event; for a dispatch, the bits of the rules that let it go.
@@ -422,6 +440,15 @@ fn next_told<'a>(words: &'a mut [u64], at: &mut usize) -> Option<&'a mut u64> {
     None
 }
 
+/// Every title dispatch among `words` says that its list is a compute
+/// queue's: the bridge gives the time of the title's compute by queue.
+fn tell_queue(words: &mut [u64]) {
+    let mut at = 0;
+    while let Some(word) = next_told(words, &mut at) {
+        *word |= Stream::RUN_COMPUTE_QUEUE_BIT;
+    }
+}
+
 static WALK: Mutex<Option<Walk>> = Mutex::new(None);
 
 /// The number of the next `ExecuteCommandLists`; from 1 (0: a segment no
@@ -432,11 +459,16 @@ pub(crate) fn next_call() -> u64 {
 }
 
 /// A segment is submitted, in the order the GPU gets them (under the
-/// queues' lock): `events` of its list, `words` its commands.
-pub(crate) fn submitted(events: &[Event], words: &mut [u64], call: u64, queue: usize, waits: bool) {
+/// queues' lock): `events` of its list, `words` its commands, `queue` which
+/// one and whether it is for compute alone.
+pub(crate) fn submitted(events: &[Event], words: &mut [u64], call: u64, (queue, compute): (usize, bool), waits: bool) {
+    if compute {
+        tell_queue(words);
+    }
     let mut walk = WALK.lock().unwrap_or_else(|e| e.into_inner());
     let walk = walk.get_or_insert_default();
     walk.segment(call, queue, waits);
+    walk.tell_wait(words, queue, waits);
     walk.run(events, words);
 }
 
@@ -739,9 +771,33 @@ mod tests {
         w.run(&[drawn(1), Event::Picks, DISPATCH, DISPATCH], &mut words);
         let picks = |i: usize| words[i] >> Stream::RUN_PICKS_SHIFT;
         assert_eq!((picks(3), picks(5)), (0b111, 0), "the first dispatch alone");
+        // A compute queue's list has one bit more in the same words, and in no other.
+        let before = words.clone();
+        tell_queue(&mut words);
+        let more: Vec<u64> = words.iter().zip(&before).map(|(a, b)| a ^ b).collect();
+        assert_eq!(more, [0, 0, 0, Stream::RUN_COMPUTE_QUEUE_BIT, 0, Stream::RUN_COMPUTE_QUEUE_BIT, 0, 0]);
         assert_eq!(w.lost, 0, "each has its word");
         let s = words_of(&w, 1.0);
         assert!(s.contains("dispatches 2.0"), "{s}");
+    }
+
+    #[test]
+    fn a_wait_is_told_in_the_next_command_of_its_queue() {
+        let mut w = Walk::default();
+        let word = Word::Barrier as u64 | 1 << 16;
+        let mut told = |queue: usize, waits: bool, commands: usize| {
+            let mut words = vec![word; commands];
+            w.tell_wait(&mut words, queue, waits);
+            words.iter().map(|&x| x ^ word).collect::<Vec<u64>>()
+        };
+        assert_eq!(told(5, false, 2), [0, 0]);
+        assert_eq!(told(5, true, 2), [Stream::BEHIND_BIT, 0], "its first command alone");
+        assert_eq!(told(5, false, 1), [0], "once");
+        // A segment of a wait alone leaves it to the next one of its queue.
+        assert!(told(6, true, 0).is_empty() && told(6, true, 0).is_empty());
+        assert_eq!(told(5, false, 1), [0], "another queue's");
+        assert_eq!(told(6, false, 2), [Stream::BEHIND_BIT, 0]);
+        assert_eq!(told(6, false, 1), [0]);
     }
 
     #[test]

@@ -286,6 +286,33 @@ mod imp {
             })
         }
 
+        /// The bytes of the pages nobody has, of the files kept in memory (`vm.page_pageable_external_count`), and of all the
+        /// Mac's memory; `None` off macOS or where they cannot be read.
+        pub(crate) fn pages() -> Option<[u64; 3]> {
+            #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
+            {
+                use std::sync::OnceLock;
+                static MIBS: OnceLock<Option<([Vec<i32>; 2], u64, u64)>> = OnceLock::new();
+                let (mibs, page, total) = MIBS
+                    .get_or_init(|| {
+                        if !crate::watch::rosetta() {
+                            return None;
+                        }
+                        // (`hw.pagesize` is 4096 to a program under Rosetta; the kernel counts its own pages, of 16384.)
+                        let page = value::<u32>(&mib(c"vm.pagesize")?).filter(|&page| page > 0)?;
+                        let mibs = [mib(c"vm.page_free_count")?, mib(c"vm.page_pageable_external_count")?];
+                        Some((mibs, u64::from(page), value::<u64>(&[CTL_HW, HW_MEMSIZE])?))
+                    })
+                    .as_ref()?;
+                let of = |mib: &[i32]| value::<u32>(mib).map(|n| u64::from(n) * page);
+                Some([of(&mibs[0])?, of(&mibs[1])?, *total])
+            }
+            #[cfg(not(any(target_arch = "x86_64", target_arch = "arm64ec")))]
+            {
+                None
+            }
+        }
+
         const CTL_VM: i32 = 2;
         const VM_SWAPUSAGE: i32 = 5;
         const CTL_HW: i32 = 6;
@@ -506,5 +533,10 @@ mod tests {
         let m = host::memory().expect("macOS's count");
         assert!(m.available > 0 && m.available < 1024 * G, "{m:?}");
         assert!(m.compressor.is_some() && m.swap.is_some(), "{m:?}");
+        // A page's size taken wrong would have a quarter of it, or four times as much.
+        let [free, files, total] = host::pages().expect("macOS's pages");
+        assert!(free > 0 && files > 0 && free + files < total && total < 1024 * G, "{free} {files} {total}");
+        assert!(free + files > total / 64, "{free} {files} {total}");
+        println!("RAN {} MiB free, {} MiB files, of {}", free >> 20, files >> 20, total >> 20);
     }
 }

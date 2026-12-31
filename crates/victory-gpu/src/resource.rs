@@ -1937,7 +1937,18 @@ pub(crate) fn title_texture(this: This) -> Option<(texture::Layout, usize, usize
     if plane.layout.size > t.size || room.is_some_and(|room| size > room) {
         return None;
     }
-    Some((plane.layout.clone(), r.data() as usize, size))
+    let mut layout = plane.layout.clone();
+    // mac (`VICTORY_WATER_RIVERS=1`): the ocean's height map and the calm map of rivers and pools, render targets at a
+    // 64 KiB boundary, are addressed with the console's pipes and packers.
+    const R32_FLOAT: u32 = 41;
+    const R8_UNORM: u32 = 61;
+    if crate::texback::rivers() && matches!(r.desc.format, R32_FLOAT | R8_UNORM) && (r.data() as usize).is_multiple_of(65536) {
+        layout.configure_render_xor(match crate::console::current() {
+            crate::console::Console::SeriesS => texture::RenderPipeConfig::Pipes8Packers4,
+            crate::console::Console::SeriesX => texture::RenderPipeConfig::Pipes32Packers8,
+        });
+    }
+    Some((layout, r.data() as usize, size))
 }
 
 /// mac (`VICTORY_DEPTH_TOUCH_LOG`, `crate::depth_touch`): dimension, width,
@@ -2732,23 +2743,27 @@ impl Drop for Held {
     }
 }
 
+/// The first half of [`texture_stands_at`]: a live resource of the title's, of
+/// that size, at `address`.
+#[cfg(windows)]
+pub(crate) fn texture_resource_stands_at(address: u64, width: u32, height: u32) -> bool {
+    let map = TEXTURES_AT.read().unwrap_or_else(|e| e.into_inner());
+    map.get(&address).is_some_and(|list| {
+        list.iter().map(|&r| r as This).any(|r| {
+            // (In the list from its making to its drop, which takes it out under this lock.)
+            let d = &resource(r).desc;
+            d.width == u64::from(width) && d.height == height
+        })
+    })
+}
+
 /// mac (`VICTORY_METAL_TARGET_EVICT`; from WinMac 3b1ecba): whether a texture
 /// of the title's of `width` x `height` stands at `address` now: a live
 /// resource of that size, or any texture placed there for a view without a
 /// resource (those are never released, so their address is taken for good).
 #[cfg(windows)]
 pub(crate) fn texture_stands_at(address: u64, width: u32, height: u32) -> bool {
-    let live = {
-        let map = TEXTURES_AT.read().unwrap_or_else(|e| e.into_inner());
-        map.get(&address).is_some_and(|list| {
-            list.iter().map(|&r| r as This).any(|r| {
-                // (In the list from its making to its drop, which takes it out under this lock.)
-                let d = &resource(r).desc;
-                d.width == u64::from(width) && d.height == height
-            })
-        })
-    };
-    live || placed_shard(address)
+    texture_resource_stands_at(address, width, height) || placed_shard(address)
         .read()
         .unwrap_or_else(|e| e.into_inner())
         .range((address, [0; 14])..=(address, [u32::MAX; 14]))
@@ -3519,10 +3534,22 @@ pub(crate) fn test_texture_written_mips(width: u64, height: u32, format: u32, mi
     test_texture_shaped(width, height, format, 1, 4, 1, mips)
 }
 
+/// Tests: a volume shaders write, of one level.
+#[cfg(all(test, windows))]
+pub(crate) fn test_volume_written(width: u64, height: u32, depth: u16, format: u32) -> This {
+    test_texture_made(4, width, height, format, 1, 4, depth, 1)
+}
+
 /// A depth target (D32_FLOAT).
 #[cfg(all(test, windows))]
 pub(crate) fn test_texture_depth(width: u64, height: u32) -> This {
     test_texture_flags(width, height, 40, 1, 2)
+}
+
+/// Tests: a depth target of the title's `format`.
+#[cfg(all(test, windows))]
+pub(crate) fn test_texture_depth_of(width: u64, height: u32, format: u32) -> This {
+    test_texture_flags(width, height, format, 1, 2)
 }
 
 /// Tests: a depth target with a stencil (D32_FLOAT_S8X24_UINT).
@@ -3544,6 +3571,13 @@ fn test_texture_flags(width: u64, height: u32, format: u32, layout: u32, flags: 
 
 #[cfg(all(test, windows))]
 fn test_texture_shaped(width: u64, height: u32, format: u32, layout: u32, flags: u32, slices: u16, mips: u16) -> This {
+    test_texture_made(3, width, height, format, layout, flags, slices, mips)
+}
+
+/// Tests: a texture of D3D12's `dimension` (3: flat, 4: a volume of `slices`).
+#[cfg(all(test, windows))]
+#[allow(clippy::too_many_arguments)]
+fn test_texture_made(dimension: u32, width: u64, height: u32, format: u32, layout: u32, flags: u32, slices: u16, mips: u16) -> This {
     let heap = HeapProperties {
         kind: 1,
         cpu_pages: 0,
@@ -3552,7 +3586,7 @@ fn test_texture_shaped(width: u64, height: u32, format: u32, layout: u32, flags:
         visible_nodes: 0,
     };
     let desc = ResourceDesc {
-        dimension: 3,
+        dimension,
         alignment: 0,
         width,
         height,

@@ -111,9 +111,16 @@ fn every() -> u64 {
 }
 
 /// Whether the lists' pieces are kept: for this instrument, or for
-/// `VICTORY_COMPUTE_MOVES` ([`super::moves`]), which counts on them.
+/// `VICTORY_COMPUTE_MOVES` ([`super::moves`]) or `VICTORY_QUEUE_ORDER`
+/// ([`super::queue_reads`]), which count on them.
 pub(crate) fn on() -> bool {
     kept() != 0
+}
+
+/// Whether the translations are to list their heap resources for them (their
+/// own key of the cache): not for `VICTORY_QUEUE_ORDER=2`.
+pub(super) fn lists_heap() -> bool {
+    every() != 0 || super::moves::on() || crate::metal::queue_order::level() >= 3
 }
 
 /// Whether this instrument itself is on.
@@ -123,9 +130,10 @@ pub(crate) fn says() -> bool {
 
 /// Every how many frames the pieces are kept (0: never).
 fn kept() -> u64 {
-    match every() {
-        0 => super::moves::every(),
-        n => n,
+    match (every(), super::moves::every()) {
+        (0, 0) if crate::metal::queue_order::level() >= 2 => 4,
+        (0, n) => n,
+        (n, _) => n,
     }
 }
 
@@ -137,9 +145,20 @@ fn reads(frame: u64, every: u64) -> (bool, bool) {
 
 #[derive(Clone)]
 pub(super) struct Piece {
-    dispatch: Dispatch,
+    pub(super) dispatch: Dispatch,
     /// Its program reaches title memory by address: reads, may write.
     pub(super) memory: [bool; 2],
+}
+
+impl Piece {
+    /// Whether it may read, and may write, what is not in its ranges.
+    pub(super) fn open(&self) -> (bool, bool) {
+        let (.., stops) = self.dispatch.parts();
+        // (Each says at its end what for: `Access`; those that do not are of reads. One opened for
+        // unordered access may be read through too.)
+        let writes = |why: &String| why.contains("MayWrite") || why.contains("Written");
+        (self.memory[0] || stops.keys().any(|why| !why.contains("Written")), self.memory[1] || stops.keys().any(writes))
+    }
 }
 
 /// Where a draw's pieces end (`VICTORY_COMPUTE_MOVES`), and whether our own
@@ -159,6 +178,8 @@ pub(crate) struct Log {
     pub(super) drawn: Vec<Drawn>,
     pub(super) frame: u64,
     pub(super) part: bool,
+    /// For `VICTORY_QUEUE_ORDER`: where each of its segments ends among them.
+    pub(super) cuts: Vec<usize>,
     /// Where its first draw stands among them, and its last upscaling, if
     /// that was recorded in a frame read whole.
     first_draw: Option<usize>,
@@ -209,7 +230,7 @@ impl Seam {
             self.log.first_draw.get_or_insert(at);
         }
         self.log.part |= !whole;
-        let most = if super::moves::on() { PIECES_MOVES } else { PIECES };
+        let most = if super::moves::on() || crate::metal::queue_order::level() >= 2 { PIECES_MOVES } else { PIECES };
         let takes = (whole || head && self.log.first_draw.is_none()) && at < most;
         self.log.lacks |= !takes;
         self.log.head_lacks |= !takes && self.log.first_draw.is_none();
@@ -258,15 +279,17 @@ impl Seam {
 
     /// The draw just recorded is an indirect one, and reads these records and
     /// count (title memory, bytes) besides; our own compute, which clamps or
-    /// expands it, runs before its pass (`VICTORY_COMPUTE_MOVES`).
+    /// expands it, runs before its pass (`VICTORY_COMPUTE_MOVES`; the reads
+    /// for `VICTORY_QUEUE_ORDER` too).
     pub(super) fn drawn_indirect(&mut self, reads: &[(u64, u64)]) {
-        if !super::moves::on() {
+        if !super::moves::on() && crate::metal::queue_order::level() < 2 {
             return;
         }
         if self.takes(true) {
             let reads: Vec<(u64, u64, Access)> = reads.iter().map(|&(va, len)| (va, len, Access::Read)).collect();
             self.push(Dispatch::touching("draw records", &[], &reads), [false; 2]);
         }
+        // (Finds no draw to change without `VICTORY_COMPUTE_MOVES`: `Seam::drawn` keeps none.)
         self.drawn_more(true);
     }
 
@@ -305,6 +328,15 @@ impl Seam {
             if let Some(t) = crate::metal::texture::known(resource as usize as This) {
                 self.log.places.insert(resource, Place::of(&t));
             }
+        }
+    }
+
+    /// A segment of the list ends (`VICTORY_QUEUE_ORDER`): what the next one's
+    /// pass and draws are given is said anew.
+    pub(super) fn segment_ends(&mut self) {
+        if crate::metal::queue_order::level() >= 2 {
+            self.log.cuts.push(self.log.pieces.len());
+            self.last = [None, None];
         }
     }
 
@@ -365,6 +397,16 @@ pub(super) enum What {
     Buffer(u64, u64),
     /// By its title resource (0: none, the presented picture).
     Texture(u64, Place),
+}
+
+impl What {
+    /// As the lines name it: a buffer's place, a texture's resource, size and Metal format.
+    pub(super) fn named(&self) -> String {
+        match *self {
+            What::Buffer(at, end) => format!("{at:#x}+{}", end - at),
+            What::Texture(resource, Place { look: (w, h, format), .. }) => format!("{resource:#x}:{w}x{h}:f{format}"),
+        }
+    }
 }
 
 /// A piece of the head or the tail.
@@ -642,10 +684,7 @@ fn line(pair: &Pair, end: &str) -> (String, Found) {
                         _ => "waw",
                     };
                     if how != "memory" && t.name != UPSCALE {
-                        found.resources.insert(match hw {
-                            What::Buffer(at, end) => format!("{how}:{at:#x}+{}", end - at),
-                            What::Texture(resource, Place { look: (w, h, format), .. }) => format!("{how}:{resource:#x}:{w}x{h}:f{format}"),
-                        });
+                        found.resources.insert(format!("{how}:{}", hw.named()));
                         let pieces = format!("{}<{}:{hazard}:{how}", t.name, h.name);
                         found.by[usize::from(!sure)].insert(pieces.clone());
                         found.pieces.insert(pieces);

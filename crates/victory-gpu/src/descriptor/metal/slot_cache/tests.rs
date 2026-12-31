@@ -2,13 +2,15 @@ use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, P
 
 use super::super::{MetalHeap, made};
 use super::*;
+use crate::descriptor::slot_late::tests::makes_held;
 use crate::descriptor::{VIEW_TAG, record_as};
 use crate::mac_switches::ViewInline;
 
 /// Memory below 2^40, as title memory is: a view of memory past it is not
 /// named whole in its record, and Wine now and then gives such memory where
-/// no place is asked for.
-fn alloc(bytes: usize) -> u64 {
+/// no place is asked for (its addresses begin at a random one below 1 TiB in
+/// each process and go up: one that begins just below has some past it).
+pub(in crate::descriptor::metal) fn title_memory(bytes: usize) -> u64 {
     let at = alloc_in(bytes, crate::watch::title_floor(), (1 << 40) - 1);
     assert!(at != 0 && at + bytes as u64 <= 1 << 40, "memory below 2^40: {at:#x}");
     at
@@ -90,7 +92,7 @@ fn a_records_bytes_give_the_lookups_place_or_none() {
     }
     let _modes = Modes;
     Modes::set(1, 1);
-    let (data, slots) = (alloc(1 << 16), alloc(1 << 16));
+    let (data, slots) = (title_memory(1 << 16), title_memory(1 << 16));
     memory::wrap(data as usize, 1 << 16);
     // As the title does: the view recorded in one slot, all 32 bytes copied to another.
     let (source, copy) = (slots, slots + 0x8000);
@@ -115,8 +117,7 @@ fn a_records_bytes_give_the_lookups_place_or_none() {
     let made_in = |cache: u8| {
         Modes::set(cache, 1);
         let heap = MetalHeap::new(false, 1).expect("a view heap");
-        let ((), pins) = memory::collecting(|| heap.sync_ranges(&[(0, 1)], copy, 32));
-        assert!(pins.holds(usual.handle), "{name}: mode {cache}: the slot's wrap is not pinned");
+        assert!(makes_held(usual.handle, || heap.sync_ranges(&[(0, 1)], copy, 32)), "{name}: mode {cache}: the slot's wrap is not pinned");
         // SAFETY: the heap's one slot.
         let made = unsafe { (heap.entries.read(), heap.memory.as_ref().expect("tables").1.at.cast::<[u32; 4]>().read()) };
         (made, heap.slot_wraps[0].load(Ordering::Relaxed), heap)
@@ -213,7 +214,7 @@ fn a_view_past_the_records_address_takes_nothing_from_the_bytes_beside_it() {
     assert!(far >= 2 << 40, "{far:#x}");
     let _modes = Modes;
     Modes::set(1, 1);
-    let (data, slot) = (alloc(1 << 16), alloc(1 << 16));
+    let (data, slot) = (title_memory(1 << 16), title_memory(1 << 16));
     for at in [data, far] {
         memory::wrap(at as usize, 1 << 16);
         memory::translate(at, 1).expect("wrapped");
@@ -228,8 +229,7 @@ fn a_view_past_the_records_address_takes_nothing_from_the_bytes_beside_it() {
     let made_in = |cache: u8| {
         Modes::set(cache, 1);
         let heap = MetalHeap::new(false, 1).expect("a view heap");
-        let ((), pins) = memory::collecting(|| heap.sync_ranges(&[(0, 1)], slot, 32));
-        assert!(pins.holds(usual.handle), "{name}: mode {cache}: the slot's wrap is not pinned");
+        assert!(makes_held(usual.handle, || heap.sync_ranges(&[(0, 1)], slot, 32)), "{name}: mode {cache}: the slot's wrap is not pinned");
         // SAFETY: the heap's one slot.
         let entry = unsafe { heap.entries.read() };
         assert_eq!((entry.gpu, heap.slot_wraps[0].load(Ordering::Relaxed)), (usual.gpu, usual.wrap_id), "{name}: mode {cache}");
@@ -269,10 +269,10 @@ fn cost_over(wraps: usize) {
     const VIEWS: usize = 1 << 14;
     Modes::set(1, 1);
     // The wraps are views of one buffer at addresses with no memory: only looked up.
-    let (one, slots) = (alloc(1 << 16), alloc(VIEWS * 32));
+    let (one, slots) = (title_memory(1 << 16), title_memory(VIEWS * 32));
     memory::wrap(one as usize, 1 << 16);
     let of = memory::translate(one, 1).expect("wrapped");
-    // (Reserved, never read or written; below 2^40, as `alloc`.)
+    // (Reserved, never read or written; below 2^40, as `title_memory`.)
     let data = alloc_as(MEM_RESERVE, wraps << 16, crate::watch::title_floor(), (1 << 40) - 1);
     assert_ne!(data, 0);
     for k in 0..wraps {

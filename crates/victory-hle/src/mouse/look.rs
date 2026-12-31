@@ -161,6 +161,9 @@ pub(crate) fn give(captured: bool, camera: bool, motion: (f64, f64)) {
 
 /// `VICTORY_MOUSE_SENS` (1 by default), as for the stick.
 pub(crate) fn sensitivity() -> f32 {
+    if let Some(speed) = crate::settings::mouse_speed() {
+        return speed;
+    }
     static SENS: OnceLock<f32> = OnceLock::new();
     *SENS.get_or_init(|| {
         let asked = std::env::var("VICTORY_MOUSE_SENS")

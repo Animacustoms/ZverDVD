@@ -43,6 +43,32 @@ pub const BLEND: usize = 68;
 /// A target as D3D12 defaults it: off, one, zero, add, write all.
 const DEFAULT_TARGET: [u8; 8] = [0, 2, 1, 1, 2, 1, 1, 15];
 
+/// The compact descriptions the effects of shader databases hold, each once.
+#[derive(Default)]
+pub struct States {
+    depth: HashSet<Box<[u8]>>,
+    raster: HashSet<Box<[u8]>>,
+    blend: HashSet<Box<[u8]>>,
+}
+
+impl States {
+    pub fn add(&mut self, database: &Database) {
+        for e in &database.effects {
+            for (all, of) in [
+                (&mut self.depth, &e.depth_stencils),
+                (&mut self.raster, &e.rasterizers),
+                (&mut self.blend, &e.blends),
+            ] {
+                for &b in of {
+                    if !all.contains(b) {
+                        all.insert(b.into());
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The compact descriptions found for the pack's state hashes.
 #[derive(Default)]
 pub struct Named {
@@ -62,9 +88,9 @@ struct Wanted {
 }
 
 impl Named {
-    /// Names what it can of the state hashes `pack` uses, from `databases`
-    /// and the pack itself.
-    pub fn find(pack: &Pack, databases: &[Database]) -> Named {
+    /// Names what it can of the state hashes `pack` uses, from the databases'
+    /// `states` and the pack itself.
+    pub fn find(pack: &Pack, states: &States) -> Named {
         let mut want = Wanted {
             depth: pack.graphics().map(|g| g.depth_stencil_hash).collect(),
             raster: pack.graphics().map(|g| g.rasterizer_hash).collect(),
@@ -74,15 +100,9 @@ impl Named {
             finding: "database",
             ..Named::default()
         };
-        for e in databases.iter().flat_map(|db| &db.effects) {
-            e.depth_stencils
-                .iter()
-                .for_each(|b| named.try_depth(&mut want, b));
-            e.rasterizers
-                .iter()
-                .for_each(|b| named.try_raster(&mut want, b));
-            e.blends.iter().for_each(|b| named.try_blend(&mut want, b));
-        }
+        states.depth.iter().for_each(|b| named.try_depth(&mut want, b));
+        states.raster.iter().for_each(|b| named.try_raster(&mut want, b));
+        states.blend.iter().for_each(|b| named.try_blend(&mut want, b));
         named.finding = "registers";
         named.name_from_registers(&mut want, pack);
         // Rasterisers have no register image here; depth states some

@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_DECOMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
 
 use super::super::{EXCLUSIVE_SYNC, HEAP_IIDS, HeapDesc, Placement, SHADER_VISIBLE, VIEW_TAG, VIEWS_KIND, View, create_heap, exclusive_sync, heap, inline, metal, sync_heaps, sync_told_at_close};
 use super::*;
@@ -20,11 +20,32 @@ fn the_switch_takes_check_and_close_and_its_halves() {
 fn the_line_says_what_went_to_the_submission() {
     let mut n = [0; COUNTERS];
     (n[TOLD], n[MADE], n[BUSY], n[LOCKS]) = (2000, 300, 100, 4);
+    (n[LOOK_NS], n[ASKED], n[SPUN], n[LOOKS]) = (5_000_000, 90, 20, 700);
     let said = line(Late::Close, n, 10.0);
-    assert!(said.contains("draws left 200 ") && said.contains("made 30 in") && said.contains(" 75.0 slots to a lock") && said.contains(" 10 times one could not be made as BUILDING was busy (25 % of the tries") && said.ends_with("0 not made (must be 0)"), "{said}");
+    assert!(said.contains("draws left 200 ") && said.contains("made 30 in") && said.contains(" 75.0 slots to a lock") && said.contains(" 10 times one could not be made as BUILDING was busy (25 % of the tries") && said.contains("took 0.500 ms, asked the system 9.0 times what is mapped and waited for 2.0 slots; since the last line 700 slots looked at after a submission, 0 not made") && said.ends_with("0 not made (must be 0)"), "{said}");
     (n[TIMED_N], n[TIMED_NS]) = (2, 400);
     let said = line(Late::Check, n, 1.0);
     assert!(said.contains("took 0.400 ms"), "{said}");
+}
+
+#[test]
+fn what_was_put_aside_follows_the_line() {
+    let mut n = [0; COUNTERS];
+    (n[ASIDE], n[ASIDE_SLOTS], n[LEFT], n[LEFT_SLOTS], n[LEFT_MADE], n[LEFT_NS]) = (125, 3000, 40, 900, 200, 1_500_000);
+    assert_eq!(
+        aside_line(n, 10.0),
+        "; put aside per frame: 12.5 stripes, 300 slots; still another's at the second try and left: 4.0 stripes, 90 slots; submissions made 20 of those left, in 0.150 ms (all their threads together)"
+    );
+}
+
+#[test]
+fn the_lines_end_has_the_time_on_a_core() {
+    let mut n = [0; COUNTERS];
+    n[BOTH..BOTH + 6].copy_from_slice(&[4, 400_000, 100_000, 2, 30_000, 20_000]);
+    assert_eq!(
+        core_line(n),
+        "; all times before are by the clock; one in 17 was timed on a core too, each: a closing list 100.0 us by the clock, 25.0 on a core (4), a submission's making of those left 15.0 us by the clock, 10.0 on a core (2), a look after a submission 0.0 us by the clock, 0.0 on a core (0)"
+    );
 }
 
 pub(crate) const SLOTS: u32 = 2048;
@@ -46,6 +67,7 @@ impl Drop for As {
         // (A test turns to frames far ahead: no real one would turn it after that.)
         let held = HELD.lock().unwrap_or_else(|e| e.into_inner()).take();
         drop(held);
+        ASIDE_TEST.store(false, Ordering::Relaxed);
         assert!(!STOPPED.swap(false, Ordering::Relaxed) || std::thread::panicking(), "a slot was not made after its submission");
     }
 }
@@ -54,6 +76,28 @@ impl Drop for As {
 pub(crate) fn holds(handle: crate::metal::Handle) -> bool {
     let held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     held.iter().flat_map(|(_, kept)| kept).any(|kept| kept.lock().unwrap_or_else(|e| e.into_inner()).holds(handle))
+}
+
+/// The submissions' pins of now (the frame's and the one before's), with no turn of the frame.
+fn kept_now() -> Vec<Kept> {
+    HELD.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|(_, kept)| kept.clone()).collect()
+}
+
+/// The submissions hold the wrap `handle`, a test's own, no more.
+fn let_go(handle: crate::metal::Handle) {
+    kept_now().iter().for_each(|kept| kept.lock().unwrap_or_else(|e| e.into_inner()).let_go(handle));
+}
+
+/// Runs `make`, a sync of slots: whether by it the wrap `handle`, a test's own, came to be held by the list that would
+/// have asked for it or, with `VICTORY_SLOT_LATE=close`, by the submissions ([`hold`] leaves the list nothing). What held
+/// it before does not count.
+pub(crate) fn makes_held(handle: crate::metal::Handle, make: impl FnOnce()) -> bool {
+    let_go(handle);
+    // (Another test's end takes the frames' pins away: these stay. Asked as a submission asks, so that there are some to
+    // fill where a test's end took them just before.)
+    let before = held();
+    let ((), pins) = crate::metal::memory::collecting(make);
+    pins.holds(handle) || before.iter().any(|kept| kept.lock().unwrap_or_else(|e| e.into_inner()).holds(handle)) || holds(handle)
 }
 
 fn alloc(bytes: usize) -> u64 {
@@ -178,6 +222,105 @@ fn a_closing_list_makes_told_slots_and_never_waits() {
     });
 }
 
+/// `VICTORY_SLOT_LATE_ASIDE=1`: with the locks of two stripes of six held elsewhere a closing list makes the slots of the
+/// others and ends, waiting for nobody; those two's keep their marks and are made by the next closing list, or by the
+/// submission, which counts them. Every entry is, bit for bit, what the way without the switch writes, and that of a slot the
+/// title writes again meanwhile is of the new record. The memory that slots left alone show is held for the submissions by
+/// whoever makes them, and stays held when the title lets it go.
+#[test]
+fn a_closing_list_leaves_the_slots_of_busy_stripes_to_the_next_or_the_submission() {
+    const NAME: &str = "a_closing_list_leaves_the_slots_of_busy_stripes_to_the_next_or_the_submission";
+    on_a_told_heap(NAME, |start, twin, data| {
+        const ALL: std::ops::Range<u32> = 100..1500;
+        // (Stripes of 256 slots: the second and the fifth.)
+        const HELD: [u32; 2] = [256, 1024];
+        const AGAIN: u32 = 1030;
+        let busy = |slot: u32| HELD.iter().any(|&first| (first..first + 256).contains(&slot));
+        // (Theirs is memory of its own: what holds it is their making.)
+        let theirs = alloc(1 << 16);
+        wrap(theirs as usize, 1 << 16);
+        let wrapped = translate(theirs, 1).expect("wrapped").handle;
+        let at = |slot: u32| (if busy(slot) { theirs } else { data }) + u64::from(slot % 251) * 256;
+        let made = |slot: &u32| !twin.needs_mirror(*slot, handle(start, *slot));
+        let count = |what: usize| COUNTS[what].load(Ordering::Relaxed);
+        let entries = || ALL.map(|slot| twin.entry_at(slot)).collect::<Vec<_>>();
+        // The usual way, with the record slot AGAIN ends with; then all are of another buffer.
+        ALL.for_each(|slot| store(start, slot, at(if slot == AGAIN { slot + 1 } else { slot })));
+        sync_told_at_close();
+        sync_heaps();
+        let usual = entries();
+        ASIDE_TEST.store(true, Ordering::Relaxed);
+        for by_submission in [false, true] {
+            let mut met = false;
+            // (A closing list gives up where another test makes a heap or a wrap just then: tried again.)
+            for _ in 0..20 {
+                ALL.for_each(|slot| store(start, slot, data + 255 * 256));
+                sync_heaps();
+                ALL.for_each(|slot| store(start, slot, at(slot)));
+                let before = [ASIDE, ASIDE_SLOTS, LEFT, LEFT_SLOTS, MADE, BUSY].map(count);
+                let ended = std::thread::scope(|s| {
+                    twin.with_stripe_of(HELD[0], || {
+                        twin.with_stripe_of(HELD[1], || {
+                            let closing = s.spawn(sync_told_at_close);
+                            let until = Instant::now() + Duration::from_secs(5);
+                            while !closing.is_finished() && Instant::now() < until {
+                                std::thread::yield_now();
+                            }
+                            for slot in ALL.filter(|&slot| busy(slot)) {
+                                assert!(!made(&slot) && reports::marked(start, slot), "slot {slot} of a stripe held here");
+                            }
+                            store(start, AGAIN, at(AGAIN + 1));
+                            closing.is_finished()
+                        })
+                    })
+                });
+                assert!(ended, "a closing list waited for a stripe held elsewhere");
+                let after = [ASIDE, ASIDE_SLOTS, LEFT, LEFT_SLOTS, MADE, BUSY].map(count);
+                let [stripes, slots, left, left_slots, by_it, no_building] = std::array::from_fn(|i| after[i] - before[i]);
+                let unmade = ALL.filter(|slot| !made(slot)).count() as u64;
+                assert!(ALL.filter(|slot| !made(slot)).all(|slot| reports::marked(start, slot)), "a slot not made lost its mark");
+                met = by_it != 0 && no_building == 0;
+                if met {
+                    assert_eq!((stripes, slots, left, left_slots), (2, 512, 2, 512));
+                    assert_eq!((by_it, unmade), (ALL.len() as u64 - 512, 512), "each slot is made, or left");
+                }
+                // Nothing holds their memory for the submissions yet: whoever makes them has to.
+                // (Another test's end takes the frames' pins away: these stay.)
+                let kept = held();
+                let_go(wrapped);
+                let is_held = || holds(wrapped) || kept.iter().any(|kept| kept.lock().unwrap_or_else(|e| e.into_inner()).holds(wrapped));
+                assert!(!is_held());
+                let (told, taken) = (count(LEFT_MADE), count(BUSY));
+                if !by_submission {
+                    sync_told_at_close();
+                    met &= count(BUSY) == taken && ALL.filter(|slot| !made(slot)).count() == 0;
+                    if met {
+                        assert!(is_held(), "the memory of slots left, made by the next closing list, is not held");
+                    }
+                }
+                sync_heaps();
+                assert_eq!(entries(), usual, "another entry than the usual way's");
+                assert!(is_held(), "the memory of slots left is not held for the submissions");
+                if met {
+                    assert_eq!(count(LEFT_MADE) - told, if by_submission { 512 } else { 0 }, "what the submission made of them");
+                    println!("RAN {NAME}: {left_slots} slots left, made by {}", if by_submission { "the submission" } else { "the next closing list" });
+                    break;
+                }
+            }
+            assert!(met, "no closing list came to the stripes held");
+        }
+        // The title lets it go: what a submission holds stays till it is over.
+        let submission = held();
+        unwrap(theirs as usize, 1 << 16);
+        assert!(submission.iter().any(|kept| kept.lock().unwrap_or_else(|e| e.into_inner()).holds(wrapped)) && pinned_by(wrapped) > 0, "let go under a submission");
+        drop(submission);
+        ALL.for_each(|slot| store(start, slot, data));
+        sync_heaps();
+        let_go(wrapped);
+        free(theirs);
+    });
+}
+
 /// Two lists close at once. The first made the slot and is about to let its mark go when the title writes the slot again
 /// and the second list takes it, but cannot make it. The mark is the second's by then: it stays, and the submission makes
 /// the slot. (A review's finding: the slot kept the old buffer.)
@@ -237,7 +380,20 @@ fn a_closing_list_lets_no_other_lists_mark_go() {
 /// thread told of before shows its record, whoever took the mark.
 #[test]
 fn two_submissions_at_once_find_their_slots_made_while_lists_close() {
-    on_a_told_heap("two_submissions_at_once_find_their_slots_made_while_lists_close", |start, twin, data| {
+    submissions_find_their_slots_made("two_submissions_at_once_find_their_slots_made_while_lists_close", false);
+}
+
+/// The same with `VICTORY_SLOT_LATE_ASIDE=1`: the four threads meet at eight stripes.
+#[test]
+fn two_submissions_at_once_find_their_slots_made_while_lists_put_stripes_aside() {
+    submissions_find_their_slots_made("two_submissions_at_once_find_their_slots_made_while_lists_put_stripes_aside", true);
+}
+
+fn submissions_find_their_slots_made(name: &str, aside: bool) {
+    on_a_told_heap(name, |start, twin, data| {
+        ASIDE_TEST.store(aside, Ordering::Relaxed);
+        let count = |what: usize| COUNTS[what].load(Ordering::Relaxed);
+        let before = [ASIDE, LEFT_SLOTS, LEFT_MADE].map(count);
         let gpu = translate(data, 256).expect("wrapped").gpu;
         let (done, wrong, closed) = (AtomicBool::new(false), Mutex::new(Vec::new()), AtomicU64::new(0));
         metal::STALLS_TEST.store(true, Ordering::Relaxed);
@@ -286,7 +442,8 @@ fn two_submissions_at_once_find_their_slots_made_while_lists_close() {
         metal::STALLS_TEST.store(false, Ordering::Relaxed);
         let wrong = wrong.into_inner().unwrap();
         assert!(wrong.is_empty(), "not made at a submission (thread, round, slot), {} in all: {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
-        println!("RAN two_submissions_at_once_find_their_slots_made_while_lists_close: {} closings beside", closed.load(Ordering::Relaxed));
+        let [stripes, left, by_submissions] = [ASIDE, LEFT_SLOTS, LEFT_MADE].map(count);
+        println!("RAN {name}: {} closings beside, {} stripes put aside, {} slots left, {} of them made by submissions", closed.load(Ordering::Relaxed), stripes - before[0], left - before[1], by_submissions - before[2]);
     });
 }
 
@@ -332,6 +489,20 @@ fn the_memory_of_slots_made_at_close_is_held_for_the_submissions() {
             assert_eq!(pinned_by(wrapped), 0, "held after the last submission");
             free(data);
         }
+    });
+}
+
+/// The memory of a slot no closing list made, but the submission itself, is held by that submission.
+#[test]
+fn the_memory_of_slots_a_submission_makes_is_held_by_it() {
+    on_a_told_heap("the_memory_of_slots_a_submission_makes_is_held_by_it", |start, twin, data| {
+        let wrapped = translate(data, 256).expect("wrapped").handle;
+        store(start, 20, data);
+        let_go(wrapped);
+        assert!(twin.needs_mirror(20, handle(start, 20)) && !holds(wrapped));
+        sync_heaps();
+        assert!(!twin.needs_mirror(20, handle(start, 20)), "the submission makes it");
+        assert!(held().iter().any(|kept| kept.lock().unwrap_or_else(|e| e.into_inner()).holds(wrapped)), "made and not held");
     });
 }
 
@@ -404,5 +575,54 @@ fn a_submission_waits_for_another_submission_alone() {
         });
         assert_eq!(COUNTS[WAITS].load(Ordering::Relaxed) - waits, 1);
         assert!(!twin.needs_mirror(11, handle(start, 11)));
+    });
+}
+
+/// A region is asked for once while the addresses stay in it, whatever the answer was.
+#[test]
+fn a_region_is_asked_for_where_another_begins() {
+    let mut asked = Vec::new();
+    let mut region = Region::default();
+    let mut holds = |at: u64| {
+        region.holds(at, |at| {
+            asked.push(at);
+            // (Mapped to 0x2000, not to 0x3000, mapped to 0x9000.)
+            if at < 0x2000 { (0x2000, true) } else if at < 0x3000 { (0x3000, false) } else { (0x9000, true) }
+        })
+    };
+    let said = [0x1000, 0x1fe0, 0x2000, 0x2fe0, 0x3000, 0x8fe0, 0x1020].map(&mut holds);
+    assert_eq!(said, [true, true, false, false, true, true, true]);
+    assert_eq!(asked, [0x1000, 0x2000, 0x3000, 0x1020]);
+}
+
+/// The look after a submission asks for a region, not for each slot; passes by what is not mapped; and finds a slot whose
+/// mark went without its being made, behind others and behind a hole.
+#[test]
+fn the_look_finds_a_slot_nobody_made() {
+    on_a_told_heap("the_look_finds_a_slot_nobody_made", |start, twin, data| {
+        let count = |what: usize| COUNTS[what].load(Ordering::Relaxed);
+        for slot in 0..512 {
+            store(start, slot, data + u64::from(slot % 255) * 256);
+        }
+        let mut seen = Seen::begin();
+        assert!((0..512).all(|slot| seen.leaves(start, slot, handle(start, slot))));
+        assert!(seen.close());
+        let (looks, asked, missed) = (count(LOOKS), count(ASKED), count(MISSED));
+        sync_heaps();
+        assert_eq!((count(LOOKS) - looks, count(MISSED) - missed), (8, 0));
+        assert!((1..8).contains(&(count(ASKED) - asked)), "asked {} times for 8 slots", count(ASKED) - asked);
+        // Slots 512..1024 are not mapped; slot 1100 shows nothing, and nothing tells of it.
+        let hole = handle(start, 512) as *mut core::ffi::c_void;
+        // SAFETY: 16 KiB of the test's heap, which no other sync reads meanwhile.
+        assert!(unsafe { VirtualFree(hole, 1 << 14, MEM_DECOMMIT) } != 0);
+        record(start, 1100, data);
+        LOOKED.lock().unwrap_or_else(|e| e.into_inner()).extend([1100, 600, 64].map(|slot| (start, slot)));
+        let looks = count(LOOKS);
+        look(twin, start, 32);
+        // SAFETY: as above; later syncs of the run find the heap whole.
+        assert!(!unsafe { VirtualAlloc(hole, 1 << 14, MEM_COMMIT, PAGE_READWRITE) }.is_null());
+        assert_eq!((count(LOOKS) - looks, count(MISSED) - missed), (2, 1));
+        assert!(!Seen::begin().passes(), "draws leave no more slots");
+        assert!(STOPPED.swap(false, Ordering::Relaxed));
     });
 }

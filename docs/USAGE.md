@@ -17,20 +17,20 @@ Tested on a MacBook Pro with an **M1 Max and 32 GB**, macOS 27.3 (the steps were
 ## 2. One-time setup (18 minutes on an M1 Max that had the Homebrew tools; longer without them)
 
 ```bash
-git clone https://github.com/Animacustoms/ZverDVD_M1_Max.git
-cd ZverDVD_M1_Max
+git clone https://github.com/Animacustoms/ZverDVD.git
+cd ZverDVD
 ./setup.sh
 ```
 
 Take the code with `git clone`, not as a ZIP: the build and launch scripts ask git which commit they are at.
 
-`setup.sh` installs anything missing through Homebrew, builds Wine (on macOS 27 and newer an ARM64 one from Wine's own source, before that one from CrossOver's, which runs under Rosetta 2; `--wine rosetta` chooses the second), adds D3DMetal from the Game Porting Toolkit, and builds the program. If it stops halfway, run it again: it skips the steps that are already done.
+`setup.sh` installs anything missing through Homebrew, builds Wine (on macOS 27 and newer an ARM64 one from Wine's own source, before that one from CrossOver's, which runs under Rosetta 2; `--wine rosetta` chooses the second), adds D3DMetal from the Game Porting Toolkit, and builds the program and its Metal bridge. If it stops halfway, run it again: it skips the steps that are already done. On macOS 27 and newer what you play with stays as it was until its last step, after an update too; ZverDVD does the same with its key **Build for ARM**.
 
-**Which Wine.** The setup goes by your macOS. On macOS 27 and newer it builds an ARM64 Wine, from Wine 11.23 as published with our changes; Wine's start program comes signed from MetalSharp Wine, for Apple gives its translator only to such a one. On macOS 15 to 26 it builds CodeWeavers' CrossOver Wine, which runs under Rosetta 2. For the ARM64 Wine our program is built twice: as ARM64 code itself, and as an x86-64 program, which playing with the mouse still uses there: the first has not been tried with it in the game yet. For the other Wine there is the x86-64 one alone; a pair that cannot work is not started, and the script says why. `./setup.sh --wine rosetta` builds that Wine and its program on macOS 27 too, and `FORJAVI_WINE=rosetta` starts it. If a part of the ARM64 Wine cannot be downloaded, setup ends before it has built anything; it never takes the other Wine by itself.
+**Which Wine.** The setup goes by your macOS. On macOS 27 and newer it builds an ARM64 Wine, from Wine 11.23 as published with our changes; Wine's start program comes signed from MetalSharp Wine, for Apple gives its translator only to such a one. On macOS 15 to 26 it builds CodeWeavers' CrossOver Wine, which runs under Rosetta 2. For the ARM64 Wine our program is built twice: as ARM64 code itself, and as an x86-64 program, which runs there only when asked for (`FORJAVI_EXE=x86_64`). For the other Wine there is the x86-64 one alone; a pair that cannot work is not started, and the script says why. `./setup.sh --wine rosetta` builds that Wine and its program on macOS 27 too, and `FORJAVI_WINE=rosetta` starts it. If a part of the ARM64 Wine cannot be downloaded, setup ends before it has built anything; it never takes the other Wine by itself.
 
 **Saved games.** Each Wine has a folder of its own. If you played under Rosetta 2 before, each start in the ARM64 Wine says where your earlier saves are and which line to add to play on with them (`VICTORY_DATA_DIR`), until you add it. They are not copied or changed.
 
-## 3. Build the Metal bridge
+## 3. After a change of the code
 
 ```bash
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
@@ -38,7 +38,7 @@ VICTORY_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 tool
 sh tools/macos/metal-bridge.sh target/metal-forja tools/macos/gnullvm-cc.sh    # macOS 15 to 26
 ```
 
-`setup.sh` has built the program already. Whenever you change or update the code, build the program again too, before the bridge:
+`setup.sh` has built the program and the Metal bridge, and run again after an update it builds what has become older. By hand, the bridge is built with the lines above, and before it the program:
 
 ```bash
 FORJAVI_BUILD_ONLY=1 tools/macos/victory.sh

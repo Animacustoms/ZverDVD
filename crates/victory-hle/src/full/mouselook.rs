@@ -268,7 +268,9 @@ fn sensitivity(held: &ReadBindings, base: usize) -> [f32; 2] {
     // camera step was seen lately.
     let aiming = crate::full::mousesens::camera_aiming()
         .unwrap_or_else(|| read_look(held, base, AIM_HANDLE).is_some_and(|a| a.value > AIM_HELD));
-    crate::full::mousesens::sensitivity(aiming, first_person(base))
+    let slider = crate::full::mousesens::sensitivity(aiming, first_person(base));
+    // The menu over the game: so many times what the title's own slider gives.
+    crate::settings::mouse_speed().map_or(slider, |speed| slider.map(|s| s * speed))
 }
 
 // ---------------------------------------------------------------------------

@@ -120,12 +120,12 @@ public struct ScriptProfile: Sendable, Equatable {
     }
 
     /// What the script sets by the Wine that runs: nothing under Rosetta 2; in the ARM64 one two switches, and with the native
-    /// victory.exe its own unpacking of textures. `given`: what is known of the mouse, for with it the
-    /// x86-64 victory.exe runs there (the script's rule for the time being, its `not_yet`; a test compares the two).
-    static func lines(of wine: Engine.Kind, given: [String: String]) -> [String: String] {
+    /// victory.exe, which runs there unless `exe` (FORJAVI_EXE) names the other, its own unpacking of textures (a test compares
+    /// the two).
+    static func lines(of wine: Engine.Kind, exe: String?) -> [String: String] {
         guard wine == .arm64 else { return [:] }
         var lines = ["VICTORY_OWN_COPY": "1", "VICTORY_METAL_BARRIER_SPLIT": "1"]
-        if (given[Controls.variable] ?? "0").filter({ $0 != " " && $0 != "\t" }) == "0" { lines["VICTORY_BCPACK_FAST"] = "wide" }
+        if exe != "x86_64" { lines["VICTORY_BCPACK_FAST"] = "wide" }
         return lines
     }
 
@@ -133,10 +133,10 @@ public struct ScriptProfile: Sendable, Equatable {
     /// already: the list and the rules, without what `outside` names (the script leaves those as they are).
     /// `output`: the output's size chosen, where it is not in `outside`: for one of 1280x720 zverdvd_eco renders at half of it,
     /// with the interface of that size, and without VICTORY_AMBIENT_POINTS if what is drawn is that half (the script's rule).
-    /// `wine`: the Wine that runs; `passed`: what the launcher passes, which is not left out of the answer as `outside` is,
-    /// but has a part in which victory.exe runs.
+    /// `wine`: the Wine that runs; `passed`: what the launcher passes, which is not left out of the answer as `outside` is;
+    /// `exe`: FORJAVI_EXE, if it is set.
     public func environment(memory: UInt64, outside: [String: String] = [:], console: String = "series-s",
-                            output: String? = nil, wine: Engine.Kind = .rosetta, passed: [String: String] = [:]) -> [String: String] {
+                            output: String? = nil, wine: Engine.Kind = .rosetta, passed: [String: String] = [:], exe: String? = nil) -> [String: String] {
         var over = over
         if !over.isEmpty, (outside["VICTORY_OUTPUT"] ?? output) == "1280x720" {
             (over["VICTORY_FFX_SCALE"], over["VICTORY_UI_SIZE"]) = ("0.5", "1280x720")
@@ -149,7 +149,7 @@ public struct ScriptProfile: Sendable, Equatable {
         }
         // (To the list and the rules the lines over them are as if set from outside.)
         let own = over.filter { outside[$0.key] == nil }
-        let wines = Self.lines(of: wine, given: own.merging(passed) { _, set in set }.merging(outside) { _, set in set })
+        let wines = Self.lines(of: wine, exe: exe)
         let outside = outside.merging(own) { set, _ in set }
         let (before, after) = Self.rules(memory: memory, outside: outside, list: list)
         var v = before.merging(own) { _, line in line }

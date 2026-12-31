@@ -71,4 +71,28 @@ again "a vertex program shared" $(render 1 1) + $(render 1 2)
 again "a mesh program shared" $(mesh 1 1) + $(mesh 1 2)
 again "compute among them" $(compute 1) $(compute 2) $(render 1 1) + $(compute 3) $(render 2 1)
 again "three saves" $(render 1 1) $(mesh 1 1) + $(render 2 2) $(compute 1) + $(render 3 1) $(mesh 3 1)
+# The pre-build's round (archive_batch): "ok" is what its marks hang on. It may be said only if everything added is in the
+# file; so not after two failed saves, nor when the new segment did not take one of the adds again after the first.
+ahead() { # <name> <fail> <refuse> <ok expected> <found by the next run: all, none or less>
+    local name=$1 want_ok=$4 want=$5 said hits x
+    rm -rf "$OUT/cache"; mkdir -p "$OUT/cache"
+    said=$(ARCHIVE_TEST_AHEAD=1 VICTORY_METAL_ARCHIVE_FAIL=$2 VICTORY_METAL_ARCHIVE_REFUSE=$3 \
+        "$OUT/archive_test" "$OUT/bridge/x86_64-unix/victory_metal.so" "$abi" "${round[@]}" 2>/dev/null | grep '^ahead:' || true)
+    hits=$("$OUT/archive_test" "$OUT/bridge/x86_64-unix/victory_metal.so" "$abi" "${round[@]}" 2>&1 | grep 'pipeline archive: loaded' | tail -1 | grep -oE 'hits [0-9]+' | cut -d' ' -f2)
+    x=ok
+    [[ "$said" == "ahead: ok $want_ok, "* ]] || x=WRONG
+    case $want in
+        all) [ "$hits" = "${#round[@]}" ] || x=WRONG ;;
+        none) [ "$hits" = 0 ] || x=WRONG ;;
+        less) [ "$hits" -gt 0 ] && [ "$hits" -lt "${#round[@]}" ] || x=WRONG ;;
+    esac
+    [ $x = ok ] || bad=1
+    echo "$x $name: $said; the next run finds $hits of ${#round[@]}"
+}
+echo "== the pre-build's round"
+round=($(compute 1) $(compute 2) $(render 1 1) $(mesh 2 2))
+ahead "saved" 0 0 1 all
+ahead "the first save failed" 1 0 1 all
+ahead "both saves failed" 1-2 0 0 none
+ahead "one not taken again" 1 2 0 less
 exit $bad

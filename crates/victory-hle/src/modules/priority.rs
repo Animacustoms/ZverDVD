@@ -161,7 +161,15 @@
 //!   `VICTORY_DSTORAGE_UNPACK_PRIORITY` and the burst workers are not among
 //!   them.
 //!
-//! But for that last switch nothing here runs streaming below where it was:
+//! - mac: `VICTORY_DSTORAGE_LEVEL=41|45` (30 December; a switch of its own,
+//!   off by default): our DirectStorage workers have macOS's priority 41, not
+//!   lowered for the time they run, as the title's pool has with
+//!   `VICTORY_POOL_PRIORITY=fixed` and its recording threads with
+//!   `record_fixed`; or 45, timeshared. With `+unpack` after the number the
+//!   two threads of this process that hear and end what the helper process
+//!   unpacked have it too; the helper itself is not touched. See [`Hold`].
+//!
+//! But for `VICTORY_DSTORAGE_PRIORITY` nothing here runs streaming below where it was:
 //! a slower stream shows as models and buildings loading late, a loss of
 //! quality. With it that is what to look at first ("dstorage lag").
 
@@ -302,6 +310,65 @@ fn read_priority() -> Option<i32> {
             tracing::info!("VICTORY_DSTORAGE_PRIORITY: the DirectStorage workers run at {level}, on macOS {}", mac_base(level));
         }
         level
+    })
+}
+
+/// mac (`VICTORY_DSTORAGE_LEVEL`, off by default): what macOS's priority the
+/// threads that end the title's reads are held at.
+///
+/// Why: with `VICTORY_POOL_PRIORITY=fixed` the title's 13 pool threads are at
+/// 41 and not lowered by use, as its 6 recording threads are; our 10 workers,
+/// which unpack most of the reads, are at 40 and lowered, behind all of them
+/// on 10 cores, and in such runs the world came in incomplete. Not measured.
+///
+/// Each thread sets itself as it starts, after the other switches, and looks
+/// at every [`HOLD_EVERY`]th read it ends whether macOS still has it so. Not
+/// beside `VICTORY_DSTORAGE_PRIORITY` or the halves of `VICTORY_METAL_AB=read`,
+/// which set the same threads: it is off then, and says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Hold {
+    /// 41: not timeshared, through the thread's port. 45: timeshared, as Wine's server sets it.
+    level: u8,
+    /// Whether the two threads that hear and end the helper's reads are held too.
+    unpack: bool,
+}
+
+/// A held thread looks at its level at every this many reads it ends.
+#[cfg_attr(not(windows), allow(dead_code))]
+const HOLD_EVERY: u32 = 64;
+
+/// `VICTORY_DSTORAGE_LEVEL`'s value; `Err`: not a value of its.
+fn hold_named(value: Option<&str>) -> Result<Option<Hold>, ()> {
+    let text = value.map_or("", str::trim);
+    let (level, unpack) = text.strip_suffix("+unpack").map_or((text, false), |level| (level, true));
+    match level {
+        "" | "0" if !unpack => Ok(None),
+        "41" => Ok(Some(Hold { level: 41, unpack })),
+        "45" => Ok(Some(Hold { level: 45, unpack })),
+        _ => Err(()),
+    }
+}
+
+/// [`hold_named`] of the run, read once.
+fn hold() -> Option<Hold> {
+    static HOLD: OnceLock<Option<Hold>> = OnceLock::new();
+    *HOLD.get_or_init(|| {
+        let value = std::env::var("VICTORY_DSTORAGE_LEVEL").ok();
+        let hold = hold_named(value.as_deref()).unwrap_or_else(|()| {
+            tracing::warn!("VICTORY_DSTORAGE_LEVEL={}: not 41 or 45, with or without +unpack; off", value.as_deref().unwrap_or_default());
+            None
+        })?;
+        if read_priority().is_some() || read_halves() {
+            tracing::warn!("VICTORY_DSTORAGE_LEVEL: off: VICTORY_DSTORAGE_PRIORITY or VICTORY_METAL_AB=read sets the same threads");
+            return None;
+        }
+        tracing::info!(
+            "VICTORY_DSTORAGE_LEVEL: the DirectStorage workers{} are held at macOS's {}{}",
+            if hold.unpack { " and the two threads that end the helper's reads" } else { "" },
+            hold.level,
+            if hold.level == 41 { ", not timeshared" } else { ", timeshared" }
+        );
+        Some(hold)
     })
 }
 
@@ -567,8 +634,8 @@ fn half_words(halves: &Halves) -> String {
 
 /// Whether the title's priorities pass through us.
 pub(crate) fn bound() -> bool {
-    // (`VICTORY_POOL_PRIORITY`: for what the title asks of its pool, [`title_highest`].)
-    mode().title || mode().log || mode().record || title_idle().is_some() || super::pool_fixed::on()
+    // (`VICTORY_POOL_PRIORITY`: for what the title asks of its pool, [`title_highest`]. `VICTORY_LOADER_PRIORITY`: of its loader, [`at_below_normal`].)
+    mode().title || mode().log || mode().record || title_idle().is_some() || super::pool_fixed::on() || super::loader_priority::level().is_some()
 }
 
 /// mac (`VICTORY_TITLE_IDLE=normal|above`, off by default): every thread the
@@ -608,6 +675,52 @@ fn title_idle_from(value: Option<&str>) -> Option<i32> {
         Some("normal") => Some(NORMAL),
         Some("above") => Some(ABOVE_NORMAL),
         _ => None,
+    }
+}
+
+/// mac (`VICTORY_ORDERER_PRIORITY=45`, off by default): the priority, by
+/// macOS's numbers, of the one thread that orders the title's reads and that
+/// the title set to idle, where `VICTORY_THREAD_PRIORITY` lifts it
+/// (`record_feed` and what has it, `record_fixed` with them). Without this it
+/// runs at 31; `VICTORY_TITLE_IDLE=above` has it at 36 at most, and the
+/// title's other idle threads with it. The title reads back -15 as ever.
+///
+/// Why: with `VICTORY_POOL_PRIORITY=fixed` the title's 13 pool threads are at
+/// 41 and not lowered by use, as its 6 recording threads are: 19 threads
+/// above this one on 10 cores. It orders over half of the title's reads in 2
+/// percent of a core. 45 is above those and below what submits (49). Not
+/// measured.
+fn orderer_level() -> Option<u8> {
+    static LEVEL: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
+    *LEVEL.get_or_init(|| {
+        let value = std::env::var("VICTORY_ORDERER_PRIORITY").ok();
+        match orderer_level_from(value.as_deref()) {
+            Ok(None) => None,
+            Ok(Some(level)) if mode().feed => {
+                tracing::info!(level, "VICTORY_ORDERER_PRIORITY: the idle thread that orders the title's reads runs at this priority of macOS's; the title reads back -15");
+                Some(level)
+            }
+            Ok(Some(_)) => {
+                tracing::warn!("VICTORY_ORDERER_PRIORITY does nothing: VICTORY_THREAD_PRIORITY does not lift the thread that orders reads");
+                None
+            }
+            Err(()) => {
+                tracing::warn!("VICTORY_ORDERER_PRIORITY={}: not a priority it can have (31, 36, 40, 45, 49): off", value.unwrap_or_default());
+                None
+            }
+        }
+    })
+}
+
+/// The level a value of `VICTORY_ORDERER_PRIORITY` asks for: from the normal
+/// one (31) to that of the thread that submits (49).
+fn orderer_level_from(value: Option<&str>) -> Result<Option<u8>, ()> {
+    match value.map(str::trim) {
+        None | Some("" | "0") => Ok(None),
+        Some(text) => match text.parse() {
+            Ok(level @ 31..=49) if victory_gpu::thread_class::is_level(level) => Ok(Some(level)),
+            _ => Err(()),
+        },
     }
 }
 
@@ -669,6 +782,24 @@ pub(super) fn title_highest() -> bool {
     host::title_highest()
 }
 
+/// mac (`super::loader_priority`): whether the mode lifts the title's threads at below normal itself.
+pub(super) fn lifts_below_normal() -> bool {
+    mode().title
+}
+
+/// mac (`super::loader_priority`): the count of the title's asks of a priority so far.
+#[cfg(windows)]
+pub(super) fn asks() -> u64 {
+    host::asks()
+}
+
+/// mac (`super::loader_priority`): what `set` gives, if the title's last ask set the calling thread below normal, it is at
+/// that now and no lift of ours is on it; else `None`, and `set` is not run. No ask of the title's comes between.
+#[cfg(windows)]
+pub(super) fn at_below_normal<R>(set: impl FnOnce() -> R) -> Option<R> {
+    host::at_below_normal(set)
+}
+
 /// A DirectStorage worker starting: raised under `title_ds` and `ds`, and
 /// under `record_feed` and `record_all` (and said in their line); with
 /// `VICTORY_DSTORAGE_PRIORITY` at the level it names.
@@ -686,6 +817,28 @@ pub(crate) fn dstorage_worker() {
         } else {
             host::raise_ours("dstorage");
         }
+    }
+    if let Some(hold) = hold() {
+        host::hold("dstorage", hold.level);
+    }
+}
+
+/// `VICTORY_DSTORAGE_LEVEL=...+unpack`: the calling thread, `part`, one of the
+/// two that hear and end what the helper process unpacked, is held at the
+/// level. To be called after [`unpack_thread`].
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn hold_unpack(part: &'static str) {
+    if let Some(hold) = hold().filter(|hold| hold.unpack) {
+        host::hold(part, hold.level);
+    }
+}
+
+/// The calling thread ended a read of the title's: one that is held looks at
+/// its level now and then. One load without `VICTORY_DSTORAGE_LEVEL`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn hold_tick() {
+    if hold().is_some() {
+        host::hold_tick();
     }
 }
 
@@ -734,7 +887,7 @@ mod host {
     const SYNCHRONIZE: u32 = 0x0010_0000;
 
     use super::{
-        ABOVE_NORMAL, HIGHEST, Halves, IDLE, LOWEST, Levels, Mode, NORMAL, given_in, half_level_words, half_words, halves, level_words, mac_base, mode, read_back,
+        ABOVE_NORMAL, BELOW_NORMAL, HIGHEST, Halves, IDLE, LOWEST, Levels, Mode, NORMAL, given_in, half_level_words, half_words, halves, level_words, mac_base, mode, read_back,
         read_level, read_priority, record_level, record_mac, value_name,
     };
 
@@ -887,6 +1040,21 @@ mod host {
         has == HIGHEST && ask_of().get(&id).is_some_and(|&(_, given)| given == HIGHEST) && !lifted().iter().any(|t| t.id == id)
     }
 
+    /// [`super::asks`].
+    pub(super) fn asks() -> u64 {
+        ASKS.load(Ordering::Relaxed)
+    }
+
+    /// [`super::at_below_normal`]. Under the list's lock, as the title's asks are ([`set_priority`]).
+    pub(super) fn at_below_normal<R>(set: impl FnOnce() -> R) -> Option<R> {
+        let list = lifted();
+        // SAFETY: plain queries of the calling thread.
+        let (id, has) = unsafe { (GetCurrentThreadId(), get(GetCurrentThread())) };
+        let asked = ask_of().get(&id).map(|&(_, given)| given);
+        let is = has == BELOW_NORMAL && asked == Some(BELOW_NORMAL) && !list.iter().any(|t| t.id == id);
+        is.then(set)
+    }
+
     /// Whether a thread the title asks `asked` for is lifted now: in half B
     /// where the halves are of that ask's lift (`VICTORY_METAL_AB=idle` or
     /// `=title`), always otherwise.
@@ -966,7 +1134,8 @@ mod host {
                 t.fix(half_b);
                 continue;
             }
-            if t.handle == 0 {
+            // (The orderer does not turn: it keeps what it was lifted to.)
+            if t.handle == 0 || t.part == Part::Orderer {
                 continue;
             }
             // SAFETY: a handle of ours to a living thread.
@@ -1199,7 +1368,7 @@ mod host {
             tracing::warn!(thread = id, ?part, "VICTORY_THREAD_PRIORITY: no handle to the thread; its lift is undone");
             return;
         }
-        let mac = victory_gpu::metal_thread_mac_priority();
+        let mut mac = victory_gpu::metal_thread_mac_priority();
         let mut list = lifted();
         // (The title may have set it between: what it asks is what it has, and its entry stays out.)
         let latest = ask_of().get(&id).copied();
@@ -1211,6 +1380,13 @@ mod host {
             // SAFETY: ours, unlisted.
             unsafe { CloseHandle(handle as *mut c_void) };
             return;
+        }
+        // `VICTORY_ORDERER_PRIORITY`: under the list's lock, as the title's own asks are (`set_priority`), so that a later one is what the thread has.
+        if let Some(level) = super::orderer_level().filter(|_| part == Part::Orderer) {
+            if !victory_gpu::thread_class::set_current(level) {
+                tracing::warn!(thread = id, level, "VICTORY_ORDERER_PRIORITY: the thread was not given it");
+            }
+            mac = victory_gpu::metal_thread_mac_priority();
         }
         list.retain(|t| t.id != id);
         list.push(Lifted { id, asked, handle, part, mac, by_half: Default::default(), port: None });
@@ -1368,6 +1544,87 @@ mod host {
         let (after, mac_after) = look();
         tracing::info!("VICTORY_DSTORAGE_UNPACK_PRIORITY=high: the thread \"{part}\" from {before} to {after}, on macOS from {mac_before} to {mac_after}");
         true
+    }
+
+    /// What a held thread keeps of itself (`VICTORY_DSTORAGE_LEVEL`).
+    #[derive(Clone, Copy)]
+    struct Held {
+        part: &'static str,
+        level: u8,
+        /// For 41. Kept to the process's end, as the threads are (a new
+        /// helper's thread leaves one behind).
+        port: Option<&'static victory_gpu::MetalThreadPort>,
+        /// Reads it ended.
+        ended: u32,
+    }
+
+    thread_local! {
+        static HELD: std::cell::Cell<Option<Held>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Gives the calling thread `held`'s level: its priority then as macOS has
+    /// it, base and current; `None`: it does not have it.
+    fn give(held: &Held) -> Option<[u32; 2]> {
+        let after = match held.port {
+            Some(port) => port.set(true),
+            None if victory_gpu::thread_class::set_current(held.level) => victory_gpu::metal_thread_mac_priority(),
+            None => None,
+        };
+        after.filter(|[base, _]| *base == u32::from(held.level))
+    }
+
+    /// The calling thread's priority as macOS has it, for the 5 s line; a
+    /// thread the mode did not list is listed.
+    fn list_held(part: &'static str, mac: Option<[u32; 2]>) {
+        // SAFETY: a plain query.
+        let id = unsafe { GetCurrentThreadId() };
+        let mut ours = OURS.lock().unwrap_or_else(|e| e.into_inner());
+        match ours.iter_mut().find(|t| t.1 == id) {
+            Some(t) => t.2 = mac,
+            None => ours.push((part, id, mac)),
+        }
+    }
+
+    /// `VICTORY_DSTORAGE_LEVEL`: the calling thread of ours, `part`, is held at
+    /// macOS's `level` from here on; a line with what it had and has. Whether
+    /// it has it; if not, it stays as it was.
+    pub(super) fn hold(part: &'static str, level: u8) -> bool {
+        // SAFETY: a plain query.
+        let id = unsafe { GetCurrentThreadId() };
+        let before = victory_gpu::metal_thread_mac_priority();
+        let port = if level == 41 { victory_gpu::metal_thread_port().map(|port| &*Box::leak(Box::new(port))) } else { None };
+        let held = Held { part, level, port, ended: 0 };
+        let after = if level == 41 && port.is_none() { None } else { give(&held) };
+        let Some(after) = after else {
+            tracing::warn!(thread = id, part, level, ?before, now = ?victory_gpu::metal_thread_mac_priority(), "VICTORY_DSTORAGE_LEVEL: a thread was NOT set");
+            return false;
+        };
+        HELD.set(Some(held));
+        list_held(part, Some(after));
+        tracing::info!(thread = id, part, level, ?before, ?after, "VICTORY_DSTORAGE_LEVEL: a thread is held (macOS's priority, base and current)");
+        true
+    }
+
+    /// A read ended by the calling thread: at every [`HOLD_EVERY`](super::HOLD_EVERY)th a held
+    /// one looks, says what it has for the 5 s line, and is set again where
+    /// macOS has another level for it.
+    pub(super) fn hold_tick() {
+        let Some(mut held) = HELD.get() else { return };
+        held.ended = held.ended.wrapping_add(1);
+        HELD.set(Some(held));
+        if !held.ended.is_multiple_of(super::HOLD_EVERY) {
+            return;
+        }
+        let mut mac = victory_gpu::metal_thread_mac_priority();
+        if mac.is_some_and(|[base, _]| base != u32::from(held.level)) {
+            let after = give(&held);
+            static AGAIN: AtomicU32 = AtomicU32::new(0);
+            if AGAIN.fetch_add(1, Ordering::Relaxed) < 16 {
+                tracing::warn!(part = held.part, level = held.level, found = ?mac, ?after, "VICTORY_DSTORAGE_LEVEL: a thread was not at its level and is set again");
+            }
+            mac = after.or(mac);
+        }
+        list_held(held.part, mac);
     }
 
     /// A DirectStorage worker of `VICTORY_METAL_AB=read`: its number, a
@@ -1542,6 +1799,12 @@ mod host {
         let now = unsafe { get(thread) };
         // SAFETY: as above.
         let id = unsafe { GetThreadId(thread) };
+        // (`VICTORY_ORDERER_PRIORITY`: a level Windows has no name for. Listed, the title has not set the thread since.)
+        if super::orderer_level().is_some()
+            && let Some(asked) = lifted().iter().find(|t| t.id == id && t.part == Part::Orderer).map(|t| t.asked)
+        {
+            return asked;
+        }
         if id == 0 || !matches!(now, ABOVE_NORMAL | LOWEST | HIGHEST | NORMAL) {
             return now;
         }
@@ -1695,6 +1958,13 @@ mod host {
     pub(super) fn set_reading(_: i32, _: bool) {}
 
     #[allow(dead_code)]
+    pub(super) fn hold(_: &'static str, _: u8) -> bool {
+        false
+    }
+
+    pub(super) fn hold_tick() {}
+
+    #[allow(dead_code)]
     pub(super) fn raise_unpack(_: &'static str) -> bool {
         false
     }
@@ -1715,6 +1985,148 @@ mod tests {
         }
         let record = parse(Some("record_all_pool"));
         assert_eq!((given_in(record, IDLE, true), read_back(ABOVE_NORMAL, Some(IDLE))), (IDLE, ABOVE_NORMAL));
+    }
+
+    /// mac (`VICTORY_ORDERER_PRIORITY`): macOS's priorities from normal to the
+    /// submitting thread's; anything else is refused.
+    #[test]
+    fn the_orderer_switch_names_a_priority_of_macos() {
+        for off in [None, Some(""), Some(" 0 ")] {
+            assert_eq!(orderer_level_from(off), Ok(None), "{off:?}");
+        }
+        for (text, level) in [("31", 31), ("36", 36), ("40", 40), (" 45 ", 45), ("49", 49)] {
+            assert_eq!(orderer_level_from(Some(text)), Ok(Some(level)));
+        }
+        for bad in ["1", "27", "41", "54", "63", "above", "-15"] {
+            assert_eq!(orderer_level_from(Some(bad)), Err(()), "{bad}");
+        }
+    }
+
+    /// With `VICTORY_THREAD_PRIORITY=record_fixed VICTORY_ORDERER_PRIORITY=45`
+    /// from the shell (both are read once): the idle orderer has 45, the title
+    /// reads idle, the halves' turn leaves it, and what the title asks next is
+    /// what it has; set back to idle, it is lifted again.
+    #[test]
+    #[cfg(windows)]
+    fn an_orderer_gets_the_priority_the_switch_names() {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority as real};
+        let name = "an_orderer_gets_the_priority_the_switch_names";
+        if orderer_level() != Some(45) {
+            println!("SKIPPED {name}: needs VICTORY_THREAD_PRIORITY=record_fixed VICTORY_ORDERER_PRIORITY=45");
+            return;
+        }
+        std::thread::spawn(|| {
+            // SAFETY: the pseudo-handle of this thread.
+            let me = unsafe { GetCurrentThread() };
+            let mac = |base: u32, what: &str| {
+                if let Some([has, _]) = victory_gpu::metal_thread_mac_priority() {
+                    assert_eq!(has, base, "{what}");
+                }
+            };
+            for _ in 0..2 {
+                assert_ne!(host::set_priority(mode(), me, IDLE), 0);
+                host::ordering();
+                assert_eq!(host::get_priority(me), IDLE, "the title reads what it asked");
+                mac(45, "ordering");
+                host::turn_listed(false);
+                host::turn_listed(true);
+                mac(45, "after the halves' turns");
+                assert_ne!(host::set_priority(mode(), me, NORMAL), 0);
+                host::ordering();
+                // SAFETY: as above.
+                assert_eq!((unsafe { real(me) }, host::get_priority(me)), (NORMAL, NORMAL), "set by the title");
+                mac(31, "set by the title");
+            }
+        })
+        .join()
+        .unwrap();
+        println!("RAN {name}");
+    }
+
+    /// mac (`VICTORY_DSTORAGE_LEVEL`): two levels, each with or without the helper's two threads; anything else is refused.
+    #[test]
+    fn the_hold_switch_names_a_level_and_whom() {
+        for off in [None, Some(""), Some(" 0 ")] {
+            assert_eq!(hold_named(off), Ok(None), "{off:?}");
+        }
+        for (text, level, unpack) in [("41", 41, false), (" 45 ", 45, false), ("41+unpack", 41, true), ("45+unpack", 45, true)] {
+            assert_eq!(hold_named(Some(text)), Ok(Some(Hold { level, unpack })), "{text}");
+        }
+        for bad in ["1", "40", "49", "high", "+unpack", "0+unpack", "41+", "41,unpack"] {
+            assert_eq!(hold_named(Some(bad)), Err(()), "{bad}");
+        }
+    }
+
+    /// Under Wine with the bridge: a worker at highest is held at 41, and work does not lower it; put back to 40 by
+    /// another call it is set again within 64 reads; 45 is given too; a thread that is not held is left alone.
+    #[test]
+    #[cfg(windows)]
+    fn a_held_worker_keeps_its_level_through_work() {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+        let name = "a_held_worker_keeps_its_level_through_work";
+        if victory_gpu::metal_thread_port().is_none() {
+            println!("SKIPPED {name}: needs the Metal bridge");
+            return;
+        }
+        let mac = || victory_gpu::metal_thread_mac_priority().unwrap();
+        // SAFETY: the pseudo-handle of the thread that calls.
+        let highest = || assert_ne!(unsafe { SetThreadPriority(GetCurrentThread(), HIGHEST) }, 0);
+        let ticks = |n: u32| (0..n).for_each(|_| host::hold_tick());
+        for level in [41u8, 45] {
+            std::thread::spawn(move || {
+                highest();
+                ticks(2 * HOLD_EVERY);
+                assert_eq!(mac()[0], 40, "{name}: not held");
+                assert!(host::hold("a test's", level), "{name}: {level}");
+                assert_eq!(mac()[0], u32::from(level), "{name}: from its start");
+                let began = std::time::Instant::now();
+                while began.elapsed() < std::time::Duration::from_millis(300) {
+                    std::hint::spin_loop();
+                }
+                let after = mac();
+                assert_eq!(after[0], u32::from(level), "{name}: after work");
+                assert!(level != 41 || after[1] >= 41, "{name}: 41 is lowered by work: {after:?}");
+                highest();
+                assert_eq!(mac()[0], 40, "{name}: put back");
+                ticks(HOLD_EVERY);
+                assert_eq!(mac()[0], u32::from(level), "{name}: set again");
+                println!("{name}: {level}: after 300 ms of work {after:?}");
+            })
+            .join()
+            .unwrap();
+        }
+        println!("RAN {name}");
+    }
+
+    /// As a run has it, with the switch: a worker that starts, and with `+unpack` a thread of the helper's, have the level.
+    #[test]
+    #[cfg(windows)]
+    fn the_hold_switch_reaches_the_threads_it_names() {
+        let name = "the_hold_switch_reaches_the_threads_it_names";
+        let Some(hold) = hold().filter(|_| victory_gpu::metal_thread_port().is_some()) else {
+            println!("SKIPPED {name}: needs VICTORY_DSTORAGE_LEVEL=41+unpack (or another of its values) and the Metal bridge");
+            return;
+        };
+        let after = |start: fn()| {
+            std::thread::spawn(move || {
+                start();
+                (0..2 * HOLD_EVERY).for_each(|_| {
+                    feed_tick();
+                    hold_tick();
+                });
+                victory_gpu::metal_thread_mac_priority().unwrap()[0]
+            })
+            .join()
+            .unwrap()
+        };
+        let level = u32::from(hold.level);
+        assert_eq!(after(dstorage_worker), level, "{name}: a worker");
+        let unpack = after(|| {
+            unpack_thread("a test's");
+            hold_unpack("a test's");
+        });
+        assert_eq!(unpack, if hold.unpack { level } else { 40 }, "{name}: a thread of the helper's");
+        println!("RAN {name}: {hold:?}");
     }
 
     /// mac (`VICTORY_DSTORAGE_PRIORITY`): the two levels it has, both under

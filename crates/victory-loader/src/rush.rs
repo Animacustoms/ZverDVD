@@ -140,6 +140,12 @@ pub fn phase() -> Option<Phase> {
     })
 }
 
+/// mac: whether the scenario's counted part runs now (`crate::ray_scene`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn measuring() -> bool {
+    STATUS.load(Ordering::Acquire) == MEASURING
+}
+
 /// mac: asks a running scenario to stop (the input side's time limit): the
 /// next tick on the title's script thread lets go of what the run holds
 /// (as an error of the run does) and the scenario is failed, for `why`.

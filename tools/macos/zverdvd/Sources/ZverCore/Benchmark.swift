@@ -129,6 +129,7 @@ public enum BenchmarkReport {
                    Line(name: t("bench.picture"), value: t("bench.picture.value", r.output ?? "?", r.render ?? "?")),
                    Line(name: t("bench.version"), value: "ZverDVD \(version)")]
         if let c = r.commit { out[3].value += ", \(c)" }
+        if let runs = r.runs { out.append(Line(name: t("bench.runs"), value: "\(runs.title): \(runs.parts)")) }
         if r.refused > 0 {
             out.append(Line(name: t("bench.refused"), value: r.skipped > 0 ? "\(r.refused)" : t("bench.refused.harmless", r.refused)))
         }

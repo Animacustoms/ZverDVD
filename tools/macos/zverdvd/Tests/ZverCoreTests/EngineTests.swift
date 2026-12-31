@@ -50,7 +50,15 @@ final class EngineTests: XCTestCase {
         try put("target/wine-arm64/bin/wine")
         XCTAssertEqual(of(27, ""), .rosetta, "a file that cannot be started")
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir + "/target/wine-arm64/bin/wine")
+        XCTAssertEqual(of(27, ""), .rosetta, "its Wine folder is put in place last: until then the build is not finished")
+        let reg = "target/wineprefix-arm64/system.reg"
+        try put(reg, Data("another Wine's".utf8))
+        XCTAssertEqual(of(27, ""), .rosetta, "a folder that does not name Apple's translator")
+        try put(reg, Data(#"@="libcrossarchitecture.dll""#.utf8))
         XCTAssertEqual([of(27, ""), of(26, ""), of(27, "/Users/x/w")], [.arm64, .rosetta, .rosetta])
+        try fm.removeItem(atPath: dir + "/" + reg)
+        XCTAssertEqual(of(27, ""), .rosetta)
+        try put(reg, Data(#"@="libcrossarchitecture.dll""#.utf8))
         XCTAssertEqual(Engine.Kind(checkout: "", macOS: 27, prefix: ""), .rosetta)
         XCTAssertNotEqual(Engine.Kind.arm64.checkoutPrefix, Engine.Kind.rosetta.checkoutPrefix)
         let folders = { (k: Engine.Kind) in k.programs.map { String($0.split(separator: "/")[1]) } }
@@ -59,6 +67,31 @@ final class EngineTests: XCTestCase {
         XCTAssertNotEqual(Engine.prefix(.arm64, "/Users/x"), Engine.prefix(.rosetta, "/Users/x"))
         XCTAssertFalse(Engine.prefix(.arm64, "/Users/x").hasPrefix(Engine.folder("/Users/x") + "/"), "an update would take it along")
         XCTAssertFalse(Engine.folder("/Users/x").contains(" "))
+    }
+
+    /// An engine that is installed is not replaced by an older one: neither offered nor begun.
+    func testNoOlderEngineOverANewerOne() throws {
+        XCTAssertTrue(Engine.mayInstall("0.6.5", in: dir), "none is there")
+        try put("target/engine/engine.json", Data(#"{"version": "0.6.5", "wine": "arm64"}"#.utf8))
+        XCTAssertFalse(Engine.mayInstall("0.6.0", in: dir))
+        XCTAssertTrue(Engine.mayInstall("0.6.5", in: dir) && Engine.mayInstall("0.7", in: dir))
+        XCTAssertTrue(Engine.mayInstall(Release.version, in: dir) && Engine.isOlder("0.6.5", than: Release.version), "this launcher's own over 0.6.5")
+    }
+
+    /// No download goes by the player's own ~/.curlrc: -q, and as the first word, else curl does not take it.
+    func testCurlReadsNoSettingsOfThePlayers() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../..").standardized.path
+        let call = try NSRegularExpression(pattern: #"curl"?'?,? \[?["']?-(\S*)"#)
+        var calls = 0
+        for file in ["install-engine.sh", "build-deps.sh", "build-wine-arm64.sh", "build-crossover-wine.sh", "get-llvm-mingw.sh", "fetch-arm64ec-sdk.sh", "zverdvd/Sources/ZverDVD/Setup.swift"] {
+            for line in try String(contentsOfFile: root + "/tools/macos/" + file, encoding: .utf8).components(separatedBy: "\n") {
+                for m in call.matches(in: line, range: NSRange(line.startIndex..., in: line)) {
+                    calls += 1
+                    XCTAssertTrue(line[Range(m.range(at: 1), in: line)!].hasPrefix("q"), "\(file): \(line)")
+                }
+            }
+        }
+        XCTAssertGreaterThanOrEqual(calls, 11)
     }
 
     func testTheRunsVariables() {
@@ -92,9 +125,59 @@ final class EngineTests: XCTestCase {
         XCTAssertEqual(p.error, "network")
     }
 
+    /// ./setup.sh --app counts to six; its words are those of the engine's script.
+    func testTheBuildingsProgress() {
+        var p = EngineProgress(steps: 6)
+        for line in ["STEP 6 6 First start", "noise", "STEP 7 6 x"] { p.read(line) }
+        XCTAssertEqual(p.step, 6)
+        p.read("ERROR brew_tools")
+        XCTAssertEqual(p.error, "brew_tools")
+        XCTAssertFalse(p.ready)
+    }
+
+    func testWhatAMacLacksForBuilding() throws {
+        let well = ["rosetta ok", "tools ok", "brew ok", "space 17 40", "toolkit needed", "place ok", "game none", "end"]
+        let check = { (lines: [String]) in BuildCheck(lines.map { "CHECK " + $0 }.joined(separator: "\n") + "\n") }
+        XCTAssertEqual(check(well), BuildCheck(lacks: [], needs: 17, free: 40, hasToolkit: false))
+        for (line, by, lack) in [(0, "rosetta missing", BuildCheck.Lack.rosetta), (1, "tools missing", .tools), (1, "tools licence", .licence), (1, "tools old", .toolsOld),
+                                 (2, "brew missing", .brew), (3, "space 17 16", .space), (5, "place foreign", .foreign), (6, "game running", .running)] {
+            var lines = well
+            lines[line] = by
+            XCTAssertEqual(check(lines)?.lacks, [lack], by)
+        }
+        XCTAssertEqual(check(well.map { $0 == "toolkit needed" ? "toolkit there" : $0 })?.hasToolkit, true)
+        XCTAssertEqual(check(well.map { $0.replacingOccurrences(of: " ok", with: " missing") })?.lacks, [.rosetta, .tools, .brew, .foreign])
+        // Cut short, or a setup.sh that knows no --check: nothing is known, and nothing is taken for well.
+        XCTAssertNil(check(well.dropLast()))
+        XCTAssertNil(BuildCheck("error: usage: ./setup.sh [--wine arm64|rosetta]\n"))
+        // The script says each of them so.
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../..").standardized.path
+        let setup = try String(contentsOfFile: root + "/setup.sh", encoding: .utf8)
+        for said in ["CHECK rosetta missing", "CHECK tools $(apples_tools)", "print licence", "print old", "CHECK brew missing", "CHECK space $need_gb $free_gb",
+                     "CHECK toolkit there", "CHECK place foreign", "CHECK game running", "CHECK end"] { XCTAssertTrue(setup.contains(said), said) }
+        // (And the engine's file has the name its installer looks for.)
+        XCTAssertEqual(Engine.archive("$version", .arm64), "ZverDVD-engine-$version-arm64.tar.xz")
+        XCTAssertTrue(try String(contentsOfFile: root + "/tools/macos/install-engine.sh", encoding: .utf8).contains("name=ZverDVD-engine-$version-$wine.tar.xz"))
+    }
+
+    /// What a setup was cut off from putting in place is put there, by the script itself.
+    func testPutInPlace() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../../..").standardized.path
+        ArmBuild.putInPlace(in: dir)
+        guard Programs.run("/usr/bin/pgrep", ["-f", #"victory\.exe (run|translate) "#])?.status == 1 else { throw XCTSkip("a game runs on this Mac") }
+        try put("tools/macos/setup-place.sh", Data(contentsOf: URL(fileURLWithPath: root + "/tools/macos/setup-place.sh")))
+        try put("target/wine-arm64/bin/wine", Data("old".utf8))
+        try put("target/wine-arm64.new/bin/wine", Data("new".utf8))
+        try put("target/setup-place", Data("wine-arm64.new wine-arm64\n".utf8))
+        ArmBuild.putInPlace(in: dir)
+        XCTAssertEqual(fm.contents(atPath: dir + "/target/wine-arm64/bin/wine"), Data("new".utf8))
+        for gone in ["wine-arm64.new", "wine-arm64.old", "setup-place"] { XCTAssertFalse(fm.fileExists(atPath: dir + "/target/" + gone), gone) }
+    }
+
     func testTheToolkit() throws {
         XCTAssertEqual(Toolkit(path: "/a.dmg", said: "TOOLKIT ok 4.0 beta 4\n"), Toolkit(path: "/a.dmg", kind: .ok, version: "4.0 beta 4"))
         XCTAssertEqual(Toolkit(path: "/a.dmg", said: "TOOLKIT other \n"), Toolkit(path: "/a.dmg", kind: .other, version: ""))
+        XCTAssertEqual(Toolkit(path: "/a.dmg", said: "TOOLKIT busy 4.0 beta 4\n")?.kind, .busy)
         XCTAssertNil(Toolkit(path: "/a.dmg", said: ""))
         for (n, name) in ["Game_Porting_Toolkit_4.0_beta_3.dmg", "Game_Porting_Toolkit_4.0_beta_4.dmg", "Game_Porting_Toolkit_5.dmg.crdownload", "Other.dmg"].enumerated() {
             try put(name)
@@ -119,7 +202,7 @@ final class EngineTests: XCTestCase {
         let install = try String(contentsOfFile: root + "/tools/macos/install-engine.sh", encoding: .utf8)
         for said in [#"echo "STEP $1 5 $2""#, #"echo "PROGRESS $(("#, #"echo "ERROR $1""#, #"echo "READY $version $wine""#, #"echo "TOOLKIT $kind "#] { XCTAssertTrue(install.contains(said), said) }
         // The one address is the app's, of this version's release; the script has none.
-        XCTAssertEqual(Release.engineAddress, "https://github.com/Animacustoms/ZverDVD_M1_Max/releases/download/zverdvd-v" + Release.version)
+        XCTAssertEqual(Release.engineAddress, "https://github.com/Animacustoms/ZverDVD/releases/download/zverdvd-v" + Release.version)
         XCTAssertFalse(install.contains("https://"))
     }
 
@@ -157,6 +240,51 @@ final class EngineTests: XCTestCase {
         (d[0], d[1], d[0x3c]) = (0x4d, 0x5a, 0x40)
         d.replaceSubrange(0x40..<0x46, with: [0x50, 0x45, 0, 0, UInt8(machine & 255), UInt8(machine >> 8)])
         return d
+    }
+
+    /// The game's folder against its own list, and archives that were not copied to their end. What a mod changes is not told of.
+    func testTheGamesFiles() throws {
+        let exe = dir + "/game/game.exe"
+        let archive = Data("RPF".utf8) + Data(repeating: 7, count: 100_000)
+        let look = { GameFiles.look(beside: exe) }
+        XCTAssertNil(look(), "no such program")
+        try put("game/game.exe", program(0x8664))
+        XCTAssertEqual(look(), GameFiles(), "neither a list nor archives: nothing to tell")
+        try put("game/layout_a.xml", Data(#"""
+        <Package><Chunk Id="1000">
+          <FileGroup DestinationPath="\" Include="picture.png" />
+          <FileGroup DestinationPath="\" Include="Big.rpf" />
+          <FileGroup DestinationPath="\extra\one\" Include="one.rpf" />
+          <FileGroup DestinationPath="\sets\" Include="set.ttpf" />
+          <FileGroup DestinationPath="\..\" Include="outside.rpf" />
+          <FileGroup DestinationPath="\" Include="*.rpf" />
+        </Chunk></Package>
+        """#.utf8))
+        XCTAssertEqual(look()?.missing, ["Big.rpf", "extra/one/one.rpf", "sets/set.ttpf"])
+        // Another case of the letters is the same file; a set of textures may have any length but none.
+        try put("game/big.RPF", archive); try put("game/extra/One/one.rpf", archive); try put("game/sets/set.ttpf", Data(count: 64 << 10))
+        XCTAssertEqual(look(), GameFiles())
+        // A mod: another length, other bytes, an archive the list has not.
+        try put("game/big.RPF", Data("RPF".utf8) + Data(repeating: 9, count: 71_234)); try put("game/mods.rpf", Data())
+        XCTAssertEqual(look(), GameFiles())
+        // Not to the end: empty, room without its beginning, room without its end, a copy broken off at a block.
+        for broken in [Data(), Data(count: 4) + archive, archive + Data(count: 1_100_001), Data(repeating: 7, count: 3 * 64 << 10)] {
+            try put("game/big.RPF", broken)
+            XCTAssertEqual(look(), GameFiles(cut: ["Big.rpf"]), "\(broken.count)")
+        }
+        // Zeros at the end, yet not only: some archives may be padded.
+        try put("game/big.RPF", archive + Data(count: 5000))
+        XCTAssertEqual(look(), GameFiles())
+        try put("game/sets/set.ttpf", Data())
+        XCTAssertEqual(look(), GameFiles(cut: ["sets/set.ttpf"]))
+        // A link to a disk that is not there.
+        try fm.removeItem(atPath: dir + "/game/extra/One/one.rpf")
+        try fm.createSymbolicLink(atPath: dir + "/game/extra/One/one.rpf", withDestinationPath: "/Volumes/not there/one.rpf")
+        XCTAssertEqual(look(), GameFiles(missing: ["extra/one/one.rpf"], cut: ["sets/set.ttpf"]))
+        // Two lists: neither is gone by, only what is there is looked at.
+        try put("game/layout_b.xml", Data("<Package/>".utf8))
+        XCTAssertEqual(look(), GameFiles(cut: ["mods.rpf"]))
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: dir + "/game/big.RPF")), archive + Data(count: 5000), "only read")
     }
 
     func testFindingTheGame() throws {

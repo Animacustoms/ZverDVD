@@ -50,5 +50,13 @@ CXX_arm64ec_pc_windows_msvc = { value = "tools/macos/arm64ec-cc.sh", relative = 
 AR_arm64ec_pc_windows_msvc = "/opt/homebrew/opt/llvm/bin/llvm-ar"
 # libdeflate's ARM64 code with NEON in the native ARM64 build (tools/macos/arm64ec-cc.sh acts on it, for that library's
 # files alone). A variable, because cargo builds C again when one of these changes and not when the script does. And no
-# pairs of vector registers in the C either (mimalloc, libdeflate), as in the Rust above.
+# pairs of vector registers in that C either, as in the Rust above. (Not in mimalloc: see below. Its pairs stand where
+# x86-64 code enters it and in what runs seldom: read in the object file of 0.6.5, 29 December 2026.)
 CFLAGS_arm64ec_pc_windows_msvc = "-DVICTORY_LIBDEFLATE_NEON=1 -Xclang -target-feature -Xclang +slow-paired-128"
+# mimalloc in the native ARM64 build: the MS extensions, as for gnullvm above and for the same reason. CXXFLAGS and not
+# CFLAGS: libmimalloc-sys gives its source to the C++ compiler on every *-msvc target (arm64ec-cc.sh compiles it as C
+# all the same), and the cc crate then reads CXXFLAGS alone. Without them (all native builds up to 29 December 2026) the
+# object had no .CRT$XLB, .CRT$XLY and .CRT$XIB: mimalloc thought the process was still starting, had no arena (every
+# page was a VirtualAlloc of its own) and was never told that a thread ended, whose pages nobody could use again.
+# (Found by Zlata.) The test is `threads_that_ended_leave_little_kept` in crates/victory-alloc.
+CXXFLAGS_arm64ec_pc_windows_msvc = "-fms-extensions"

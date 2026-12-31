@@ -38,9 +38,9 @@ VICTORY_METAL_ALIAS_MOST=1
 VICTORY_METAL_TEX_MIP_DROP=0
 # Texture levels kept for the next time: 320 MiB, not 1024.
 VICTORY_KEPT_MIPS_MB=320
-# The helper process that unpacks streamed data is not started: its ten threads and 128 MiB of shared memory were
-# measured on an M1 Max only.
-VICTORY_DSTORAGE_UNPACK=0
+# (The helper process that unpacks streamed data is the main list's, VICTORY_DSTORAGE_UNPACK=arm, the owner's decision: on every
+# Mac and in every mode. Until then this list had it off: its ten threads and 128 MiB of shared memory have run on an M1 Max only.
+# To have that back, a line here, VICTORY_DSTORAGE_UNPACK=0.)
 # A step of the streaming arena (the main list's VICTORY_PAGER_ARENA) left empty goes back to the system after 5 s, not 30.
 VICTORY_PAGER_ARENA_IDLE=5
 # Textures no slot shows go once they pass 64 MiB, down to 32 (256 and 64 without this line).
@@ -54,3 +54,9 @@ VICTORY_NO_HANG_WATCHDOG=1
 # (The recording threads' priority is the main list's, VICTORY_THREAD_PRIORITY=record_fixed, since 27 December 2026, the
 # owner's decision. Not measured on a chip with four fast cores. This profile ran with record_high until then: to have that
 # back, a line here, VICTORY_THREAD_PRIORITY=record_high.)
+# Two priorities of the main list are not taken here, and all is as it was before 31 December 2026: there the threads that submit
+# and complete the GPU's work and decode the title's sound (49, 49, 45) stand above those that record (41), and the heap sync's
+# helpers at 40. They ran on an M1 Max only; on a chip with four fast cores they might take a core from the recording (a guess, not
+# measured). The fastest mode, tools/macos/zverdvd/speed.txt, has the main list's values, with which it was driven.
+VICTORY_THREAD_CLASS=0
+VICTORY_HEAP_SYNC_PRIORITY=0

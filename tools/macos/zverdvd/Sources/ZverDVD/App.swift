@@ -96,6 +96,7 @@ struct MainWithWindows: View {
                 if Snapshot.folder == nil { model.setup.begin() }
                 if let dir = Snapshot.folder { await Snapshot.take(model: model, into: dir) }
             }
+            .task(id: model.settings.exePath) { if Snapshot.folder == nil { await model.lookAtGameFiles() } }
     }
 }
 
@@ -216,7 +217,16 @@ enum Snapshot {
             model.screens = [HDRScreen(frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), potential: 16)]
         }
         reset()
+        model.asRuns = HowItRuns(kind: .arm)
         draw("ready", MainView(model: model) {})
+        // (x86 where it need not be, for each reason; and on a macOS that has nothing else.)
+        for why in HowItRuns.Why.allCases {
+            model.asRuns = HowItRuns(kind: why == .exe ? .translated : .rosetta, why: why)
+            draw("x86-\(why.rawValue)", MainView(model: model) {})
+        }
+        model.asRuns = HowItRuns(kind: .rosetta)
+        draw("x86-old-macos", MainView(model: model) {})
+        model.asRuns = nil
         model.running = true
         draw("running", MainView(model: model) {})
         reset()
@@ -228,6 +238,16 @@ enum Snapshot {
         model.asOtherSaves = ("/Users/player/ZverDVD/target/wineprefix-play/drive_c/users/crossover/AppData/Local/victory/data", 12)
         draw("other-saves", FoldersView(model: model))
         model.asOtherSaves = nil
+        // Files of the game that are not there or not whole: one, and more than are named (made-up names, as long as names may be).
+        model.asGameFiles = GameFiles(cut: ["Archive.rpf"])
+        draw("files-hint-main", MainView(model: model) {})
+        draw("files-hint", FoldersView(model: model))
+        let many = ["first/second/a_long_name_of_an_archive_1.rpf", "first/second/a_long_name_of_an_archive_2.rpf", "third.rpf", "fourth.rpf", "fifth.rpf"]
+        model.asGameFiles = GameFiles(missing: many, cut: many)
+        draw("files-hint-many", FoldersView(model: model))
+        model.asRoom = air
+        draw("air-files-hint-many", FoldersView(model: model))
+        (model.asRoom, model.asGameFiles) = (nil, nil)
         (model.lastExit, model.failed) = (model.t("run.exit", 1), true)
         draw("failed", MainView(model: model) {})
         reset()
@@ -309,15 +329,58 @@ enum Snapshot {
             draw("04-game")
             setup.pretend(.ready, toolkit: kit)
             draw("05-ready")
+            model.asGameFiles = GameFiles(missing: ["Archive.rpf"], cut: ["first/Another.rpf"])
+            draw("05-ready-files-hint")
+            model.asGameFiles = nil
             model.preparing = 0.41
             draw("06-shaders")
             model.preparing = nil
-            for word in ["network", "start", "checksum"] {
+            for word in ["network", "silent", "start", "checksum"] {
                 setup.pretend(.engine, toolkit: kit, progress: progress(["STEP 1 5 x", "PROGRESS 62"]), install: .failed(word))
                 draw("07-\(word)")
             }
             setup.pretend(.engine, updating: true, toolkit: kit)
             draw("08-update")
+            // Building in the folder that is played from: what the Mac may lack, how far it is, and how it may end.
+            setup.pretend(.mac, building: BuildCheck(lacks: [], needs: 17, free: 212, hasToolkit: false))
+            draw("09-build")
+            for lack in BuildCheck.Lack.allCases {
+                setup.pretend(.mac, building: BuildCheck(lacks: [lack], needs: 17, free: lack == .space ? 9 : 212, hasToolkit: false))
+                draw("09-build-\(lack.rawValue)")
+            }
+            setup.engineIsOut = true
+            setup.pretend(.mac, building: BuildCheck(lacks: [.tools, .brew], needs: 17, free: 212, hasToolkit: false))
+            draw("09-build-or-ready-made")
+            setup.engineIsOut = false
+            setup.tooOld = true
+            setup.buildCheck = nil
+            draw("09-build-old-folder")
+            let going = { (stage: Int) in ["STEP \(stage) 6 x"].reduce(into: EngineProgress(steps: 6)) { $0.read($1) } }
+            let all = BuildCheck(lacks: [], needs: 17, free: 212, hasToolkit: true)
+            setup.began = Date().addingTimeInterval(-7 * 60)
+            for stage in 1...6 {
+                setup.pretend(.engine, toolkit: kit, progress: going(stage), install: .running, building: all)
+                draw("10-build-\(stage)")
+            }
+            setup.frozen = true
+            draw("10-build-waits")
+            setup.frozen = false
+            for word in SetupView.buildWords.sorted() + ["network", "toolkit", "toolkit_old", "image"] {
+                setup.pretend(.engine, toolkit: kit, progress: going(4), install: .failed(word), building: all)
+                draw("11-build-\(word)")
+            }
+            setup.engineIsOut = true
+            setup.pretend(.engine, toolkit: kit, progress: going(3), install: .failed("silent"), building: all)
+            draw("11-build-silent-or-ready-made")
+            setup.engineIsOut = false
+            // The same behind the main window.
+            model.asRuns = HowItRuns(kind: .rosetta, why: .built)
+            render(MainView(model: model) {}, to: dir + "/setup-12-build-failed-main_\(lang.rawValue).png")
+            setup.pretend(.engine, toolkit: kit, progress: going(4), install: .running, building: all)
+            render(MainView(model: model) {}, to: dir + "/setup-12-build-main_\(lang.rawValue).png")
+            written += ["setup-12-build-failed-main_\(lang.rawValue)", "setup-12-build-main_\(lang.rawValue)"]
+            model.asRuns = nil
+            setup.pretend(.mac)
         }
         setup.close()
         return written

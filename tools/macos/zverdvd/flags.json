@@ -2,10 +2,10 @@
  "version": 3,
  "updated": "2026-12-28",
  "provisional_note": {
-  "ru": "Каталог для 0.6.5. Набор ключей задаёт выбранный режим; лаунчер по умолчанию не ставит ни одного. Здесь — описания ключей и то, что можно переопределить. «Не доказан» — разницы не было видно или её не мерили.",
-  "pt-BR": "Catálogo para a 0.6.5. O conjunto de opções vem do modo escolhido; por padrão o lançador não define nenhuma. Aqui estão as descrições e o que se pode mudar. «Não comprovado»: não se via diferença ou ela não foi medida.",
-  "en-GB": "The catalogue for 0.6.5. The mode chosen gives the set of switches; the launcher sets none by default. Here are what they do and what can be set otherwise. \"Unproven\" is where no difference was seen or none was measured.",
-  "uk": "Каталог для 0.6.5. Набір ключів задає вибраний режим; лаунчер типово не ставить жодного. Тут — описи ключів і те, що можна перевизначити. «Не доведений» — різниці не було видно або її не міряли."
+  "ru": "Каталог для 0.6.9. Набор ключей задаёт выбранный режим; лаунчер по умолчанию не ставит ни одного. Здесь — описания ключей и то, что можно переопределить. «Не доказан» — разницы не было видно или её не мерили.",
+  "pt-BR": "Catálogo para a 0.6.9. O conjunto de opções vem do modo escolhido; por padrão o lançador não define nenhuma. Aqui estão as descrições e o que se pode mudar. «Não comprovado»: não se via diferença ou ela não foi medida.",
+  "en-GB": "The catalogue for 0.6.9. The mode chosen gives the set of switches; the launcher sets none by default. Here are what they do and what can be set otherwise. \"Unproven\" is where no difference was seen or none was measured.",
+  "uk": "Каталог для 0.6.9. Набір ключів задає вибраний режим; лаунчер типово не ставить жодного. Тут — описи ключів і те, що можна перевизначити. «Не доведений» — різниці не було видно або її не міряли."
  },
  "categories": [
   {

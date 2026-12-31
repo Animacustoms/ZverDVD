@@ -261,17 +261,32 @@ fn floor_share() -> f32 {
 
 /// The open sky's light (`VICTORY_AMBIENT_OPEN`, `crate::ambient_set::open`;
 /// mac: only the Metal backend's passes have it). `None` unless asked for:
-/// then the passes are as without it. Read once.
+/// then the passes are as without it. Read once; the menu
+/// (`crate::live::Live::SkyOpen`) sets another gain while the title runs.
 fn open_sky() -> Option<[f32; 5]> {
     static SET: OnceLock<Option<[f32; 5]>> = OnceLock::new();
-    *SET.get_or_init(|| crate::ambient_set::open(var("VICTORY_AMBIENT_OPEN").as_deref()))
+    let set = *SET.get_or_init(|| crate::ambient_set::open(var("VICTORY_AMBIENT_OPEN").as_deref()));
+    crate::live::sky_open(set, crate::ambient_set::OPEN)
+}
+
+/// Whether the open sky's light can be added in this run: the estimate is
+/// on, on the Metal backend, with a floor that follows the sky.
+pub(crate) fn open_can_be() -> bool {
+    on() && crate::metal::on() && floor_share() > 0.0 && crate::ambient::light_settings().2.is_some()
+}
+
+/// The open sky's gain and bound as they are now, for the menu (0: none).
+pub(crate) fn open_now() -> [f32; 2] {
+    [open_sky().map_or(0.0, |open| open[0]), open_cap().map_or(0.0, |cap| cap[0])]
 }
 
 /// The bound of that light (`VICTORY_AMBIENT_OPEN_CAP`,
-/// `crate::ambient_set::open_cap`), read once.
+/// `crate::ambient_set::open_cap`), read once; the menu's
+/// (`crate::live::Live::SkyOpenCap`) in its place.
 fn open_cap() -> Option<[f32; 2]> {
     static SET: OnceLock<Option<[f32; 2]>> = OnceLock::new();
-    *SET.get_or_init(|| crate::ambient_set::open_cap(var("VICTORY_AMBIENT_OPEN_CAP").as_deref()))
+    let set = *SET.get_or_init(|| crate::ambient_set::open_cap(var("VICTORY_AMBIENT_OPEN_CAP").as_deref()));
+    crate::live::sky_open_cap(set)
 }
 
 /// What the measure of the open is given now, for a depth image of `size`.

@@ -6,7 +6,9 @@
 set -uo pipefail
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 tmp=$(cd "$(mktemp -d)" && pwd -P)
-trap 'rm -rf "${tmp:?}"' EXIT
+# (`hdiutil create` has its image attached meanwhile, and now and then leaves it so: whatever of this folder's is still attached goes.)
+images() { /usr/bin/hdiutil info | awk -v ours="$tmp/" '/^image-path/ { it = index($0, ours) } it && /^\/dev\/disk/ { print $1; it = 0 }'; }
+trap 'for disk in $(images); do /usr/bin/hdiutil detach -quiet -force "$disk"; done; rm -rf "${tmp:?}"' EXIT
 fail() { echo "FAIL install-engine: $*"; [ ! -f "$tmp/log" ] || sed 's/^/    /' "$tmp/log"; exit 1; }
 export HOME=$tmp/home TMPDIR=$tmp/t
 mkdir "$TMPDIR"
@@ -31,11 +33,33 @@ case " ${DROP:-} $* " in *" -C - "*)
         : > "$DROPPED"; head -c 200 "$SOURCE" > "$PART"; printf 000; exit 18
     fi ;;
 esac
+# (No answer: from the start of the engine itself; and, for a server that takes the connection and never answers, not waited for so long.)
+case "${DROP:-} $* " in "silent "*" -C - "*) : > "$DROPPED"; printf 000; exit 28 ;; esac
+[ "${DROP:-}" != quick ] || { n=$#; while [ $n -gt 0 ]; do a=$1; shift; [ "$a" != 20 ] || a=1; set -- "$@" "$a"; n=$((n - 1)); done; }
 exec /usr/bin/curl "$@"
 C
-# (An image that is not mounted the first time.)
-printf '#!/bin/sh\n[ "$1" != attach ] || [ ! -e "%s/busy" ] || { rm "%s/busy"; echo busy >&2; exit 1; }\nexec /usr/bin/hdiutil "$@"\n' "$tmp" "$tmp" > "$tmp/bin/hdiutil"
+# An image that is not mounted the first times (as many as $BUSY has lines), or never (NOT_NOW): then it is attached all the same, mounted
+# nowhere, beside the same image open elsewhere and another's; what is asked to be detached is written down.
+export BUSY=$tmp/busy DETACHED=$tmp/detached
+cat > "$tmp/bin/hdiutil" <<'C'
+#!/bin/sh
+if [ -n "${NOT_NOW:-}" ]; then
+    case $1 in
+        attach) echo busy >&2; exit 1 ;;
+        detach) for d; do :; done; case $d in /dev/*) echo "$d" >> "$DETACHED"; exit 0 ;; esac ;;
+        info) line='==============================================='
+            printf 'framework : 1\n%s\nimage-path      : %s\nwriteable : FALSE\n/dev/disk91\tGUID_partition_scheme\t\n/dev/disk91s1\tApple_APFS\t\n' $line "$NOT_NOW"
+            printf '%s\nimage-path      : %s\n/dev/disk92\tGUID_partition_scheme\t\n/dev/disk92s1\tApple_APFS\t/Volumes/a b\n' $line "$NOT_NOW"
+            printf '%s\nimage-path      : %s.other\n/dev/disk93\tGUID_partition_scheme\t\n' $line "$NOT_NOW"
+            exit 0 ;;
+    esac
+fi
+if [ "$1" = attach ] && [ -s "$BUSY" ]; then sed -i '' 1d "$BUSY"; echo busy >&2; exit 1; fi
+exec /usr/bin/hdiutil "$@"
+C
 chmod +x "$tmp/bin/"*; export PATH=$tmp/bin:$PATH
+# (The player's own settings of curl are not read: with these nothing would be downloaded.)
+mkdir "$tmp/curl"; echo 'max-filesize = 1' > "$tmp/curl/.curlrc"; export CURL_HOME=$tmp/curl
 
 to=$tmp/data/engine folder=$tmp/data/wine
 engine() { # engine <mark> <version> <wine>
@@ -68,10 +92,13 @@ look() { "$repo/tools/macos/install-engine.sh" --look "$@"; }
 [ "$(look "$dmg")" = "TOOLKIT ok 4.0 beta 4" ] || fail "look: $(look "$dmg")"
 [ "$(look "$old")" = "TOOLKIT old 4.0 beta 3" ] || fail "look, old: $(look "$old")"
 [ "$(look "$old" --wine rosetta)" = "TOOLKIT ok 4.0 beta 3" ] || fail "look, old, under Rosetta: $(look "$old" --wine rosetta)"
-: > "$tmp/busy"; [ "$(look "$dmg")" = "TOOLKIT ok 4.0 beta 4" ] && [ ! -e "$tmp/busy" ] || fail "look, mounted at the second try only"
+printf '1\n2\n3\n' > "$BUSY"; [ "$(look "$dmg")" = "TOOLKIT ok 4.0 beta 4" ] && [ ! -s "$BUSY" ] || fail "look, mounted at the fourth try only"
+[ "$(NOT_NOW=$dmg look "$dmg" 2>/dev/null)" = "TOOLKIT busy 4.0 beta 4" ] || fail "look, whole and never mounted: $(NOT_NOW=$dmg look "$dmg")"
+[ "$(sort -u "$DETACHED")" = /dev/disk91 ] || fail "another's disk was detached, or ours was not: $(cat "$DETACHED")"
 echo half > "$tmp/half.dmg"; look "$tmp/half.dmg" | grep -q '^TOOLKIT broken' || fail "look, broken"
 
 refused address                                    # no address in here
+NOT_NOW=$dmg refused image --archive "$tmp/one.tar.xz"
 refused start --archive "$tmp/broken.tar.xz"
 [ ! -e "$to" ] && [ ! -e "$folder" ] || fail "a first engine that does not start left something"
 run --archive "$tmp/one.tar.xz" || fail "first install"
@@ -134,6 +161,15 @@ rm -rf "${cache:?}"
 refused network --from "https://127.0.0.1:9"        # no one answers
 refused network --from "http://127.0.0.1:9"
 grep -qi 'protocol' "$tmp/log" || fail "an address without https was tried"
+DROP=silent refused silent --from "file://$tmp/www"
+python3 -I -c 'import socket
+s = socket.create_server(("127.0.0.1", 0)); print(s.getsockname()[1], flush=True); held = []
+while True: held.append(s.accept())' > "$tmp/hole" & hole=$!
+for i in 1 2 3 4 5 6 7 8 9 10; do [ -s "$tmp/hole" ] && break; sleep 0.5; done
+[ -s "$tmp/hole" ] || fail "the silent server did not start"
+DROP=quick refused silent --from "https://127.0.0.1:$(cat "$tmp/hole")"
+kill $hole; wait $hole 2>/dev/null
+rm -rf "${cache:?}"
 cp "$tmp/one.tar.xz" "$tmp/www/$name"; (cd "$tmp/www" && shasum -a 256 "$name" > "$name.sha256"); echo more >> "$tmp/www/$name"
 refused checksum --from "file://$tmp/www"
 cp "$tmp/one.tar.xz" "$tmp/www/$name"

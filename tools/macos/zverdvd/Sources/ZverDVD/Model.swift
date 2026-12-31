@@ -218,7 +218,36 @@ final class LauncherModel {
     var logFolder: String { settings.logDir.isEmpty ? (engine == nil ? inRepo("runs") : Engine.logs()) : settings.logDir }
     /// The Wine of a run, and with it the parts of a run in the folder.
     var kind: Engine.Kind {
-        engine?.wine ?? Engine.Kind(checkout: repo, macOS: ProcessInfo.processInfo.operatingSystemVersion.majorVersion, prefix: settings.winePrefix)
+        engine?.wine ?? Engine.Kind(checkout: repo, macOS: macOS, prefix: settings.winePrefix)
+    }
+    /// (Another in the tests.)
+    var macOS = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+
+    /// Whether the next run is ARM or x86, by what it is given; nil: no checkout is chosen, or it has no launch script.
+    var runs: HowItRuns? {
+        if let asRuns { return asRuns }
+        guard !repo.isEmpty, FileManager.default.fileExists(atPath: scriptPath) else { return nil }
+        return HowItRuns(wine: kind, macOS: macOS, exe: outerExe, built: ArmBuild.isReady(in: repo), engine: engine != nil)
+    }
+    /// FORJAVI_EXE of the launcher's own environment, which a run started from it gets.
+    var outerExe = ProcessInfo.processInfo.environment["FORJAVI_EXE"]
+    /// A made-up one, for the pictures alone (`Snapshot.states`).
+    var asRuns: HowItRuns?
+
+    /// Whether ZverDVD can build in the folder that is played from: a checkout, not a ready-made engine.
+    var canBuild: Bool { engine == nil && !repo.isEmpty && FileManager.default.fileExists(atPath: inRepo(ArmBuild.script)) }
+    /// A part of a run that ./setup.sh makes is not there.
+    var lacksBuild: Bool { canBuild && (wine == nil || ([kind.converter, kind.bridgeHalf, kind.bridgeLibrary] + kind.programs).contains { !FileManager.default.fileExists(atPath: inRepo($0)) }) }
+    /// (Where the Wine under Rosetta 2 is all there is and it plays, nothing is built over it: that one has no copy beside it.)
+    var offersBuild: Bool { canBuild && (Engine.Kind(macOS: macOS) == .arm64 || lacksBuild) }
+
+    /// Back to the launcher's own Wine folder, from one chosen by hand. The data folder that was played with stays in use, where it
+    /// is: the saves, and without any the game's settings and what was chosen in the menu over it.
+    func useOwnWineFolder() {
+        let had = settings.dataDir.isEmpty ? dataFolder : nil
+        settings.winePrefix = ""
+        if let had, DataFolder.stays(had, new: dataFolder) { settings.dataDir = had }
+        reloadCatalog()
     }
 
     var wine: String? {
@@ -238,6 +267,20 @@ final class LauncherModel {
     /// The data folder a run would use: the one chosen, else the game's own in the launcher's prefix.
     var dataFolder: String {
         settings.dataDir.isEmpty ? (defaultLocalAppData as NSString).appendingPathComponent("data") : settings.dataDir
+    }
+
+    /// What was chosen in the menu over the game, named in the window's language; empty: nothing.
+    var menuChosen: [String] {
+        _ = menuSeen
+        return (Snapshot.folder == nil ? MenuChoices.load(dataFolder)?.chosen ?? [] : []).map { t($0) }
+    }
+    /// One more with every change made here: the file is not watched.
+    private(set) var menuSeen = 0
+    /// Lets the modes and the switches here count again: the lines of `keys` go, or all.
+    func forgetMenu(_ keys: Set<String>? = nil) {
+        guard Snapshot.folder == nil, !running else { return }
+        MenuChoices.forget(keys, in: dataFolder)
+        menuSeen += 1
     }
 
     /// The save files in it (nil: no saves folder there).
@@ -266,11 +309,13 @@ final class LauncherModel {
     func reloadCatalog(lastData: String? = nil) {
         scripts = [:]
         engine = Engine.installed(in: repo)
+        if engine == nil, !snapshotMode { ArmBuild.putInPlace(in: repo) }
         keepSaves(last: lastData)
         let list = PlayNow.listPath(for: level.tier)
         playList = PlayNow.load(root: repo, path: list, bundled: Bundle.main.resourceURL?.appendingPathComponent((list as NSString).lastPathComponent))
         qualityList = PlayNow.load(root: repo, path: PlayNow.qualityPath, size: "VICTORY_LOD_SCALE", bundled: Bundle.main.resourceURL?.appendingPathComponent("quality.txt"))
-        speedList = PlayNow.load(root: repo, path: PlayNow.speedPath, size: "VICTORY_FFX_SCALE", bundled: Bundle.main.resourceURL?.appendingPathComponent("speed.txt"))
+        speedList = PlayNow.speed(PlayNow.load(root: repo, path: PlayNow.speedPath, size: "VICTORY_FFX_SCALE", bundled: Bundle.main.resourceURL?.appendingPathComponent("speed.txt")),
+                                  on: level.tier)
         if !repo.isEmpty {
             for name in ScriptProfile.names { scripts[name] = ScriptProfile.load(name, root: repo) }
         }
@@ -297,19 +342,18 @@ final class LauncherModel {
     /// and the script's rules (empty without a repository). What Advanced shows; a test compares it with a dry
     /// run of the script.
     var scriptValues: [String: String] {
-        // (What is held has a part in which victory.exe runs.)
-        var held = settings.controls.value.map { [Controls.variable: $0] } ?? [:]
-        // (And the size drawn has one in whether zverdvd_eco keeps its points of light.)
+        // (The size drawn has a part in whether zverdvd_eco keeps its points of light.)
+        var held: [String: String] = [:]
         held["VICTORY_FFX_SCALE"] = settings.playNow || settings.renderSize.isEmpty ? modeSet["VICTORY_FFX_SCALE"] : settings.renderSize
         if settings.playNow {
             return script?.environment(memory: ProcessInfo.processInfo.physicalMemory, output: playSet?["VICTORY_OUTPUT"],
-                                       wine: kind, passed: held.merging(playSet ?? [:]) { _, set in set }) ?? [:]
+                                       wine: kind, passed: held.merging(playSet ?? [:]) { _, set in set }, exe: outerExe) ?? [:]
         }
         // (An output set by hand among the flags wins in the run, so it does here.)
         let output = settings.flags["VICTORY_OUTPUT"] ?? settings.output
         return script?.environment(memory: ProcessInfo.processInfo.physicalMemory, console: settings.consoleTold,
                                    output: output.isEmpty ? nil : output, wine: kind,
-                                   passed: held.merging(settings.flags) { _, set in set }) ?? [:]
+                                   passed: held.merging(settings.flags) { _, set in set }, exe: outerExe) ?? [:]
     }
 
     /// The same with what the mode has over its profile and what the main window's own switches choose (HDR, the controls; the
@@ -458,6 +502,11 @@ final class LauncherModel {
 
     /// The variables the launcher gives the script, sorted, as the terminal runs set them.
     var environment: [(String, String)] {
+        let told = MenuChoices.told(flags: settings.playNow ? [:] : settings.flags, lang: lang, mode: mode.title)
+        return runEnvironment.filter { own in !told.contains { $0.0 == own.0 } } + told
+    }
+
+    private var runEnvironment: [(String, String)] {
         // (Said by name: the script would else go by WINEPREFIX, which `start` always sets, and take the other Wine.)
         guard let engine else { return (kind == .arm64 ? [("FORJAVI_WINE", kind.rawValue)] : []) + ownEnvironment }
         return engine.environment(root: repo, prefix: prefix, logs: logFolder, over: ownEnvironment)
@@ -512,6 +561,7 @@ final class LauncherModel {
         set {
             guard hdrScreen else { return }
             if settings.playNow { settings.playHDR = newValue } else { settings.hdr = newValue }
+            forgetMenu(["hdr"])
         }
     }
 
@@ -524,6 +574,7 @@ final class LauncherModel {
             return settings.frameGen
         }
         set {
+            forgetMenu(["frame_generation"])
             if settings.playNow { return settings.playFrameGen = newValue }
             settings.flags.removeValue(forKey: "VICTORY_FRAMEGEN")
             settings.frameGen = newValue
@@ -586,7 +637,7 @@ final class LauncherModel {
         let msc = kind.converter
         let mscOK = fm.fileExists(atPath: inRepo(msc))
         out.append(Check(name: "Metal Shader Converter", ok: mscOK, detail: mscOK ? "libmetalirconverter.dylib" : engine == nil ? t("check.msc.missing", msc) : t("check.engine.part")))
-        let dll = kind.bridge + "/x86_64-windows/victory_metal.dll"
+        let dll = kind.bridgeLibrary
         let so = kind.bridgeHalf
         let bridgeOK = fm.fileExists(atPath: inRepo(dll)) && fm.fileExists(atPath: inRepo(so))
         out.append(Check(name: "victory_metal.dll", ok: bridgeOK,
@@ -606,11 +657,13 @@ final class LauncherModel {
             let ok = fm.fileExists(atPath: settings.exePath)
             out.append(Check(name: t("check.exe"), ok: ok, detail: ok ? exeWine : t("check.missing_file", settings.exePath)))
         }
+        if let filesHint { out.append(Check(name: t("check.files"), ok: false, detail: filesHint, warning: true)) }
         for (label, path) in [(t("check.data_dir"), settings.dataDir), (t("check.cache_dir"), settings.cacheDir)] where !path.isEmpty {
             var dir: ObjCBool = false
             let ok = fm.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue
             out.append(Check(name: label, ok: ok, detail: ok ? Wine.path(path, prefix: prefix) : t("check.missing_dir", path)))
         }
+        if setup.tries { out.append(Check(name: "ARM", ok: false, detail: t("check.build.tries"))) }
         if !running, let others {
             out.append(Check(name: t("check.previous"), ok: false, detail: t("check.previous.alive", others), warning: true))
         }
@@ -643,6 +696,28 @@ final class LauncherModel {
         guard let said = Programs.run("/usr/bin/pgrep", ["-f", #"victory\.exe run |wine-cx/.*bin/wineserver|wine-arm64/.*bin/wineserver|wine-app-[0-9]+/bin/wineserver|/target/[^/]*\.app/.*bin/wineserver"#])?.output else { return "?" }
         let pids = said.split(separator: "\n").joined(separator: " ")
         return pids.isEmpty ? nil : pids
+    }
+
+    /// What `GameFiles` found beside the game's program, and beside which. Only told: no run is stopped by it.
+    private(set) var gameFiles: (exe: String, found: GameFiles?)?
+    /// Set by the snapshots.
+    var asGameFiles: GameFiles?
+
+    /// Looks anew, off the main thread.
+    @MainActor func lookAtGameFiles() async {
+        let exe = settings.exePath
+        let found = await Task.detached { GameFiles.look(beside: exe) }.value
+        if settings.exePath == exe { gameFiles = (exe, found) }
+    }
+
+    /// Nil: nothing to tell of the game's files (they look whole, or were not looked at).
+    var filesHint: String? {
+        guard let found = asGameFiles ?? (gameFiles?.exe == settings.exePath ? gameFiles?.found : nil), !found.isWhole else { return nil }
+        let names = { (files: [String]) in files.prefix(3).joined(separator: ", ") + (files.count > 3 ? " (+\(files.count - 3))" : "") }
+        var said: [String] = []
+        if !found.missing.isEmpty { said.append(t("check.files.missing", names(found.missing))) }
+        if !found.cut.isEmpty { said.append(t("check.files.cut", names(found.cut))) }
+        return (said + [t("check.files.note")]).joined(separator: " ")
     }
 
     // MARK: - Warnings
@@ -704,19 +779,31 @@ final class LauncherModel {
         FileManager.default.createFile(atPath: skipFile, contents: nil)
     }
 
+    /// What the launch script is given: the launcher's own environment without what would change the run unseen, and the variables.
+    static func given(_ variables: [(String, String)], prefix: String, outside: [String: String]) -> [String: String] {
+        // (Which Wine and which Wine folder is said in the variables, or is the script's own choice: one named outside would run,
+        // with its own saves, while the window showed the other.)
+        let named: Set = ["FORJAVI_WINE", "WINE", "FORJAVI_ARM64_PREFIX"]
+        var env = outside.filter { !$0.key.hasPrefix("VICTORY_") && !$0.key.hasPrefix("FORJA_") && !named.contains($0.key) }
+        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
+        for (k, v) in variables { env[k] = v }
+        // Always the prefix the window shows: a WINEPREFIX of the launcher's own environment (the app started
+        // from a terminal) would else reach the scripts while the window showed another prefix's saves.
+        env["WINEPREFIX"] = prefix
+        return env
+    }
+
     /// Starts the launch script with these variables. `done`: its exit code, when it has ended.
     func start(_ variables: [(String, String)], shown: String, done: ((Int) -> Void)? = nil) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = [scriptPath, profile, exeWine]
         p.currentDirectoryURL = URL(fileURLWithPath: repo)
-        var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("VICTORY_") && !$0.key.hasPrefix("FORJA_") }
-        env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
-        for (k, v) in variables { env[k] = v }
-        // Always the prefix the window shows: a WINEPREFIX of the launcher's own environment (the app started
-        // from a terminal) would else reach the scripts while the window showed another prefix's saves.
-        env["WINEPREFIX"] = prefix
-        p.environment = env
+        // (What the window says of the run is what it gets: `outerExe` may have been let go of there.)
+        var outside = ProcessInfo.processInfo.environment
+        outside["FORJAVI_EXE"] = outerExe
+        p.environment = Self.given(variables, prefix: prefix, outside: outside)
+        setup.freeze(true)
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
@@ -735,6 +822,7 @@ final class LauncherModel {
                 pipe.fileHandleForReading.readabilityHandler = nil
                 guard let self else { return }
                 self.running = false
+                self.setup.freeze(false)
                 self.preparing = nil
                 self.process = nil
                 self.lastExit = self.t("run.exit", Int(proc.terminationStatus))
@@ -753,6 +841,7 @@ final class LauncherModel {
             process = p
             running = true
         } catch {
+            setup.freeze(false)
             output.append(t("run.failed", "\(error)"))
             (lastExit, failed) = (t("run.failed", "\(error)"), true)
             done?(-1)

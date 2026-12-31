@@ -52,7 +52,7 @@ mod keymap;
 mod lastinput;
 mod lists;
 mod mapmouse;
-mod memcheck;
+pub(crate) mod memcheck;
 mod menucursor;
 mod menumappings;
 mod menupointer;

@@ -2,9 +2,9 @@
 
 **A console runtime for Macs with Apple Silicon. Made for M1 and M2, tuned on the MacBook Pro M1 Max.**
 
-**The fastest port on the M1 Max and the M2 Max, by the results on [MetalWatch](https://metalwatch-vi.github.io/)
+**The fastest port on the M1 Max and the M2 Max, by the results on [MetalWatch](https://metalwatch-vi.github.io/).**
 
-![The ZverDVD 0.6.5 launcher](https://github.com/Animacustoms/ZverDVD_M1_Max/releases/download/zverdvd-v0.6.5/launcher-0.6.5.png)
+![The ZverDVD 0.6.9 launcher](https://github.com/Animacustoms/ZverDVD/releases/download/zverdvd-v0.6.9/launcher-0.6.9.png)
 
 > **There are no game files here**, neither in this repository nor in the releases. You need your own copy of the console build.
 
@@ -16,7 +16,7 @@
 >
 > The port is built with Claude. If you'd like to support it, I'd be grateful for a gift Claude subscription.
 
-**Contents:** [What it does](#what-it-does) · [New in 0.6.5](#new-in-065) · [Install and play](#install-and-play) · [Modes](#modes) · [Frame rates](#frame-rates) · [Known problems](#known-problems) · [Help us test](#help-us-test) · [Build](#build) · [Documentation](#documentation) · [Credits and origins](#credits-and-origins)
+**Contents:** [What it does](#what-it-does) · [New in 0.6.9](#new-in-069) · [Install and play](#install-and-play) · [Modes](#modes) · [Frame rates](#frame-rates) · [Known problems](#known-problems) · [Help us test](#help-us-test) · [Build](#build) · [Documentation](#documentation) · [Credits and origins](#credits-and-origins)
 
 ## What it does
 
@@ -28,18 +28,19 @@
 - **HDR.** HDR10 output on displays that support it, with frame generation too.
 - **DualSense.** Over USB or Bluetooth: adaptive triggers, rumble and PlayStation button pictures; haptic feedback over USB.
 - **Mouse and keyboard.** A first version.
+- **A menu over the game.** The counter, frame generation, HDR, the screen effects and the mouse's speed, without leaving the game.
 - **Screen effects on demand.** Vignette, dark screen edges, depth of field, heat haze and the aiming vignette can each be turned off.
 - **Smooth fast turns.** The game's cap on camera turn between frames is removed.
 
-## New in 0.6.5
+## New in 0.6.9
 
-- **No more 30 fps limit.** The game may run at up to 60 real frames a second where your Mac can keep up.
-- **Better sound.** On macOS 27 and newer it breaks up far less.
-- **Four modes:** Ultra, Quality, Balanced and Speed. Balanced takes the place of Recommended.
-- **A safer start.** One of the two Wine crashes you reported is fixed, and the game now waits for the hero's skin on the first launch.
-- **Finer power lines,** and 3840x2160 output that no longer crashes at the start.
+- **Metal 4.** On macOS 26 and newer the game's work goes to the GPU through Metal 4.
+- **A menu over the game.** Press fn+F10, or View and Menu together on a pad. fn+F9 shows and hides the frame-rate counter.
+- **Fast unpacking in every mode.** Streamed data is unpacked by a helper built for Apple silicon.
+- **Build for ARM.** If you play from the sources on macOS 27 or newer, the launcher builds the ARM version itself.
+- **Mouse and keyboard on ARM.** New, and we have not tried it in the game ourselves: please tell us how it goes.
 
-Thank you for the reports behind these fixes. The full list is in [What's new](WHATS-NEW.md).
+The menu has not been checked by eye in the game yet either. The full list, with rivers and pools, a second display and what we know to be wrong, is in [What's new](WHATS-NEW.md).
 
 ## Install and play
 
@@ -47,13 +48,15 @@ You need a Mac with Apple Silicon, 32 GB of memory and your own copy of the game
 
 ### macOS 27 and newer
 
-1. Download the app from the [latest release](https://github.com/Animacustoms/ZverDVD_M1_Max/releases/latest) and open it. It is not signed with an Apple Developer ID: here is [how to open it the first time](tools/macos/zverdvd/README.md#opening-an-unsigned-app).
+1. Download the app from the [latest release](https://github.com/Animacustoms/ZverDVD/releases/latest) and open it. It is not signed with an Apple Developer ID: here is [how to open it the first time](tools/macos/zverdvd/README.md#opening-an-unsigned-app).
 2. Follow the setup. You download Apple's Game Porting Toolkit (4.0 beta 4 or newer) yourself, free from developer.apple.com. The launcher downloads our engine and asks where your copy of the game is.
 3. Choose a mode and press **Play**.
 
+If you play from the sources instead, the launcher builds the ARM version for you: press **Build for ARM**.
+
 ### macOS 15 to 26
 
-There is no ready-made engine for these versions yet. [Build it from source](#build), then choose the built folder in the launcher under **Folders**. We have not tested 0.6.5 on these versions ourselves: our Mac runs macOS 27.3. Please tell us how it goes.
+There is no ready-made engine for these versions yet. [Build it from source](#build), then choose the built folder in the launcher under **Folders**. We have not tested 0.6.9 on these versions ourselves: our Mac runs macOS 27.3. Please tell us how it goes.
 
 ### Good to know
 
@@ -76,6 +79,8 @@ Quality and Balanced follow the modes of the same names in [WinMac](https://gith
 ## Frame rates
 
 ### Version 0.6.5, 28 December 2026
+
+These are the figures of 0.6.5. There is no table for 0.6.9 yet.
 
 MacBook Pro M1 Max, 32 GB, macOS 27.3, HDR on, frame generation off. One run of each mode, one after another, after a restart of the Mac. Real frames only.
 
@@ -113,15 +118,17 @@ Measured by their owners on version 0.5.0 at 1080p, frame generation off. The sc
 
 | Mac | What was played | Real fps |
 |---|---|---|
-| M2 Max, 38-core GPU, 32 GB ([Odysseus101010](https://github.com/Animacustoms/ZverDVD_M1_Max/issues/17)) | Free play at the wheel, read from the counter on screen | 22 to 30; 30.0 on the motorway, 26.5 on a country road |
-| M2 Max, 30-core GPU, 32 GB ([Neophrom](https://github.com/Animacustoms/ZverDVD_M1_Max/issues/16)) | The opening of the story, 205 s, from the log, five screen effects off | 24.6 on average; 22.3 to 28.0 by scene |
+| M2 Max, 38-core GPU, 32 GB ([Odysseus101010](https://github.com/Animacustoms/ZverDVD/issues/17)) | Free play at the wheel, read from the counter on screen | 22 to 30; 30.0 on the motorway, 26.5 on a country road |
+| M2 Max, 30-core GPU, 32 GB ([Neophrom](https://github.com/Animacustoms/ZverDVD/issues/16)) | The opening of the story, 205 s, from the log, five screen effects off | 24.6 on average; 22.3 to 28.0 by scene |
 
 ## Known problems
 
 - **The first runs.** Many shaders are built only when the game first needs them. Until then you can see stutters, missing textures or black cars for a moment. It fades as you play; if something is still missing, restart the game.
 - **Sound.** Short clicks can remain, and music can sound a little strained.
 - **The start.** Wine can still crash or hang before the game's window. If it hangs, stop it and press **Play** again.
-- **Mouse and keyboard** have not been played with for long.
+- **Mouse and keyboard** have not been played with for long, and on ARM we have not tried them in the game at all.
+- **One long frame now and then** with Metal 4, as when the scene changes. We have not found the cause yet.
+- **View or Menu pressed alone** reaches the game up to 80 ms later, for the menu over the game waits for the other one. `VICTORY_MENU=0` among the extra flags under **Advanced** takes that menu away.
 - **Thin things far away,** such as power lines, can look broken up into dashes.
 - **An Xbox pad has no rumble.** It is turned off as a guard against a hang of the input.
 
@@ -135,7 +142,7 @@ Our numbers come from one Mac, so your reports matter. We have no results yet fr
 - M3 and newer. These chips trace rays in hardware; if results come in, I will work on ray tracing for them;
 - any Mac with 16 or 24 GB.
 
-[Open an issue](https://github.com/Animacustoms/ZverDVD_M1_Max/issues/new) with your Mac, your version of macOS, what you did and what happened. The best numbers come from the launcher's own **Benchmark** and from the log.
+[Open an issue](https://github.com/Animacustoms/ZverDVD/issues/new) with your Mac, your version of macOS, what you did and what happened. The best numbers come from the launcher's own **Benchmark** and from the log.
 
 The goal is a steady 30 fps in every mode. Thank you to everyone who has tested so far.
 
@@ -150,15 +157,10 @@ You need:
 Take the code with `git clone`, not as a ZIP: the scripts ask git which commit they are at.
 
 ```sh
-git clone https://github.com/Animacustoms/ZverDVD_M1_Max.git
-cd ZverDVD_M1_Max
+git clone https://github.com/Animacustoms/ZverDVD.git
+cd ZverDVD
 ./setup.sh
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
-
-# the Metal bridge, on macOS 27 and newer:
-VICTORY_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 tools/macos/gnullvm-cc.sh
-# the Metal bridge, on macOS 15 to 26:
-sh tools/macos/metal-bridge.sh target/metal-forja tools/macos/gnullvm-cc.sh
 ```
 
 Then choose the folder in the launcher, or start the game from Terminal:

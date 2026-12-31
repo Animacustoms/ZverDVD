@@ -6,6 +6,7 @@
 // A program is <cs.dxil>, a compute pipeline; <vs.dxil>,<ps.dxil>, a render pipeline (12, make_graphics); or
 // mesh:<ms.dxil>,<ps.dxil>, a mesh one. "+" between programs waits 10 s before those after it, so that the
 // bridge has saved those before (8 s after an add): the next save is one of an archive saved before.
+// ARCHIVE_TEST_AHEAD=1: as the pre-build does it (entry 50, archive_batch), one round: its save's answer is printed.
 #import <Foundation/Foundation.h>
 #include <dlfcn.h>
 #include <stdint.h>
@@ -17,7 +18,8 @@
 
 typedef uint64_t u64;
 typedef long (*call)(void *);
-enum { GRAPHICS = 12 }; // make_graphics in the bridge's table
+enum { GRAPHICS = 12, ARCHIVE_BATCH = 50 }; // make_graphics and archive_batch in the bridge's table
+struct archive_args { u64 op, ok, n[5]; char text[1280]; };
 struct init_args { u64 abi, ok, completion, errors, gpu_ns, max_buffer, working_set, unified, max_samplers; char name[64]; char err[128]; };
 struct pipeline_args { u64 kind, dxil, len, ok, handle, threads_x, threads_y, threads_z, convert_us, build_us; char err[256]; };
 
@@ -70,6 +72,13 @@ int main(int argc, char **argv)
     funcs[0](&ia);
     if (!ia.ok) { fprintf(stderr, "init: %s\n", ia.err); return 1; }
     printf("device %s\n", ia.name);
+    const int ahead = getenv("ARCHIVE_TEST_AHEAD") != NULL;
+    static struct archive_args aa;
+    if (ahead) {
+        aa.op = 1;
+        funcs[ARCHIVE_BATCH](&aa);
+        if (!aa.ok) { fprintf(stderr, "archive_batch: no archive\n"); return 1; }
+    }
     // ARCHIVE_TEST_THREADS=<n>: the programs made from n threads at once, as the game's pipeline workers do.
     int threads = getenv("ARCHIVE_TEST_THREADS") ? atoi(getenv("ARCHIVE_TEST_THREADS")) : 1;
     __block _Atomic int made = 0;
@@ -88,6 +97,11 @@ int main(int argc, char **argv)
         if (to < argc) sleep(10);
     }
     printf("made %d of %d\n", made, asked);
+    if (ahead) {
+        aa = (struct archive_args){.op = 2};
+        funcs[ARCHIVE_BATCH](&aa);
+        printf("ahead: ok %llu, file %s, failed saves %llu\n", aa.ok, aa.text[0] ? "named" : "none", aa.n[2]);
+    }
     // ARCHIVE_TEST_SLEEP=<s>: stays that long before exiting (the bridge's own saves, 8 s after an add).
     if (getenv("ARCHIVE_TEST_SLEEP")) sleep((unsigned)atoi(getenv("ARCHIVE_TEST_SLEEP")));
     return made == asked ? 0 : 1;

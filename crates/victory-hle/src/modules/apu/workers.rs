@@ -64,7 +64,7 @@ use windows_sys::Win32::System::Threading::SetEvent;
 use super::super::xasync::E_INVALIDARG;
 use super::super::xgameruntime::{HRESULT, S_OK};
 use super::{
-    ALREADY_ACTIVE, ApuResult, BAD_PACKET, CommandId, INVALID_COMMAND, INVALID_STREAM, Opus, PENDING_RESULTS, Process, QUEUE_FULL, SIGNAL,
+    ALREADY_ACTIVE, ApuResult, BAD_PACKET, CommandId, INVALID_COMMAND, INVALID_STREAM, Opus, PENDING_RESULTS, Process, QUEUE_FULL, SIGNAL, repeats,
 };
 
 /// The switch.
@@ -109,7 +109,7 @@ pub(super) fn asked() -> usize {
 
 /// The float control word of the calling thread: what a decoding thread takes over, so that it computes as the thread
 /// that queued the command would have.
-pub(super) mod floats {
+pub(crate) mod floats {
     /// The control bits alone (masks, rounding, flushing), not what happened so far.
     #[cfg(target_arch = "x86_64")]
     pub(crate) fn get() -> u64 {
@@ -579,6 +579,9 @@ fn run(decoder: &mut Option<Opus>, pcm: &mut Vec<f32>, options: u32, work: Work,
             } else {
                 match Opus::new(channels as usize) {
                     Some(d) => {
+                        if repeats::on() {
+                            repeats::begins(result.id.stream);
+                        }
                         *decoder = Some(d);
                         S_OK
                     }
@@ -589,6 +592,9 @@ fn run(decoder: &mut Option<Opus>, pcm: &mut Vec<f32>, options: u32, work: Work,
         Work::Deactivate => *decoder = None,
         Work::Reset => {
             if let Some(d) = decoder {
+                if repeats::on() {
+                    repeats::begins(result.id.stream);
+                }
                 d.reset();
             }
         }

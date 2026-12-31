@@ -18,7 +18,13 @@ pub const FLAG_DECODE_LBRR: i32 = 2;
 /// on the next frame is built from it.
 fn update_out_buf(ps_dec: &mut SilkDecoderState, p_out: &[i16], l: usize) {
     let mv_len = (ps_dec.ltp_mem_length - ps_dec.frame_length) as usize;
-    ps_dec.out_buf.rotate_left(ps_dec.frame_length as usize);
+    if ps_dec.lean {
+        // What the turn puts behind the history is written before it is next read (`silk_decode_core`, third subframe).
+        let from = ps_dec.frame_length as usize;
+        ps_dec.out_buf.copy_within(from..from + mv_len, 0);
+    } else {
+        ps_dec.out_buf.rotate_left(ps_dec.frame_length as usize);
+    }
     ps_dec.out_buf[mv_len..mv_len + l].copy_from_slice(&p_out[..l]);
 }
 

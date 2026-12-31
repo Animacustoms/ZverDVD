@@ -84,6 +84,9 @@ pub(crate) enum Kind {
     /// mac (`VICTORY_RAIN_LAYER`; ABI 61): puts the layer of the raindrops over an upscaled output
     /// ([`Stream::rain_resolve`]).
     RainResolve = 33,
+    /// mac (`VICTORY_METAL_COMPUTE_APART`, `super::apart`; ABI 64): whose work comes next
+    /// ([`super::apart::words`], [`Stream::ours`]).
+    Chain = 34,
 }
 
 /// What an indirect execution runs per record ([`Stream::indirect`]).
@@ -544,6 +547,13 @@ impl Stream {
     /// with those.
     pub(crate) const RUN_PICKS_SHIFT: u32 = 56;
     pub(crate) const RUN_PICKS: usize = 3;
+    /// Its list was submitted on a queue of the title's for compute alone;
+    /// written with those.
+    pub(crate) const RUN_COMPUTE_QUEUE_BIT: u64 = 1 << 59;
+    /// In any command's word, written at the submission with those: it is
+    /// the first of a segment that the title has wait for a memory value
+    /// (the bridge's `K_BEHIND`, counted by alone).
+    pub(crate) const BEHIND_BIT: u64 = 1 << 63;
 
     pub(crate) const BARRIER_CLASS_SHIFT: u32 = 40;
     pub(crate) const BARRIER_CLASS_BITS: u64 = 7 << Self::BARRIER_CLASS_SHIFT;
@@ -965,7 +975,22 @@ impl Stream {
         );
     }
 
-    /// mac (`VICTORY_METAL_SMALL_PASSES`): kernel `which` (0: pairs of samples along x, 1: along y) over
+    /// mac (`VICTORY_METAL_COMPUTE_APART=1`; nothing without it): what is recorded from `begins` to its end is ours, unknown
+    /// to the title, which may have either of its chains read or write the same. Outside a render pass.
+    pub(crate) fn ours(&mut self, begins: bool) {
+        if super::apart::on() {
+            self.push(Kind::Chain, &[if begins { 4 } else { 5 }, 0]);
+        }
+    }
+
+    /// Tests: [`super::apart::words`] in a stream, whatever the switch says; `mask` 0 ends it.
+    #[cfg(test)]
+    #[cfg_attr(not(victory_dxc_metal), allow(dead_code))]
+    pub(crate) fn chain(&mut self, mask: u64, join: bool) {
+        self.push(Kind::Chain, &[mask, u64::from(join)]);
+    }
+
+    /// mac (`VICTORY_METAL_SMALL_PASSES`): kernel `which` (0: pairs of samples along x, 1: along y; 2: the bloom's step down) over
     /// `size` texels of `target`, a 2D view of one level that shaders may write. Its resources are in
     /// `heap` at the slots the title program's user data word `user` gives, its sampler is the first of
     /// the static ones at GPU address `samplers`. Behind all work recorded before it and before all
@@ -1614,9 +1639,11 @@ mod tests {
     #[test]
     fn a_dispatchs_run_bits_change_nothing_but_its_own_word() {
         let rules = ((1 << Stream::RUN_RULES) - 1) << Stream::RUN_RULES_SHIFT | ((1 << Stream::RUN_PICKS) - 1) << Stream::RUN_PICKS_SHIFT;
-        let all = Stream::RUN_TOLD_BIT | Stream::RUN_AFTER_CLEARS_BIT | 0x3f << Stream::RUN_STEPS_SHIFT | 0x3f << Stream::RUN_START_SHIFT | rules;
-        assert_eq!(all.count_ones(), 27, "the bits are apart");
+        let all = Stream::RUN_COMPUTE_QUEUE_BIT | Stream::RUN_TOLD_BIT | Stream::RUN_AFTER_CLEARS_BIT | 0x3f << Stream::RUN_STEPS_SHIFT | 0x3f << Stream::RUN_START_SHIFT | rules;
+        assert_eq!(all.count_ones(), 28, "the bits are apart");
         assert_eq!(all & 0xffff_ffff, 0, "and above the kind and the length");
+        let barriers = Stream::BARRIER_CLASS_BITS | Stream::BARRIER_SCOPE_BITS | Stream::BARRIER_GEOMETRY_BITS;
+        assert_eq!(Stream::BEHIND_BIT & (all | barriers | 0xffff_ffff), 0, "any command may have it");
         let record = |bits: [u64; 2]| {
             let mut s = Stream::default();
             let mut at = Vec::new();

@@ -549,8 +549,8 @@ final class ScriptProfileTests: XCTestCase {
         let c = HDRScreen(frame: CGRect(x: -1000, y: 0, width: 1000, height: 800), potential: 5)
         XCTAssertNil(HDRScreen.ofTheGame([]))
         XCTAssertEqual([[a], [a, b], [b, a], [a, b, c]].map { HDRScreen.ofTheGame($0) }, [a, a, b, a])
-        XCTAssertEqual([[a], [a, b], [a, b, c]].map { HDRScreen.ofTheGame($0, secondary: "1") }, [nil, b, nil])
-        XCTAssertEqual(["1800,-60", "1800,1016", "1800,1018", "-5,400", "10,10", "left"].map { HDRScreen.ofTheGame([a, b, c], secondary: $0) }, [b, b, nil, c, a, a])
+        XCTAssertEqual([[a], [a, b], [a, b, c]].map { HDRScreen.ofTheGame($0, secondary: "1") }, [a, b, a])
+        XCTAssertEqual(["1800,-60", "1800,1016", "1800,1018", "-5,400", "10,10", "left"].map { HDRScreen.ofTheGame([a, b, c], secondary: $0) }, [b, b, a, c, a, a])
     }
 
     /// The HDR switch: off by default, one variable when on, none on a screen without HDR though the choice is kept.
@@ -651,8 +651,8 @@ final class ScriptProfileTests: XCTestCase {
         XCTAssertNil(ScriptProfile.load("baja", root: old.path))
     }
 
-    /// The same in the ARM64 Wine: two switches of its own, and the native victory.exe's way of unpacking textures but where
-    /// the x86-64 one runs (the mouse). A Wine of stand-ins: only the script is run, and dry.
+    /// The same in the ARM64 Wine: two switches of its own, and the native victory.exe's way of unpacking textures, with the
+    /// mouse too, but where the x86-64 one is asked for. A Wine of stand-ins: only the script is run, and dry.
     func testWhatIsShownIsWhatRunsInTheARM64Wine() throws {
         let fm = FileManager.default
         let bin = try fakeSysctl()
@@ -677,22 +677,38 @@ final class ScriptProfileTests: XCTestCase {
                 extra["VICTORY_MSC_LIB"] = "/usr/bin/true" // (a file with an arm64 half)
                 // (All it needs is here but cargo: if it does not get to its end, that is a fault, and not a reason to skip.)
                 let ran = try XCTUnwrap(dryRun(extra, pathFirst: bin.path, profile: name), "the script did not run dry: \(name), \(outside)")
+                // (What the window says of it, ARM or x86, is what the script does.)
+                XCTAssertEqual(ranAs, HowItRuns(wine: .arm64, macOS: 27, exe: nil, built: true, engine: false).kind, "\(name), \(outside)")
                 let shown = p.environment(memory: 32 * gib, outside: outside, wine: .arm64).merging(outside) { _, set in set }
                 XCTAssertEqual(Self.ofTheProfile(ran), Self.ofTheGame(shown), "\(name), \(outside)")
-                // What the launcher passes counts for which victory.exe runs, and is not taken for the script's.
+                // What the launcher passes is not taken for the script's.
                 let asked = p.environment(memory: 32 * gib, wine: .arm64, passed: outside)
                 if outside["VICTORY_BCPACK_FAST"] == nil { XCTAssertEqual(asked["VICTORY_BCPACK_FAST"], ran["VICTORY_BCPACK_FAST"], "\(name), \(outside)") }
             }
         }
+        // Named outright, and under Rosetta 2.
+        for exe in ["native", "x86_64"] {
+            for mouse in ["0", "full"] {
+                let ran = dryRun(["ZVERDVD_TEST_MEM": String(32 * gib), "FORJAVI_WINE": "arm64", "WINE": base + "/bin/wine", "FORJAVI_ARM64_PREFIX": base + "/prefix",
+                            "VICTORY_MSC_LIB": "/usr/bin/true", "FORJAVI_EXE": exe, "VICTORY_MOUSE": mouse], pathFirst: bin.path)
+                XCTAssertEqual(ranAs, HowItRuns(wine: .arm64, macOS: 27, exe: exe, built: true, engine: false).kind, "\(exe), \(mouse)")
+                // (With the x86-64 one the window shows the list's own unpacking.)
+                let shown = ScriptProfile.load("zverdvd", root: root)?.environment(memory: 32 * gib, wine: .arm64, exe: exe)["VICTORY_BCPACK_FAST"]
+                XCTAssertEqual(ran?["VICTORY_BCPACK_FAST"], shown, "\(exe), \(mouse)")
+                XCTAssertEqual(shown == "wide", exe == "native", exe)
+            }
+        }
+        _ = dryRun(["VICTORY_MOUSE": "full"])
+        XCTAssertEqual(ranAs, .rosetta)
         // (Fewer people and cars, zverdvd_eco's own or passed, are the native one's too.)
         let fast = { (name: String, passed: [String: String]) in
             ScriptProfile.load(name, root: root)?.environment(memory: 32 * gib, wine: .arm64, passed: passed)["VICTORY_BCPACK_FAST"]
         }
-        XCTAssertEqual(["direct", "full"].map { fast("zverdvd", [Controls.variable: $0]) }, ["1", "1"], "with the mouse")
+        XCTAssertEqual(["direct", "full"].map { fast("zverdvd", [Controls.variable: $0]) }, ["wide", "wide"], "with the mouse")
         XCTAssertEqual([fast("zverdvd", [:]), fast("zverdvd_eco", [:]), fast("zverdvd_eco", ["VICTORY_CROWD_DENSITY": "1", "VICTORY_TRAFFIC_DENSITY": "1"]),
                         fast("zverdvd", ["VICTORY_CROWD_DENSITY": "0.5", "VICTORY_TRAFFIC_DENSITY": "0.5"])],
                        ["wide", "wide", "wide", "wide"])
-        XCTAssertEqual(["direct", "full"].map { fast("zverdvd_eco", [Controls.variable: $0]) }, ["1", "1"], "with the mouse")
+        XCTAssertEqual(["direct", "full"].map { fast("zverdvd_eco", [Controls.variable: $0]) }, ["wide", "wide"], "with the mouse")
     }
 
     /// The second profile, zverdvd_eco: what the game gets is
@@ -714,8 +730,9 @@ final class ScriptProfileTests: XCTestCase {
             if s.name != "VICTORY_NO_HANG_WATCHDOG" { XCTAssertNil(Self.whyNotInTheProfile(s.name, s.value), "\(s.name)=\(s.value)") }
         }
         // The arena, what it needs and the rest of the streaming set come from the main list.
-        for name in ["VICTORY_PAGER_ARENA", "VICTORY_MIPS_ON_CARD", "VICTORY_METAL_RESIDENCY_KEEP"] { XCTAssertNil(eco.values[name], name) }
-        XCTAssertEqual(eco.values["VICTORY_DSTORAGE_UNPACK"], "0")
+        // (The unpacking helper too: on every Mac, the owner's decision.)
+        for name in ["VICTORY_PAGER_ARENA", "VICTORY_MIPS_ON_CARD", "VICTORY_METAL_RESIDENCY_KEEP", "VICTORY_DSTORAGE_UNPACK"] { XCTAssertNil(eco.values[name], name) }
+        XCTAssertEqual(main["VICTORY_DSTORAGE_UNPACK"], "arm")
         // What the launcher shows for it, compared below with what runs.
         let root = listURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
         let shown = try XCTUnwrap(ScriptProfile.load("zverdvd_eco", root: root))
@@ -1027,7 +1044,22 @@ final class ScriptProfileTests: XCTestCase {
             let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
             if parts.count == 2 { out[String(parts[0])] = String(parts[1]) }
         }
+        // (What was given from outside, by name: `testTheScriptNamesWhatWasGiven` looks at it.)
+        given = out.removeValue(forKey: "VICTORY_GIVEN")
+        ranAs = String(decoding: data, as: UTF8.self).split(separator: "\n").compactMap { HowItRuns.Kind(line: String($0)) }.first
         return out.count > 50 ? out : nil
+    }
+
+    private var given: String?
+    private var ranAs: HowItRuns.Kind?
+
+    /// For the menu over the game: the script names what it was given and not the profile's lines; a launcher that names it
+    /// itself is believed.
+    func testTheScriptNamesWhatWasGiven() throws {
+        guard dryRun(["VICTORY_HDR": "0", "VICTORY_AMBIENT": "estimate"]) != nil else { throw XCTSkip("forjavi-play.sh does not run dry here") }
+        XCTAssertEqual(given?.split(separator: " "), ["VICTORY_AMBIENT", "VICTORY_HDR"])
+        _ = dryRun(["VICTORY_HDR": "0", "VICTORY_GIVEN": ""])
+        XCTAssertEqual(given, "")
     }
 
     /// Wine's sound driver gets its three switches in each of the window's four modes: they are lines of the main list alone.
@@ -1042,6 +1074,44 @@ final class ScriptProfileTests: XCTestCase {
             let passed = Dictionary(uniqueKeysWithValues: PlayNow.environment(Settings(), list: over, prefix: "/p", hdrScreen: false))
             guard let ran = dryRun(passed, profile: mode.profile) else { throw XCTSkip("forjavi-play.sh does not run dry here") }
             XCTAssertEqual(ran.filter { $0.key.hasPrefix("WINMAC_") }, sound, mode.title)
+        }
+    }
+
+    /// The switches taken on 31 December 2026 reach the game in each of the four modes and in zverdvd_eco by itself, which "Balanced"
+    /// is on a Mac with little memory: each with the main list's value, but for two priorities that zverdvd_eco leaves as they were
+    /// before and "Speed" takes back on a Max chip.
+    func testTheNewBaseReachesTheGameInEveryMode() throws {
+        let root = scriptURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path
+        let base = [
+            "VICTORY_METAL4_CMD": "1", "VICTORY_METAL4_OVERLAP": "1", "VICTORY_METAL4_LEAN": "1", "VICTORY_SLOT_LATE": "close",
+            "VICTORY_SLOT_LATE_ASIDE": "1", "VICTORY_SLOT_LIGHT": "1", "VICTORY_METAL_IR_MAPPED": "1", "VICTORY_METAL_WHOLE_PRIMITIVES": "1",
+            "VICTORY_MIPS_OUTSIDE_LOCK": "1", "VICTORY_MIPS_BUFFER_NOWATCH": "1", "VICTORY_METAL_SWEEP_SPREAD": "1",
+            "VICTORY_METAL_LET_GO_SPREAD": "1", "VICTORY_METAL_REFIT_ASK": "1", "VICTORY_SHAPES_LEAN": "1", "VICTORY_WATER_RIVERS": "1",
+            "VICTORY_WRITING_SHARED": "1", "VICTORY_RAY_SCENE": "sleep", "VICTORY_METAL_SMALL_PASSES_DOWN": "1",
+            "VICTORY_METAL_RT_LAZY_UNORDERED": "0", "VICTORY_OPUS_LEAN": "1", "VICTORY_DSTORAGE_UNPACK": "arm",
+            "VICTORY_METAL_BOUNDS_KEEP": "24da8a76ee9d2bda,655606bde02cfb00,ab619d0b7b7684d2,b538852f58c99307,39f0e9aeb156a61c,4a1a6cda9de2974b,09b5889f51b2bf19,3c689ab2500fde4d",
+        ]
+        let priorities = ["VICTORY_THREAD_CLASS": "submit=49,completion=49,xma=45", "VICTORY_HEAP_SYNC_PRIORITY": "high"]
+        let before = priorities.mapValues { _ in "0" }
+        let play = try XCTUnwrap(PlayNow.load(root: root, bundled: nil))
+        let quality = try XCTUnwrap(PlayNow.load(root: root, path: PlayNow.qualityPath, size: "VICTORY_LOD_SCALE", bundled: nil))
+        let speed = try XCTUnwrap(PlayNow.load(root: root, path: PlayNow.speedPath, size: "VICTORY_FFX_SCALE", bundled: nil))
+        let small = try XCTUnwrap(PlayNow.set(small: true, list: play))
+        // (On a chip that is no Max "Speed" leaves them as zverdvd_eco has them.)
+        let fast = try XCTUnwrap(PlayNow.speed(speed, on: .max))
+        let slower = try XCTUnwrap(PlayNow.speed(speed, on: .pro))
+        XCTAssertEqual(slower, PlayNow.speed(speed, on: .base))
+        XCTAssertEqual(fast.filter { slower[$0.key] == nil }, priorities)
+        XCTAssertEqual(Set(fast.keys), Set(speed.keys))
+        for (name, profile, over, two) in [
+            ("Ultra", PlayMode.ultra.profile, [:], priorities), ("Quality", PlayMode.max.profile, quality, priorities),
+            ("Balanced", PlayMode.play.profile, play, priorities), ("Speed", PlayMode.speed.profile, fast, priorities),
+            ("Speed, no Max chip", PlayMode.speed.profile, slower, before),
+            ("Balanced, little memory", ScriptProfile.ecoName, small, before), ("zverdvd_eco", ScriptProfile.ecoName, [:], before),
+        ] as [(String, String, [String: String], [String: String])] {
+            let passed = Dictionary(uniqueKeysWithValues: PlayNow.environment(Settings(), list: over, prefix: "/p", hdrScreen: false))
+            guard let ran = dryRun(passed, profile: profile) else { throw XCTSkip("forjavi-play.sh does not run dry here") }
+            for (key, value) in base.merging(two, uniquingKeysWith: { $1 }) { XCTAssertEqual(ran[key], value, "\(name): \(key)") }
         }
     }
 

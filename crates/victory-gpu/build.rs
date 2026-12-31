@@ -59,7 +59,7 @@ fn main() {
     }
     compile("ps_6_6", "ps_past", std::path::Path::new("src/metal/bounds-test.hlsl"), "metal-bounds-ps.dxil");
     println!("cargo:rerun-if-changed=src/metal/atomic-test.hlsl");
-    for (entry, dst) in [("mark", "metal-atomic-mark.dxil"), ("read", "metal-atomic-read.dxil")] {
+    for (entry, dst) in [("mark", "metal-atomic-mark.dxil"), ("read", "metal-atomic-read.dxil"), ("volume", "metal-atomic-volume.dxil")] {
         compile("cs_6_6", entry, std::path::Path::new("src/metal/atomic-test.hlsl"), dst);
     }
     println!("cargo:rerun-if-changed=src/metal/barrier-test.hlsl");
@@ -74,7 +74,7 @@ fn main() {
     println!("cargo:rerun-if-changed=src/metal/bias-test.hlsl");
     compile("ps_6_6", "ps_main", std::path::Path::new("src/metal/bias-test.hlsl"), "metal-bias-ps.dxil");
     println!("cargo:rerun-if-changed=src/metal/small-pass-test.hlsl");
-    for (profile, entry, dst) in [("vs_6_6", "vs_main", "metal-small-vs.dxil"), ("ps_6_6", "ps_main", "metal-small-ps.dxil")] {
+    for (profile, entry, dst) in [("vs_6_6", "vs_main", "metal-small-vs.dxil"), ("ps_6_6", "ps_main", "metal-small-ps.dxil"), ("ps_6_6", "ps_down", "metal-small-down.dxil")] {
         compile(profile, entry, std::path::Path::new("src/metal/small-pass-test.hlsl"), dst);
     }
     println!("cargo:rustc-cfg=victory_dxc_metal");

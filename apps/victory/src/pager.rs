@@ -367,6 +367,8 @@ pub mod arena {
 
     /// In place of `xmem_pager_alloc_resource_map(cmds, map)`.
     extern "system" fn pager_alloc_map(_cmds: usize, map: *mut u8) -> u64 {
+        // (`VICTORY_LOADER_PRIORITY`: before the allocator's lock.)
+        victory_hle::modules::loader_priority::hand_out();
         // SAFETY: the title's resource map, alive for the call.
         u64::from(unsafe { victory_gpu::pager::alloc_map(map) })
     }

@@ -9,7 +9,9 @@
 # The patches in tools/macos/patches are applied to the source. A Wine that
 # is already installed gets its server, ntdll, HID bus and mmdevapi rebuilt, and
 #   tools/macos/build-crossover-wine.sh --stamp
-# prints the patch/SDL2 stamp that setup.sh compares with the install's.
+# prints the patch/SDL2 stamp that setup.sh compares with the install's, and
+#   tools/macos/build-crossover-wine.sh --fetch
+# only downloads the source, if it is not there yet.
 set -eu
 VERSION="${CROSSOVER_VERSION:-26.3.0}"
 ROOT="${0:A:h:h:h}"
@@ -22,7 +24,9 @@ PATCHES=("${0:A:h}"/patches/*.patch(N))
 # Include SDL2 so setup.sh upgrades Wine installs built without it.
 stamp() { { cat "${PATCHES[@]}" /dev/null; print 'with SDL2'; } | shasum -a 256 | cut -c1-64; }
 if [[ ${1-} == --stamp ]]; then stamp; exit 0; fi
-DEPS_REAL="${DEPS:?set DEPS to an x86_64 prefix with FreeType, GnuTLS and SDL2}"
+# (With --fetch only the source, where it is still to be had.)
+FETCH=; [[ ${1-} != --fetch ]] || FETCH=1
+[[ -n $FETCH ]] || DEPS_REAL="${DEPS:?set DEPS to an x86_64 prefix with FreeType, GnuTLS and SDL2}"
 # Wine's build splits flags at spaces, and both the project and the deps
 # can live under folders with spaces in their names. Space-free links to
 # them keep every path in the build free of spaces.
@@ -33,7 +37,7 @@ ln -sfn "$ROOT/target" "$ALIAS/target"
 # copy, because a prefix built elsewhere may record a folder that is gone.
 DEPS="$ALIAS/target/deps"
 # Refresh a dependency copy made before SDL2 was added.
-if [[ ! -f $DEPS/.relinked || ! -f $DEPS/lib/libSDL2-2.0.0.dylib ]]; then
+if [[ -z $FETCH ]] && [[ ! -f $DEPS/.relinked || ! -f $DEPS/lib/libSDL2-2.0.0.dylib ]]; then
   rm -rf "$DEPS"
   ditto "$DEPS_REAL" "$DEPS"
   for lib in "$DEPS"/lib/*.dylib(.N); do
@@ -47,12 +51,12 @@ if [[ ! -f $DEPS/.relinked || ! -f $DEPS/lib/libSDL2-2.0.0.dylib ]]; then
   done
   touch "$DEPS/.relinked"
 fi
-[[ -f $DEPS/lib/libSDL2-2.0.0.dylib ]] || { echo "$DEPS_REAL has no SDL2: build it with tools/macos/build-deps.sh" >&2; exit 1; }
+[[ -n $FETCH || -f $DEPS/lib/libSDL2-2.0.0.dylib ]] || { echo "$DEPS_REAL has no SDL2: build it with tools/macos/build-deps.sh" >&2; exit 1; }
 WORK="$ALIAS/target/crossover"
 OBJ="$WORK/build"
 PREFIX="$ALIAS/target/wine-cx"
 BREW="${BREW:-/opt/homebrew}"
-. "${0:A:h}/native-build-tools.sh"
+[[ -n $FETCH ]] || . "${0:A:h}/native-build-tools.sh"
 x86() { arch -x86_64 /usr/bin/env PATH="$NATIVE_TOOLS:$BREW/opt/bison/bin:$BREW/opt/flex/bin:$BREW/bin:/usr/bin:/bin:/usr/sbin:/sbin" "$@"; }
 
 mkdir -p "$WORK" "$OBJ"
@@ -66,13 +70,14 @@ if [[ ! -d $WORK/sources/wine ]]; then
     (
       partial="$(mktemp "$TAR.part.XXXXXX")"
       trap 'rm -f "$partial"' EXIT
-      curl -fL --retry 3 -o "$partial" "https://media.codeweavers.com/pub/crossover/source/crossover-sources-$VERSION.tar.gz"
+      curl -q -fL --retry 3 -o "$partial" "https://media.codeweavers.com/pub/crossover/source/crossover-sources-$VERSION.tar.gz"
       verify_source_tar "$partial" || { echo "checksum mismatch for ${TAR:t}" >&2; exit 1; }
       mv "$partial" "$TAR"
     )
   fi
-  tar -xzf "$TAR" -C "$WORK"
+  [[ -n $FETCH ]] || tar -xzf "$TAR" -C "$WORK"
 fi
+[[ -z $FETCH ]] || exit 0
 SRC="$WORK/sources/wine"
 
 # CrossOver's win32u names libvulkan even when Wine is built without

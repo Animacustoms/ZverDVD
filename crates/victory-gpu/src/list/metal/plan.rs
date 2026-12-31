@@ -62,7 +62,7 @@ fn mode() -> Mode {
     *MODE.get_or_init(|| {
         let value = std::env::var("VICTORY_ARGS_PLAN").ok();
         let once = crate::frame::second_halves() == Some("once");
-        let (mode, nothing) = rule(value.as_deref(), crate::list::light_sets::on(), once);
+        let (mode, nothing) = rule(value.as_deref(), crate::list::light_sets::reads(), once);
         if let Some(why) = nothing {
             tracing::warn!("{why}");
         }
@@ -418,6 +418,8 @@ impl Recording {
         if run.as_ref().is_some_and(super::slot_run::Stage::asks) {
             self.slots_ahead(tables, roots_i);
         }
+        // mac (`VICTORY_TABLE_REPEATS=1`, log only; one load without it).
+        let mut repeats = crate::table_repeats::begin(crate::metal::memory::wrap_epoch);
         let mut left = 0;
         let mut changed = std::mem::take(&mut self.plan_changed);
         for &(slot, offset) in tables {
@@ -441,7 +443,14 @@ impl Recording {
                 continue;
             }
             let index = ((at - start) / step) as u32;
-            if twin.needs_mirror(index, at) {
+            let dirty = twin.needs_mirror(index, at);
+            // (Not of the samplers' heap, the second.)
+            if let Some(repeats) = repeats.as_mut().filter(|_| which == 0) {
+                // SAFETY: a mapped descriptor slot in title memory, as `needs_mirror` took it above.
+                let record = unsafe { (at as *const [u32; 3]).read_unaligned() };
+                repeats.slot(slot, offset, record, crate::descriptor::record_class(record), dirty, || twin.shown(index));
+            }
+            if dirty {
                 // mac (`VICTORY_SLOT_LATE`): a buffer view's slot that is told of is made as the list closes.
                 if self.late.leaves(start, index, at) {
                     left += 1;
@@ -459,6 +468,9 @@ impl Recording {
         }
         if let Some(run) = &mut run {
             run.looked(tables.len(), left, changed.iter().map(Vec::len).sum());
+        }
+        if let Some(repeats) = repeats {
+            repeats.done();
         }
         for (which, slots) in changed.iter_mut().enumerate() {
             if !slots.is_empty() {

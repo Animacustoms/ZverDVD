@@ -5,8 +5,7 @@
 //! (`modules::pool_wait`).
 //!
 //! Every thread of the pool takes its jobs in one loop and calls each at one
-//! place of the image ([`SITE`]): `mov rcx, rbx; call [rbx]`, five bytes,
-//! `rbx` the job. With the switch those five are a call of a thunk that notes
+//! place of the image ([`SITE`]), five bytes, `rbx` the job. With the switch those five are a call of a thunk that notes
 //! the job for its thread and jumps on to the job's function: the function
 //! gets the same registers, flags and stack, and returns to where it always
 //! did. The bytes are compared first, with the ones around them; if one
@@ -21,8 +20,7 @@
 //!
 //! That one runs its node and then, in a loop, whatever others are ready, and
 //! the pool knows nothing of those. So the nodes are noted where the loop
-//! calls one ([`NODE`]): `and rcx, -16; call [rbx + 80]`, seven bytes, `rbx`
-//! the node, rewritten and compared in the same way, and a job of the pool
+//! calls one ([`NODE`]), seven bytes, `rbx` the node, rewritten and compared in the same way, and a job of the pool
 //! that is a node is noted there alone, as itself. Both places are rewritten
 //! or neither. Only a thread that has run a job of the pool is noted; nodes
 //! that others run are counted ([`outside`]). The same seven bytes stand at
@@ -57,11 +55,11 @@ use crate::hook_set::Hashed;
 
 pub const SWITCH: &str = "VICTORY_POOL_WAIT";
 /// The one build of the title the places are known for (its file's BLAKE3).
-const KNOWN: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+pub(crate) const KNOWN: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 /// The pool's call of a job, from the image's base.
 const SITE: usize = 0x221c297;
-/// The bytes from [`BEFORE`] ahead of it: the end of the byte loads, the two
-/// instructions rewritten, and the start of what follows. (By their hash, as
+/// The bytes from [`BEFORE`] ahead of it: the end of what comes before, what
+/// is rewritten, and the start of what follows. (By their hash, as
 /// all of the title's here: no code of its own is kept in the repository.)
 const BEFORE: usize = 7;
 #[cfg(windows)]
@@ -70,8 +68,8 @@ const AROUND: Hashed = Hashed::new(16, "212f6b62783ac8c4");
 const WRAPPER: usize = 0x4eaa040;
 /// The graphs' call of a node: the seven bytes rewritten, from the image's base.
 const NODE: usize = 0x63e71;
-/// The bytes from [`NODE_BEFORE`] ahead of them: `lea rcx, [rbx + 15];
-/// mov rdx, rbx`, the two instructions rewritten, and the start of what follows.
+/// The bytes from [`NODE_BEFORE`] ahead of them: what gets the call's two
+/// arguments ready, what is rewritten, and the start of what follows.
 const NODE_BEFORE: usize = 7;
 #[cfg(windows)]
 const NODE_AROUND: Hashed = Hashed::new(21, "6da7718fd1b9ad77");
@@ -99,8 +97,8 @@ pub const NO_JOB_RETURN: usize = 0x221c3c2;
 /// elsewhere are not seen.
 #[cfg(windows)]
 const HIDDEN: [(usize, Hashed); 2] = [(0x4de9760, Hashed::new(17, "ab7d70f7551ea76c")), (0x5283bf0, Hashed::new(19, "0f237c84b99bf9bd"))];
-/// Of those the first bytes, four whole instructions that each save a
-/// register, are what a jump takes the place of.
+/// Of those the first bytes, whole instructions, are what a jump takes the
+/// place of.
 #[cfg(windows)]
 const HIDDEN_MOVED: usize = 8;
 /// The jobs with such a search kept of a thread.
@@ -108,10 +106,13 @@ const SEARCHES: u64 = 64;
 
 /// Threads kept, jobs kept of each, and dependents kept of a job.
 pub const SLOTS: usize = 64;
-/// The jobs kept of a thread, less one: about a frame's. (Many more would
-/// reach into the frame before, whose nodes lie at the same addresses, and
-/// make the search longer, which the thread about to signal does.)
-const RING: u64 = 128;
+/// The jobs kept of a thread, less one: about a frame's.
+const RING: u64 = 512;
+/// Of those the newest that are searched, less one, for the job a signal
+/// waited for. (Many more would reach into the frame before, whose nodes lie
+/// at the same addresses, and make the search longer, which the thread about
+/// to signal does.) [`Pool::way`] looks at all since a time given.
+const LOOK: u64 = 128;
 const NEXT: usize = 16;
 
 /// Whether the switch asks for it.
@@ -146,6 +147,9 @@ struct Kept {
     kind: AtomicUsize,
     /// Whether it searched for hidden objects (0: not so far).
     hidden: AtomicUsize,
+    /// Whether it has more dependents than are kept.
+    wide: AtomicUsize,
+    came: [AtomicU64; 3],
     next: [AtomicUsize; NEXT],
 }
 
@@ -159,6 +163,8 @@ impl Kept {
             end: AtomicU64::new(0),
             kind: AtomicUsize::new(0),
             hidden: AtomicUsize::new(0),
+            wide: AtomicUsize::new(0),
+            came: [const { AtomicU64::new(0) }; 3],
             next: [const { AtomicUsize::new(0) }; NEXT],
         }
     }
@@ -186,6 +192,16 @@ pub struct Job {
     /// Whether it searched for hidden objects.
     pub hidden: bool,
     kind: Kind,
+    /// More wait for it than `next` holds.
+    wide: bool,
+    /// Which of its thread's jobs it is.
+    number: u64,
+    /// With `VICTORY_POOL_QUEUE`: since when it stood in the pool's queue (0:
+    /// it did not, or that is not known), what put it there ([`putter`]), and
+    /// when the pool took it.
+    put: u64,
+    put_by: u64,
+    taken: u64,
     next: [usize; NEXT],
 }
 
@@ -222,6 +238,10 @@ pub struct Slot {
     /// first such call and the job's end (0: it runs).
     searches: AtomicU64,
     searched: [[AtomicU64; 2]; SEARCHES as usize],
+    /// Of the job the pool has just handed it: `Job`'s `put`, `put_by`, `taken`.
+    came: [AtomicU64; 3],
+    /// With `VICTORY_POOL_QUEUE`: the jobs it put into the queue and began.
+    pub queue: crate::pool_queue::Counts,
     ring: [Kept; RING as usize],
 }
 
@@ -241,6 +261,8 @@ impl Slot {
             own: AtomicU64::new(0),
             searches: AtomicU64::new(0),
             searched: [const { [const { AtomicU64::new(0) }; 2] }; SEARCHES as usize],
+            came: [const { AtomicU64::new(0) }; 3],
+            queue: crate::pool_queue::Counts::new(),
             ring: [const { Kept::new() }; RING as usize],
         }
     }
@@ -269,6 +291,9 @@ impl Slot {
         k.end.store(0, Relaxed);
         k.kind.store(kind as usize, Relaxed);
         k.hidden.store(0, Relaxed);
+        k.wide.store(usize::from(all_next > NEXT), Relaxed);
+        k.came.iter().zip(&self.came).for_each(|(to, from)| to.store(from.load(Relaxed), Relaxed));
+        self.came([0; 3]);
         for (i, to) in k.next.iter().enumerate() {
             to.store(next.get(i).copied().unwrap_or(0), Relaxed);
         }
@@ -286,6 +311,22 @@ impl Slot {
         self.handed.store(at, Relaxed);
     }
 
+    /// Of the job the pool is about to hand it or to begin on it: since when
+    /// it stood in the queue, what put it there, and when it was taken.
+    pub fn came(&self, came: [u64; 3]) {
+        self.came.iter().zip(came).for_each(|(to, n)| to.store(n, Relaxed));
+    }
+
+    /// What it runs, or ran last, as [`putter`] reads it; `slot`: its own.
+    pub fn runs(&self, slot: usize) -> u64 {
+        self.begun.load(Relaxed).checked_sub(1).map_or(0, |last| (slot as u64 + 1) << 48 | last & ((1 << 48) - 1))
+    }
+
+    /// Whether it waits for a job.
+    pub fn has_no_job(&self) -> bool {
+        self.since.load(Relaxed) != 0 && self.resting.load(Relaxed) != 0
+    }
+
     /// It begins a node, whose job is at `at`.
     pub fn begins_node(&self, at: usize, name: usize, next: &[usize], all_next: usize, now: u64) {
         let count = |n: &AtomicU64| n.store(n.load(Relaxed) + 1, Relaxed);
@@ -293,6 +334,7 @@ impl Slot {
         let handed = self.handed.swap(0, Relaxed);
         if handed != at {
             count(&self.chained);
+            self.came([0; 3]);
         }
         // (The first of a round follows nothing, though the node handed was passed over.)
         self.begins_as(if handed == 0 { Kind::Follows } else { Kind::Whole }, [at; 2], name, next, all_next, now);
@@ -387,9 +429,15 @@ impl Slot {
     /// Its last jobs, the newest first. (One its thread writes over while it
     /// is read is left out.)
     fn last(&self) -> impl Iterator<Item = Job> + '_ {
+        self.newest(LOOK - 1)
+    }
+
+    /// The last `most` of them.
+    fn newest(&self, most: u64) -> impl Iterator<Item = Job> + '_ {
         let begun = self.begun.load(std::sync::atomic::Ordering::Acquire);
-        (begun.saturating_sub(RING - 1)..begun).rev().filter_map(move |n| {
+        (begun.saturating_sub(most)..begun).rev().filter_map(move |n| {
             let k = &self.ring[(n % RING) as usize];
+            let [put, put_by, taken] = k.came.each_ref().map(|n| n.load(Relaxed));
             let job = Job {
                 own: k.own.load(Relaxed),
                 at: k.at.load(Relaxed),
@@ -402,12 +450,50 @@ impl Slot {
                     2 => Kind::Part,
                     _ => Kind::Whole,
                 },
+                wide: k.wide.load(Relaxed) != 0,
+                number: n,
+                put,
+                put_by,
+                taken,
                 next: std::array::from_fn(|i| k.next[i].load(Relaxed)),
             };
             std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
             (n + RING > self.begun.load(Relaxed)).then_some(job)
         })
     }
+}
+
+/// The thread's slot, and which of its jobs, that a job was put into the queue
+/// by; `None`: a thread that is not the pool's.
+fn putter(by: u64) -> Option<(usize, u64)> {
+    Some(((by >> 48).checked_sub(1)? as usize, by & ((1 << 48) - 1)))
+}
+
+/// Where the time of one wait of the main thread went, back along the jobs
+/// from the signal to its beginning; ticks ([`Pool::way`]). The parts add up to
+/// the wait.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Way {
+    /// Jobs on the way ran.
+    pub ran: u64,
+    /// The job whose thread put it into the queue was over, and it was not there yet.
+    pub before: u64,
+    /// It stood in the queue.
+    pub queued: u64,
+    /// The pool had taken it and its function was not called yet.
+    pub taken: u64,
+    /// Between a job and the one before it that never stood in the queue, or of which no note was kept.
+    pub untold: u64,
+    /// From the wait's beginning to a job whose own one before is not found.
+    pub lost: u64,
+    /// Of all that: what lies before the first job whose own one before was found
+    /// by its dependents alone, not by what put it into the queue or ran before it on
+    /// its thread. The title may have waited for another there.
+    pub guessed: u64,
+    /// The jobs on the way.
+    pub jobs: u64,
+    /// Of `before`: the job, by its function, and what its thread ran that put it into the queue.
+    pub held: Vec<(usize, usize, u64)>,
 }
 
 /// The threads of the pool, in the order of their first jobs.
@@ -510,6 +596,95 @@ impl Pool {
             }
         }
         Some((at.0, at.1, at.2, gap))
+    }
+
+    /// The way back from the job that signalled at `at`, the `number`th of the
+    /// thread `slot`, to `from`, where the wait began, through every job, long
+    /// or short: from one that stood in the queue to the one whose thread put
+    /// it there, from one that did not to the one before it on its thread,
+    /// which released it. (By Zlata: [`Pool::kept_by`]'s ties, which name the
+    /// last to end, may name one the job did not wait for; here they are only
+    /// for where those two are not known, and what is found so is told apart.)
+    /// `None`: that job is no longer kept.
+    ///
+    /// (Asks for memory and looks through a frame's jobs at each step: not for
+    /// a thread of the title's.)
+    pub fn way(&self, [slot, number]: [u64; 2], from: u64, at: u64) -> Option<Way> {
+        /// More would be a loop of reused addresses.
+        const STEPS: u64 = 1024;
+        // Of each thread what ended after the wait began, and the one before that.
+        let since = |s: &Slot| {
+            let mut jobs = Vec::new();
+            for job in s.newest(RING - 1).skip_while(|j| j.start > at) {
+                let early = job.end != 0 && job.end <= from;
+                jobs.push(job);
+                if early {
+                    break;
+                }
+            }
+            jobs
+        };
+        let jobs: Vec<Vec<Job>> = self.slots().iter().map(since).collect();
+        let slot = slot as usize;
+        let mut on = (slot, jobs.get(slot)?.iter().position(|j| j.number == number)?);
+        let mut way = Way::default();
+        // What is not told of yet: from `from` to here.
+        let mut until = at.max(from);
+        let mut back_to = |to: u64| {
+            let to = to.clamp(from, until);
+            std::mem::replace(&mut until, to) - to
+        };
+        loop {
+            let j = &jobs[on.0][on.1];
+            way.jobs += 1;
+            way.ran += back_to(j.start);
+            if j.start <= from {
+                return Some(way);
+            }
+            if j.put != 0 {
+                way.taken += back_to(j.taken);
+                way.queued += back_to(j.put);
+                if j.put <= from {
+                    return Some(way);
+                }
+            }
+            let to_part = |k: &Job| j.kind == Kind::Part && (k.next.contains(&j.own) || k.kind != Kind::Part && k.at == j.at);
+            let ties = |k: &Job| k.next.contains(&j.at) || to_part(k);
+            // What ran before it on its own thread; what ran on the thread that put it into the queue.
+            let earlier = Some((on.0, on.1 + 1)).filter(|&(slot, i)| i < jobs[slot].len());
+            let known = match (j.kind, putter(j.put_by)) {
+                (Kind::Follows, _) => earlier,
+                (_, Some((slot, number))) => jobs.get(slot).and_then(|of| Some((slot, of.iter().position(|k| k.number == number)?))),
+                // (With no note its thread released it and went on to it, unless the note was lost.)
+                _ if j.put == 0 => earlier.filter(|&(slot, i)| jobs[slot][i].wide || ties(&jobs[slot][i])),
+                _ => None,
+            };
+            let before = known.or_else(|| {
+                let newest = |(slot, of): (usize, &Vec<Job>)| Some((slot, of.iter().position(|k| k.start < j.start && ties(k))?));
+                let found = jobs.iter().enumerate().filter_map(newest).max_by_key(|&(slot, i)| {
+                    let k = &jobs[slot][i];
+                    (if k.end == 0 { at } else { k.end }, k.start)
+                });
+                if found.is_some() && way.guessed == 0 {
+                    way.guessed = if j.put == 0 { j.start } else { j.put.min(j.start) } - from;
+                }
+                found
+            });
+            let Some(before) = before.filter(|_| way.jobs < STEPS) else {
+                way.lost += back_to(from);
+                return Some(way);
+            };
+            let k = &jobs[before.0][before.1];
+            // (Its thread puts what waited for it into the queue before its end is noted.)
+            let ticks = back_to(if k.end == 0 { j.start } else { k.end });
+            if j.put == 0 {
+                way.untold += ticks;
+            } else if ticks != 0 {
+                way.before += ticks;
+                way.held.push((j.name, if j.put_by == 0 { 0 } else { k.name }, ticks));
+            }
+            on = before;
+        }
     }
 
     /// How long, from `from` to `to`, jobs of the pool searched for hidden
@@ -674,7 +849,15 @@ mod host {
         // SAFETY: the thunk's registers; a job the pool is about to call.
         unsafe {
             let job = (*regs).rcx as *const usize;
-            if *job == BASE.load(Relaxed) + WRAPPER {
+            let node = *job == BASE.load(Relaxed) + WRAPPER;
+            if crate::pool_queue::armed() {
+                let at = now();
+                let note = crate::pool_queue::TABLE.take(job as usize);
+                slot.came(note.map_or([0; 3], |(put, by)| [put, by, at]));
+                let kind = crate::pool_queue::kind(node, *job.cast::<u8>().add(13));
+                slot.queue.begins(kind, note.map(|(put, _)| at.saturating_sub(put)), at, now);
+            }
+            if node {
                 slot.handed(job as usize, now());
                 return;
             }
@@ -835,16 +1018,18 @@ mod host {
     ///
     /// # Safety
     /// Both are mapped code of at least that length, no thread runs it, no
-    /// code jumps into the bytes rewritten past their first, and those are
-    /// the instructions named below.
+    /// code jumps into the bytes rewritten past their first, and those are:
+    /// at the first, three bytes of whole instructions that run anywhere,
+    /// then a call through the word `rbx` has the address of; at the second,
+    /// four such bytes, then a call through the word 80 bytes past it.
     pub(super) unsafe fn put(at: [usize; 2], expected: [Hashed; 2]) -> anyhow::Result<()> {
         use crate::callhook::{call_for, patch_bytes};
         // SAFETY: the caller's mapped code.
         let was = unsafe { known(at, expected) }?;
-        // mov rcx, rbx; call [rbx]
+        // (The thunk runs the three bytes itself and goes on, as they stood, to the word at `rbx`.)
         let job = (at[0] + BEFORE, &was[0][BEFORE..][..5]);
         let job_call = call_for(job.0, &job.1[..3], begins, &[0xFF, 0x23])?;
-        // and rcx, -16; call [rbx + 80]: two bytes of nothing, then the call, which ends where it did.
+        // (Four, and the word 80 further. Two bytes of nothing, then the call, which ends where it did.)
         let node = (at[1] + NODE_BEFORE, &was[1][NODE_BEFORE..][..7]);
         let call = call_for(node.0 + 2, &node.1[..4], begins_node, &[0xFF, 0x63, 0x50])?;
         let node_call = [0x66, 0x90, call[0], call[1], call[2], call[3], call[4]];
@@ -869,27 +1054,27 @@ mod host {
             1
         }
 
-        /// The two places in code of ours. The first: seven bytes of nothing;
-        /// `mov rcx, rbx; call [rbx]`; four of nothing. The second:
-        /// `mov rdx, rbx; lea rcx, [rbx + 15]`; `and rcx, -16; call [rbx + 80]`;
-        /// seven of nothing.
-        const JOB_PLACE: [u8; 16] = [0x0F, 0x1F, 0x80, 0, 0, 0, 0, 0x48, 0x89, 0xD9, 0xFF, 0x13, 0x0F, 0x1F, 0x40, 0];
+        /// The two places in code of our own, laid out as the title's are, with other instructions: what is
+        /// called for has its address in `rcx` too ([`round`]). The first: seven bytes of nothing;
+        /// `lea rcx, [rcx]; call [rcx]`; four of nothing. The second: `lea rdx, [rcx]`, four of nothing;
+        /// `lea rcx, [rcx + 32]; call [rdx + 80]`; seven of nothing.
+        const JOB_PLACE: [u8; 16] = [0x0F, 0x1F, 0x80, 0, 0, 0, 0, 0x48, 0x8D, 0x09, 0xFF, 0x11, 0x0F, 0x1F, 0x40, 0];
         const NODE_PLACE: [u8; 21] =
-            [0x48, 0x89, 0xDA, 0x48, 0x8D, 0x4B, 0x0F, 0x48, 0x83, 0xE1, 0xF0, 0xFF, 0x53, 0x50, 0x0F, 0x1F, 0x80, 0, 0, 0, 0];
+            [0x48, 0x8D, 0x11, 0x0F, 0x1F, 0x40, 0, 0x48, 0x8D, 0x49, 0x20, 0xFF, 0x52, 0x50, 0x0F, 0x1F, 0x80, 0, 0, 0, 0];
 
         fn places() -> [Hashed; 2] {
             [Hashed::of(&JOB_PLACE), Hashed::of(&NODE_PLACE)]
         }
 
         /// A function of ours round `place`, with what it was called with in
-        /// `rbx`; the second: where in it the place is.
+        /// `rbx` and `rcx`; the second: where in it the place is.
         fn round(place: &[u8]) -> (Vec<u8>, usize) {
-            // push rbx; sub rsp, 0x20; mov rbx, rcx
-            let mut code = vec![0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCB];
+            // push rbx; sub rsp, 0x30; lea rbx, [rcx]
+            let mut code = vec![0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8D, 0x19];
             let from = code.len();
             code.extend(place);
-            // add rsp, 0x20; pop rbx; ret
-            code.extend([0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3]);
+            // add rsp, 0x30; pop rbx; ret
+            code.extend([0x48, 0x83, 0xC4, 0x30, 0x5B, 0xC3]);
             (code, from)
         }
 
@@ -923,11 +1108,59 @@ mod host {
             assert_eq!((&noted.next[..2], noted.next[2..].iter().sum()), (&[0x1111, 0x2222][..], 0));
         }
 
+        /// Both thunks of `VICTORY_POOL_QUEUE`, on whatever processor this runs: a job put up, left for
+        /// 3 ms and called stood in the queue for as long as the clock says, and what put it is known.
+        #[test]
+        fn a_job_that_stood_in_the_queue_is_timed_through_both_places() {
+            let (code, from) = round(&JOB_PLACE);
+            let at = crate::callhook::place(begins as *const () as usize, &code).unwrap();
+            let node = crate::callhook::place(at, &NODE_PLACE).unwrap();
+            // Of our own: lea rax, [rdx + 0x11223344]; eight of nothing; ret; three of nothing.
+            let putting = [0x48, 0x8D, 0x82, 0x44, 0x33, 0x22, 0x11, 0x0F, 0x1F, 0x40, 0, 0x0F, 0x1F, 0x40, 0, 0xC3, 0x0F, 0x1F, 0];
+            let putting_at = crate::callhook::place(at, &putting).unwrap();
+            let ran = AtomicUsize::new(0);
+            // (Of weight 5.)
+            let job = [job_function as *const () as usize, 5 << 40, 0, 0, &raw const ran as usize];
+            // SAFETY: jobs and code of ours, which no other thread runs.
+            let (run, up) = unsafe {
+                let run: unsafe extern "C" fn(*const usize) -> u8 = std::mem::transmute(at);
+                let up: unsafe extern "C" fn(usize, *const usize) -> usize = std::mem::transmute(putting_at);
+                let _ = POOL.set(&TABLE);
+                put([at + from, node], places()).unwrap();
+                crate::pool_queue::note_ours(putting_at, &putting);
+                (run, up)
+            };
+            // SAFETY: as above.
+            unsafe {
+                // Not put up first: it did not stand in the queue. (And this thread has its slot from here on.)
+                assert_eq!(run(job.as_ptr()), 1);
+                let slot = &pool().unwrap().slots()[mine().unwrap()];
+                let before = slot.queue.read();
+                assert_eq!((before.straight(), before.puts()), (1, 0));
+                let clock = std::time::Instant::now();
+                let t0 = now();
+                assert_eq!(up(0, job.as_ptr()), job.as_ptr() as usize + 0x1122_3344);
+                let t1 = now();
+                while clock.elapsed() < std::time::Duration::from_millis(3) {
+                    std::hint::spin_loop();
+                }
+                let t2 = now();
+                assert_eq!(run(job.as_ptr()), 1);
+                let t3 = now();
+                let read = slot.queue.read();
+                let stood = (0..=crate::pool_queue::UNDER_US.len()).map(|time| read.stood(2, time)).fold([0, 0], |a, b| [a[0] + b[0], a[1] + b[1]]);
+                println!("one job stood {} ticks in the queue; by the test's own looks {} to {}", stood[1], t2 - t1, t3 - t0);
+                assert_eq!((read.puts(), read.straight(), stood[0]), (1, 1, 1));
+                assert!(stood[1] > 0 && (t2 - t1..=t3 - t0).contains(&stood[1]), "{stood:?}");
+            }
+            assert_eq!(ran.load(Relaxed), job.as_ptr() as usize);
+        }
+
         #[test]
         fn a_node_called_through_the_rewritten_place_runs_as_before_and_is_noted() {
             #[repr(C, align(16))]
             struct Node([usize; 32]);
-            /// Gets the node's own words, 16 aligned, and the node; says what it got.
+            /// Gets the node's words from the fourth on, and the node; says what it got.
             unsafe extern "C" fn function(words: *const usize, node: *const usize) -> u8 {
                 // SAFETY: the test's node; its last word is the test's.
                 unsafe { (*node.add(17) as *const [AtomicUsize; 2]).as_ref().unwrap() }
@@ -954,7 +1187,7 @@ mod host {
                 *node.add(18) = after.as_ptr() as usize;
                 *node.add(19) = 2;
             }
-            let ran = |want: usize| assert_eq!([got[0].swap(0, Relaxed), got[1].swap(0, Relaxed)], [want, want]);
+            let ran = |want: usize| assert_eq!([got[0].swap(0, Relaxed), got[1].swap(0, Relaxed)], [want + 32, want]);
             // SAFETY: a node of ours, code of ours that no other thread runs.
             unsafe {
                 assert_eq!(run(node), 1);
@@ -1096,7 +1329,7 @@ mod host {
                 assert!(bytes.is(at(place, bytes.len())), "+{place:#x}");
             }
             assert_eq!(at(NO_JOB_RETURN - 5, 1), [0xE8]);
-            // mov r9, rcx; add rcx, -104
+            // (Its taking of the one address for the other.)
             assert!(Hashed::new(7, "e79788892fcaeff4").is(at(WRAPPER + 4, 7)));
         }
 
@@ -1299,6 +1532,72 @@ mod tests {
         assert_eq!(p.searching(1020, to), [(SEARCHES - 1) * 10, (SEARCHES - 1) * 10, 0]);
     }
 
+    /// The way back from a signal: what stood in the queue, what was not put
+    /// there yet, and what is not known add up with the jobs to the wait.
+    #[test]
+    fn the_way_back_tells_the_queue_from_what_came_before_it() {
+        let p = pool(3);
+        let [a, b, c] = [0, 1, 2].map(|i| &p.slots()[i]);
+        // One that ran as the wait (from 100) began, on to 300; what waits for it is put at 350, taken at 420.
+        a.begins(0xA, 1, &[0xB], 1, 50);
+        a.waits(true, 300);
+        // (Put there by the thread that ran it, after its end.)
+        b.came([350, a.runs(0), 420]);
+        b.begins(0xB, 2, &[0xF], 1, 425);
+        b.waits(true, 500);
+        // A node put before that one's end was noted, then one its loop went on to, which signals at 700.
+        c.came([490, b.runs(1), 560]);
+        c.handed(0xF, 560);
+        c.begins_node(0xF, 3, &[], 0, 565);
+        c.begins_node(0x71, 4, &[], 0, 600);
+        let way = p.way([2, 1], 100, 700).unwrap();
+        let parts = [way.ran, way.before, way.queued, way.taken, way.untold, way.lost];
+        assert_eq!(parts, [100 + 35 + 65 + 200, 50, 70 + 70, 5 + 5, 0, 0]);
+        assert_eq!((parts.iter().sum::<u64>(), way.jobs, way.held), (600, 4, vec![(2, 1, 50)]));
+        assert_eq!(way.guessed, 0);
+        // One with no note after what its thread did not run: found by its dependents alone. And one whose own before is not found.
+        b.begins(0x20, 5, &[0x21], 1, 1000);
+        b.waits(true, 1100);
+        a.begins(0x21, 6, &[], 0, 1130);
+        let way = p.way([0, 1], 900, 1150).unwrap();
+        assert_eq!([way.ran, way.before, way.queued, way.taken, way.untold, way.lost], [120, 0, 0, 0, 30, 100]);
+        assert_eq!(way.guessed, 230);
+        assert_eq!(p.way([0, 77], 900, 1150), None);
+    }
+
+    /// Of two jobs that name the same dependent the way goes by the one that
+    /// put it into the queue, though the other ended later; and one with no
+    /// note goes to the one before it on its thread that released it.
+    #[test]
+    fn the_way_back_goes_by_what_put_the_job_there() {
+        let p = pool(3);
+        let [a, b, c] = [0, 1, 2].map(|i| &p.slots()[i]);
+        a.begins(0xA, 1, &[0xF], 1, 0);
+        b.begins(0xB, 2, &[0xF], 1, 10);
+        let by = a.runs(0);
+        a.waits(true, 205);
+        b.waits(true, 290);
+        c.came([200, by, 300]);
+        c.begins(0xF, 3, &[0x10], 1, 300);
+        c.begins(0x10, 4, &[], 0, 340);
+        let way = p.way([2, 1], 50, 400).unwrap();
+        assert_eq!([way.ran, way.before, way.queued, way.taken, way.untold, way.lost], [100 + 150, 0, 100, 0, 0, 0]);
+        assert_eq!((way.guessed, way.jobs), (0, 3));
+        // The putter's note is no longer kept, or it was put by another thread: by the ties, and told.
+        for by in [a.runs(0) + 5, 0] {
+            c.came([500, by, 520]);
+            c.begins(0xF, 3, &[], 0, 520);
+            let way = p.way([2, c.jobs()[0] - 1], 250, 600).unwrap();
+            assert_eq!([way.ran, way.before, way.queued, way.untold, way.lost], [80 + 40, 210, 20, 0, 0], "{by}");
+            assert_eq!(way.guessed, 250);
+        }
+        // More dependents than are kept: the one before it on its thread is taken at its word.
+        a.begins(0x30, 5, &[1; NEXT], NEXT + 1, 1000);
+        a.begins(0x99, 6, &[], 0, 1100);
+        let way = p.way([0, 2], 1000, 1200).unwrap();
+        assert_eq!((way.ran, way.guessed, way.jobs), (200, 0, 2));
+    }
+
     /// Only the newest jobs are kept, and the threads past the last slot are counted.
     #[test]
     fn the_ring_and_the_slots_have_their_ends() {
@@ -1308,14 +1607,17 @@ mod tests {
         let s = &p.slots()[0];
         (1..=300).for_each(|n| s.begins(n, n, &[], 0, n as u64 * 10));
         let names: Vec<_> = s.last().map(|j| j.name).collect();
-        assert_eq!(names, (302 - RING as usize..=300).rev().collect::<Vec<_>>());
+        assert_eq!(names, (302 - LOOK as usize..=300).rev().collect::<Vec<_>>());
+        (301..=600).for_each(|n| s.begins(n, n, &[], 0, n as u64 * 10));
+        let names: Vec<_> = s.newest(RING - 1).map(|j| j.name).collect();
+        assert_eq!(names, (602 - RING as usize..=600).rev().collect::<Vec<_>>());
     }
 
     /// Behind as many short nodes as are kept the long one is found; behind
     /// one more it is written over, and the answer says it may not be whole.
     #[test]
     fn a_long_chain_is_followed_to_the_end_of_what_is_kept() {
-        for (short_ones, name, gap) in [(20, 1, false), (RING - 2, 1, false), (RING - 1, 2, true)] {
+        for (short_ones, name, gap) in [(20, 1, false), (LOOK - 2, 1, false), (LOOK - 1, 2, true)] {
             let p = pool(1);
             let s = &p.slots()[0];
             s.handed(0xF, 0);

@@ -36,14 +36,14 @@ fetched = []
 
 def fetch_json(url):
     # (curl, which goes by the system's certificates; Python's own list may lack them.)
-    return json.loads(subprocess.check_output(["curl", "-fsSL", "--retry", "3", "--max-time", "120", url]))
+    return json.loads(subprocess.check_output(["curl", "-q", "-fsSL", "--retry", "3", "--max-time", "120", url]))
 
 def download(payload, dst):
     """One payload of the manifest, compared with the manifest's SHA-256."""
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if not os.path.exists(dst):
         print(f"downloading {os.path.basename(dst)} ...")
-        subprocess.check_call(["curl", "-fsSL", "--retry", "3", "-o", dst + ".part", payload["url"]])
+        subprocess.check_call(["curl", "-q", "-fsSL", "--retry", "3", "-o", dst + ".part", payload["url"]])
         os.replace(dst + ".part", dst)
     want = (payload.get("sha256") or "").lower()
     if not want:

@@ -143,6 +143,28 @@ static OPUS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 /// The streams the packets were of, a bit each (a title may ask for 500; two connections' streams of one number are one here).
 static OPUS_STREAMS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 
+/// Of the packets timed on a core too ([`opus_on_core`]), for one channel and for two: how many, and their nanoseconds by the
+/// clock and on a core.
+static OPUS_CORE: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// (A prime: a mix's voices come by turns.)
+const OPUS_CORE_EVERY: u64 = 61;
+
+/// Whether the packet about to be decoded is one to time on a core too.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn opus_core_turn() -> bool {
+    static TURN: AtomicU64 = AtomicU64::new(0);
+    TURN.fetch_add(1, Relaxed).is_multiple_of(OPUS_CORE_EVERY)
+}
+
+/// Such a packet, for `channels`, took `clock`, and `core` nanoseconds of its thread on a core.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn opus_on_core(channels: usize, clock: Duration, core: u64) {
+    let at = 3 * usize::from(channels == 2);
+    for (count, n) in OPUS_CORE[at..at + 3].iter().zip([1, clock.as_nanos() as u64, core]) {
+        count.fetch_add(n, Relaxed);
+    }
+}
+
 /// A packet of `stream` that gave `frames` samples for each channel in `took`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn opus_packet(stream: u32, failed: bool, frames: u32, took: Duration) {
@@ -155,7 +177,8 @@ pub(crate) fn opus_packet(stream: u32, failed: bool, frames: u32, took: Duration
     }
     if let Some(seconds) = due(&SINCE, LINE_EVERY) {
         let streams = OPUS_STREAMS.iter().map(|w| w.swap(0, Relaxed).count_ones()).sum();
-        tracing::info!("{}", opus_words(std::array::from_fn(|i| OPUS[i].swap(0, Relaxed)), streams, seconds));
+        let core = std::array::from_fn(|i| OPUS_CORE[i].swap(0, Relaxed));
+        tracing::info!("{}{}", opus_words(std::array::from_fn(|i| OPUS[i].swap(0, Relaxed)), streams, seconds), opus_core_words(core));
     }
 }
 
@@ -167,6 +190,18 @@ fn opus_words([packets, failed, frames, ns]: [u64; 4], streams: u32, seconds: f6
         per(frames) / 48_000.0,
         per(packets),
         per(ns) / 1e6,
+    )
+}
+
+fn opus_core_words([one, one_clock, one_core, two, two_clock, two_core]: [u64; 6]) -> String {
+    let us = |ns: u64, n: u64| ns as f64 / n.max(1) as f64 / 1e3;
+    format!(
+        " by the clock; one packet in {OPUS_CORE_EVERY} was timed on a core too, each: mono {:.1} us by the clock, {:.1} on a core ({one}), \
+         stereo {:.1} and {:.1} ({two})",
+        us(one_clock, one),
+        us(one_core, one),
+        us(two_clock, two),
+        us(two_core, two),
     )
 }
 
@@ -363,6 +398,10 @@ mod tests {
             xma_words([40, 3, 2, 1, 0], 5.0),
             "XMA inputs (VICTORY_AUDIO_COUNT, 5.0 s): ended 40, within a frame 3; the next one opened with the frame's rest 2 (each a \
              frame lost, 512 samples), did not 1; first packet with no frame 0"
+        );
+        assert_eq!(
+            opus_core_words([2, 60_000, 30_000, 1, 40_000, 25_000]),
+            " by the clock; one packet in 61 was timed on a core too, each: mono 30.0 us by the clock, 15.0 on a core (2), stereo 40.0 and 25.0 (1)"
         );
         assert_eq!(
             opus_words([500, 1, 480_000, 250_000_000], 7, 5.0),

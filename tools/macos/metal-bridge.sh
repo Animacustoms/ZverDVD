@@ -50,17 +50,23 @@ cat <<'OBJC'
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #include <sys/stat.h>
+#include <sys/mount.h>
+#include <fcntl.h>
+#include <errno.h>
+#include <signal.h>
 #import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <ImageIO/ImageIO.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <math.h>
+#include <IOKit/IOKitLib.h>
 #include <stdlib.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <mach/mach_vm.h>
 #include <malloc/malloc.h>
+#include <objc/message.h>
 #include <objc/runtime.h>
 #include <libproc.h>
 #include <os/lock.h>
@@ -193,7 +199,7 @@ static void fast_cores(void)
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 63
+#define ABI 68
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -218,6 +224,10 @@ static int lg_on(void)
 static inline void lg_mark(void) { if (lg_on()) atomic_fetch_add_explicit(&lg_seq, 1, memory_order_relaxed); }
 static inline void lg_add(int k, id<MTLResource> r) { if (r) atomic_fetch_add_explicit(&lg_v[k], r.allocatedSize, memory_order_relaxed); }
 static inline void lg_sub(int k, id<MTLResource> r) { if (r) atomic_fetch_sub_explicit(&lg_v[k], r.allocatedSize, memory_order_relaxed); }
+// VICTORY_METAL4_CMD (metal-bridge-m4.sh): a buffer or texture of our own into the residency set; `own_left`, out of it; `own_once`,
+// into it for the command buffer being encoded. Nothing without the switch.
+static void own_resident(id<MTLAllocation> a);
+static void own_once(id<MTLAllocation> a);
 // A buffer of the bridge's own, counted under kind `k`.
 static id<MTLBuffer> lg_buffer(int k, NSUInteger len, MTLResourceOptions o)
 {
@@ -225,6 +235,7 @@ static id<MTLBuffer> lg_buffer(int k, NSUInteger len, MTLResourceOptions o)
     id<MTLBuffer> b = [device newBufferWithLength:len options:o];
     lg_mark();
     lg_add(k, b);
+    own_resident(b);
     return b;
 }
 // The process's memory as the kernel counts it (TASK_VM_INFO) and the device's allocated size, at one moment.
@@ -283,6 +294,61 @@ static id<MTLFence> gfence;
 // encoder waits only for an armed one. All of it under the submit lock.
 static id<MTLFence> pfence[2];
 static int pfence_armed[2];
+// VICTORY_METAL_COMPUTE_APART (victory-gpu `metal::apart`; K_CHAIN, ABI 64): the title's compute queues' work in a chain
+// of its own, with this fence in place of `fence`. A chain mask says whose work an encoder is: 1 all but those queues'
+// (`fence`, and `gfence` with it), 2 theirs (`cfence`), 3 ours that either may read or write: it waits for and updates
+// both. An encoder waits for its own chain's fence, and for the other's too where the title said so (`cqa_need`, by chain: the
+// next encoder of the chain; it goes over from one command buffer to the next). Until the first K_CHAIN (`cqa_on` 0)
+// everything is mask 1 and nothing below does anything.
+// A serial still means that all work up to it is done: a command buffer in which nothing waited for a chain
+// that an earlier, unfinished one has work of (`cqa_last`: the serial of the last) ends with an encoder that does
+// (`cqa_close`), and which updates nothing: the work after it does not wait for that chain by it.
+// All under the submit lock.
+static id<MTLFence> cfence;
+static int cqa_on, cqa_need[2];
+static u64 cqa_last[2];
+static id<MTLBuffer> cqa_word; // what the encoders that only wait write (an encoder with no command might be left out)
+enum { CQA_TURNS, CQA_ENC_G, CQA_ENC_C, CQA_ENC_BOTH, CQA_JOIN_G, CQA_JOIN_C, CQA_CLOSE, CQA_CB, CQA_CB_BOTH, CQA_OURS, CQA_COUNTS };
+static u64 cqa_n[CQA_COUNTS];
+static int cqa_counts = 1; // whether the command buffer being encoded is of half B (VICTORY_METAL_AB=apart): only those are counted
+#define CQA_N(i_) do { if (cqa_counts) cqa_n[i_]++; } while (0)
+static _Atomic u64 cqa_frames[2]; // presents, by half of VICTORY_METAL_AB=apart (all in the second without it)
+// Whether a serial was called finished before one below it: each finished command buffer's end against those of the 64 before.
+static _Atomic u64 cqa_early;
+static void cqa_done(u64 serial, double end)
+{
+    static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
+    static struct { u64 serial; double end; } was[64];
+    static unsigned at;
+    os_unfair_lock_lock(&lock);
+    for (int i = 0; i < 64; i++)
+        // (0.05 ms: two that end together may be given their ends in either order.)
+        if (was[i].serial && (was[i].serial < serial ? was[i].end > end + 5e-5 : was[i].serial > serial && end > was[i].end + 5e-5)) atomic_fetch_add(&cqa_early, 1);
+    was[at].serial = serial;
+    was[at++ % 64].end = end;
+    at %= 64;
+    os_unfair_lock_unlock(&lock);
+}
+// An encoder of chain `mask` opens: whether it waits for the other chain's fence too.
+static int cqa_open(int mask)
+{
+    if (!cqa_on) return 0;
+    const int also = mask == 3 || cqa_need[mask == 2];
+    // (`CQA_OURS`: encoders of ours right after each other are one place where the chains meet.)
+    static int before;
+    if (mask == 3 && before != 3) CQA_N(CQA_OURS);
+    before = mask;
+    CQA_N(mask == 3 ? CQA_ENC_BOTH : mask == 2 ? CQA_ENC_C : CQA_ENC_G);
+    if (mask != 3 && also) CQA_N(mask == 2 ? CQA_JOIN_C : CQA_JOIN_G);
+    if (mask & 1) cqa_need[0] = 0;
+    if (mask & 2) cqa_need[1] = 0;
+    return also;
+}
+// Work of ours outside `submit` that reads what either chain wrote: behind both.
+#define CQA_WAIT(enc_) do { if (cqa_on) [(enc_) waitForFence:cfence]; } while (0)
+#define CQA_WAIT_FRAGMENT(enc_) do { if (cqa_on) [(enc_) waitForFence:cfence beforeStages:MTLRenderStageFragment]; } while (0)
+// It updated `fence` in a command buffer with no serial: the next serial is to be behind it.
+#define CQA_UNNUMBERED() do { if (cqa_on) cqa_last[0] = last_serial + 1; } while (0)
 static u64 pull_seq;
 static id<MTLResidencySet> residency;
 static os_unfair_lock residency_lock = OS_UNFAIR_LOCK_INIT;
@@ -305,6 +371,49 @@ static int res_batch(void) { static int on = -1; if (on < 0) { const char *v = g
 static int detach_on(void);
 static void keep_resident(void);
 static void retire(id object);
+// VICTORY_METAL4_CMD (metal-bridge-m4.sh): the order between the two queues; both do nothing without it. Under submit_lock.
+static void m4_to_m3(id<MTLCommandBuffer> c);   // a command buffer of `queue`, before its first encoder
+// And right before its commit: what it is (enum M4_FELL_..., `what`), for with VICTORY_METAL4_CMD=1 it is one that was to go to Metal 4.
+enum { M4_FELL_LEFT, M4_FELL_FX, M4_FELL_PRESENT, M4_FELL_GENERATOR, M4_FELL_OTHER, M4_FELLS };
+static void m4_from_m3(id<MTLCommandBuffer> c, int kind, const char *what);
+// A command buffer of Metal 4's that answers Metal 3's calls (nil: Metal 3 it is), of the title's or one of ours of a kind above;
+// whether it can be sent; it is not sent (`again`: the caller encodes it on Metal 3, or leaves it out).
+static id m4_commands(void);
+static id m4_own_commands(int kind);
+static int m4_good(id c);
+static void m4_drop(id c, int again);
+// VICTORY_METAL4_EARLY: whether what is encoded is to be sent at this pass; it is sent (0: nothing more can be encoded); how often it
+// was; the rest of one sent in part is left out.
+static int m4_early_due(id c, u64 at, u64 words);
+static int m4_early(id c);
+static int m4_early_cuts(id c);
+static void m4_cut_off(id c, u64 at, u64 words);
+static void m4_early_counts(u64 n[2]); // since the start: the cuts, and the tails left out
+// VICTORY_METAL_WAKE, at the start of `submit`, and where a submission of the title's begins; for a test: small ones sent, submissions begun after a pause, those of them begun, calls, whether it is on.
+static void wk_begin(void);
+static void wk_soon(void);
+static _Atomic u64 m4_alloc_bytes; // what Metal 4's command allocators of the title's work hold, as each was before its last use (VICTORY_METAL_FRAME_COSTS=1; else 0)
+static void wk_counts(u64 n[5]);
+static const char *ab_name(void);
+static int ab_for(const char *name);
+// The frame generator's: MetalFX's frame interpolator of Metal 4's kind (whether it is to be used; one made, or nil; why not; encoded
+// into the open command buffer of Metal 4's), and with VICTORY_FRAMEGEN_READY a command buffer for one picture on a queue of its
+// thread's own (nil: Metal 3 it is; whether it can be sent; it is not sent). One replaced that Metal 3 would keep by itself.
+static int m4_fi_on(void);
+static id m4_fi_made(id description);
+static void m4_fi_refused(const char *why);
+static const char *m4_fi_reason(void);
+static void m4_fi_encode(id interpolator, id<MTLFence> f);
+static id m4_picture_commands(void);
+static int m4_picture_good(id c);
+static void m4_picture_drop(id c);
+static void own_replaced(id a);
+static void m4_let_go(id object); // it is to be released once the GPU is past it: a present may read it, on another queue
+static void m4_frame(void); // at each present asked for: whether the frame before it was Metal 4's alone
+static void m4_total(void); // at the end of the process: how many were, and what fell back to Metal 3
+static void m4_watch(void);
+static void m4_init(void);
+static void own_left(id a);
 // Metal IR (converted MTLLibrary + reflection) and MTLBinaryArchive disk cache.
 static NSString *ir_cache_dir;
 static NSString *archive_path;
@@ -381,6 +490,13 @@ static NSArray *arc_all;
 static NSString *arc_root;
 static NSMutableArray *arc_pending, *arc_seg_list;
 static int arc_new_segment(void);
+// The pre-build before the game (`victory translate --cache --pipelines`, entry `archive_batch`): 1, the archive is saved
+// when it asks and at no other time; 2, pipelines are looked for and none is added. 0 in the game: all is as it was.
+static int arc_batch;
+// The pre-build's: adds a failed save let go that the new segment did not take again. What is saved then lacks them.
+static int arc_batch_short;
+// Of this thread's pipelines since it last asked: found, not found, added, not taken, with no fragment stage.
+static __thread u64 arc_mine[5];
 static void arc_say(int now);
 static void save_archive_at_exit(void);
 // archives opened: begin (tools/macos/tests/archive-threads.sh takes this part)
@@ -457,6 +573,8 @@ static void arc_open_all(NSArray *files, NSString *root, int threads, NSMutableA
                          (now_ns() - began) / 1e9, started + 1);
 }
 // archives opened: end
+static void sf_start(NSString *dir); // VICTORY_METAL_IR_MAPPED, beside convert_as
+
 static void init_cache(void)
 {
     for (gpu_family = 1010; gpu_family > 1001 && ![device supportsFamily:(MTLGPUFamily)gpu_family]; gpu_family--) {}
@@ -484,6 +602,7 @@ static void init_cache(void)
         ir_cache_dir = nil;
         return;
     }
+    sf_start(ir_cache_dir);
     archive_save_queue = dispatch_queue_create("victory.metal.archive_save", DISPATCH_QUEUE_SERIAL);
     // Segments: every pipelines*.metallib of the folder is looked in, none is written again; this run's adds
     // go to new ones (arc_new_segment). One archive saved over and over lost all it held at a failed save
@@ -511,6 +630,96 @@ static _Atomic u64 arc_n[7], arc_said; // hits, misses, added, add failed, saved
 static int arc_exiting;
 static char arc_add_err[400], arc_save_err[400];
 static os_unfair_lock arc_err_lock = OS_UNFAIR_LOCK_INIT;
+// archiver's folders: begin
+// macOS packs an archive in a folder of its own, gpuarchiver-<six digits of hex> in the user's cache folder for this
+// program, and leaves it there with all that is in the archive (on the owner's Mac 921 of them in four days, 4.6 GB, none
+// read again after its save). The pre-build takes its own away, and no other. The folder is made in
+// an add or in the save (macOS 27.3): the one that is there behind the save and was not before the archive's first add is
+// ours. None or more than one: not known, and what is not known stays, as does that of a save that failed.
+// Any program of this Wine's has the same place, the title's run too. Test: tools/macos/tests/archiver-folders.sh.
+static NSString *arc_scratch_root(void)
+{
+    char cache[1024];
+    // (A program with no identifier has its folders in a heap with all others such: nothing is looked for there.)
+    NSString *id = NSBundle.mainBundle.bundleIdentifier;
+    const size_t n = confstr(_CS_DARWIN_USER_CACHE_DIR, cache, sizeof cache);
+    if (!n || n > sizeof cache || !id.length || [id containsString:@"/"] || [id hasPrefix:@"."]) return nil;
+    return [[@(cache) stringByAppendingPathComponent:id] stringByAppendingPathComponent:@"com.apple.gpuarchiver"];
+}
+static int arc_scratch_name(NSString *name)
+{
+    const char *c = name.UTF8String;
+    return c && !strncmp(c, "gpuarchiver-", 12) && strlen(c) == 18 && strspn(c + 12, "0123456789abcdef") == 6;
+}
+// A folder of this user's, and no link to one.
+static int arc_scratch_own(NSString *folder)
+{
+    struct stat st;
+    return folder && !lstat(folder.fileSystemRepresentation, &st) && S_ISDIR(st.st_mode) && st.st_uid == getuid();
+}
+static NSSet *arc_scratch_now(NSString *root)
+{
+    NSMutableSet *all = [NSMutableSet new];
+    for (NSString *f in arc_scratch_own(root) ? [[NSFileManager defaultManager] contentsOfDirectoryAtPath:root error:nil] : nil)
+        if (arc_scratch_name(f)) [all addObject:f];
+    return all;
+}
+// The one that is there now and is not in `before`; how many such to `n`.
+static NSString *arc_scratch_new(NSString *root, NSSet *before, int *n)
+{
+    NSMutableSet *now = [arc_scratch_now(root) mutableCopy];
+    [now minusSet:before];
+    *n = (int)now.count;
+    return now.count == 1 ? now.anyObject : nil;
+}
+// Takes the folder `name` of `root` away, if it is one and its newest file was written at `since` or later: whether it did.
+static int arc_scratch_remove(NSString *root, NSString *name, double since)
+{
+    if (!name || !arc_scratch_name(name) || !arc_scratch_own(root)) return 0;
+    NSString *folder = [root stringByAppendingPathComponent:name];
+    if (!arc_scratch_own(folder)) return 0;
+    double newest = 0;
+    struct stat st;
+    for (NSString *f in [[NSFileManager defaultManager] enumeratorAtPath:folder])
+        if (!lstat([folder stringByAppendingPathComponent:f].fileSystemRepresentation, &st) && S_ISREG(st.st_mode))
+            newest = MAX(newest, (double)st.st_mtimespec.tv_sec + st.st_mtimespec.tv_nsec / 1e9);
+    return newest > 0 && newest >= since && [[NSFileManager defaultManager] removeItemAtPath:folder error:nil];
+}
+// archiver's folders: end
+// The pre-build's segment (under the archive's lock, as all adds are): the folders there were before its first add, and when.
+static NSSet *arc_seg_before;
+static NSString *arc_seg_folder; // its own, known from its save on
+static double arc_seg_since;
+static NSMutableArray *arc_scratch_due; // of the segments on the disk: name (or null) and time, by twos
+// Every add of the archive's goes through here.
+static BOOL arc_put(id d, NSError **e)
+{
+    if (arc_batch == 1 && !arc_seg_before) {
+        // (A second less: a disk may keep whole seconds.)
+        arc_seg_since = (double)time(NULL) - 1;
+        NSString *root = arc_scratch_root();
+        arc_seg_before = root ? arc_scratch_now(root) : [NSSet set];
+    }
+    if ([d isKindOfClass:[MTLComputePipelineDescriptor class]]) return [binary_archive addComputePipelineFunctionsWithDescriptor:d error:e];
+    if ([d isKindOfClass:[MTLRenderPipelineDescriptor class]]) return [binary_archive addRenderPipelineFunctionsWithDescriptor:d error:e];
+    return [binary_archive addMeshRenderPipelineFunctionsWithDescriptor:d error:e];
+}
+// The pre-build's segments that were saved and let go: their folders.
+static void arc_scratch_saved(void)
+{
+    static int gone, left;
+    pthread_rwlock_wrlock(&archive_lock);
+    NSArray *due = arc_scratch_due;
+    arc_scratch_due = nil;
+    pthread_rwlock_unlock(&archive_lock);
+    for (NSUInteger i = 0; i + 1 < due.count; i += 2) {
+        NSString *name = [due[i] isKindOfClass:[NSString class]] ? due[i] : nil;
+        const int did = arc_scratch_remove(arc_scratch_root(), name, [due[i + 1] doubleValue]);
+        if (did) gone++; else left++;
+        fprintf(stderr, "victory_metal: pre-build: macOS's own folders of the archives saved: %d taken away, %d left (the last: %s)\n", gone, left,
+                did ? "taken away" : name ? "not as it was, or not to be taken away" : "which is ours is not known");
+    }
+}
 // A new archive for the adds from here on (under the archive's lock, or at the start), with a file of its own.
 static int arc_new_segment(void)
 {
@@ -524,6 +733,8 @@ static int arc_new_segment(void)
     arc_seg_adds = 0;
     arc_seg_draws = 0;
     arc_seg_list = [NSMutableArray new];
+    arc_seg_before = nil;
+    arc_seg_folder = nil;
     return 1;
 }
 static void arc_say(int now)
@@ -542,6 +753,7 @@ static void arc_say(int now)
 static void arc_note(int i, NSError *e)
 {
     atomic_fetch_add(&arc_n[i], 1);
+    if (arc_batch && i < 4) arc_mine[i]++;
     char *to = i == 3 ? arc_add_err : i == 5 ? arc_save_err : NULL;
     if (to && e) {
         os_unfair_lock_lock(&arc_err_lock);
@@ -549,6 +761,28 @@ static void arc_note(int i, NSError *e)
         os_unfair_lock_unlock(&arc_err_lock);
     }
     if (i < 4) arc_say(0);
+}
+
+// The pre-build's save (under the archive's lock): `tmp` takes the segment's place on the disk, is opened again from
+// there, and that one is looked in from here on in place of the segment in memory: what is counted as saved was read back,
+// and the archive's bytes are the file's, not this process's. 0: it was not, and no file is left.
+static NSString *arc_batch_file; // the last one saved
+static int arc_batch_place(NSString *tmp, NSError **err)
+{
+    const int f = open(tmp.UTF8String, O_RDONLY);
+    // (To the disk itself: the marks written behind it must not outlive it. A volume that cannot has fsync.)
+    if (f >= 0) { if (fcntl(f, F_FULLFSYNC)) fsync(f); close(f); }
+    if (rename(tmp.UTF8String, archive_path.UTF8String)) return 0;
+    MTLBinaryArchiveDescriptor *bd = [MTLBinaryArchiveDescriptor new];
+    bd.url = [NSURL fileURLWithPath:archive_path];
+    id<MTLBinaryArchive> back = [device newBinaryArchiveWithDescriptor:bd error:err];
+    if (!back) { unlink(archive_path.UTF8String); return 0; }
+    NSMutableArray *all = [arc_all mutableCopy];
+    [all removeObjectIdenticalTo:binary_archive];
+    [all addObject:back];
+    arc_all = all;
+    arc_batch_file = archive_path.lastPathComponent;
+    return 1;
 }
 
 static void save_archive_now(void)
@@ -563,21 +797,35 @@ static void save_archive_now(void)
     if (k > 200) return;
     // Its own name: a save at exit may run beside one of the queue's.
     static _Atomic u64 seq;
-    NSString *tmp = [NSString stringWithFormat:@"%@.tmp.%d.%llu", archive_path, (int)getpid(), atomic_fetch_add(&seq, 1)];
+    // (The pre-build's have a name of their own: those a stopped one left are taken away by the next.)
+    NSString *tmp = [NSString stringWithFormat:@"%@.%@.%d.%llu", archive_path, arc_batch ? @"ahead" : @"tmp", (int)getpid(), atomic_fetch_add(&seq, 1)];
     NSError *err = nil;
     BOOL ok = [binary_archive serializeToURL:[NSURL fileURLWithPath:tmp] error:&err];
-    // VICTORY_METAL_ARCHIVE_FAIL=<n>: the n-th save taken as failed (tools/metal/bridge-archive).
-    static int fails, failn = -1;
-    if (failn < 0) failn = getenv("VICTORY_METAL_ARCHIVE_FAIL") ? atoi(getenv("VICTORY_METAL_ARCHIVE_FAIL")) : 0;
-    if (failn && ++fails == failn) ok = 0;
+    if (ok && arc_batch == 1) {
+        // The folder came with an add, or comes with the save where Metal's own cache had what was added (30 December): the only
+        // new one since the segment began is it. Of two one is another program's, and both stay.
+        int n = 0;
+        NSString *root = arc_seg_before ? arc_scratch_root() : nil;
+        arc_seg_folder = root ? arc_scratch_new(root, arc_seg_before, &n) : nil;
+    }
+    // VICTORY_METAL_ARCHIVE_FAIL=<n> or <n>-<m>: the n-th save, or those from the n-th to the m-th, taken as failed
+    // (tools/metal/bridge-archive).
+    static int fails, failn = -1, failm;
+    if (failn < 0) {
+        const char *v = getenv("VICTORY_METAL_ARCHIVE_FAIL"), *to = v ? strchr(v, '-') : NULL;
+        failm = to ? atoi(to + 1) : v ? atoi(v) : 0;
+        failn = v ? atoi(v) : 0;
+    }
+    if (failn > 0 && ++fails >= failn && fails <= failm) ok = 0;
     u64 size = ok ? [[[NSFileManager defaultManager] attributesOfItemAtPath:tmp error:nil] fileSize] : 0;
     // Smaller than the segment's file: the archive lost what it held; that file stays as it is.
     if (ok && size < arc_size) {
         ok = 0;
         arc_kept++;
     }
+    if (ok && arc_batch) ok = arc_batch_place(tmp, &err);
     if (ok) {
-        rename(tmp.UTF8String, archive_path.UTF8String);
+        if (!arc_batch) rename(tmp.UTF8String, archive_path.UTF8String);
         arc_size = size;
         [arc_pending removeAllObjects];
         // 512 adds (about 120 MB of the game's) or 128 MB a segment: a save stops the builds (the lock) for as
@@ -586,9 +834,14 @@ static void save_archive_now(void)
         // pipeline no. ...", "expecting 'fragment' stage ..."; tools/metal/bridge-archive, 17 December: 180 of
         // the 347 later saves of a segment in the game's logs failed, none of the 227 first ones). Compute
         // pipelines do not.
-        if (arc_seg_draws || arc_seg_adds >= 512 || size >= 128000000ull) {
+        if (arc_batch || arc_seg_draws || arc_seg_adds >= 512 || size >= 128000000ull) {
+            NSArray *due = arc_batch ? @[arc_seg_folder ?: (id)NSNull.null, @(arc_seg_since)] : nil;
             arc_run_done += size;
-            arc_new_segment();
+            // (With no new segment the adds go on into this one: its folder is needed.)
+            if (arc_new_segment() && due) {
+                if (!arc_scratch_due) arc_scratch_due = [NSMutableArray new];
+                [arc_scratch_due addObjectsFromArray:due];
+            }
         }
     } else {
         unlink(tmp.UTF8String);
@@ -605,11 +858,20 @@ static void save_archive_now(void)
         // A failed save leaves the archive without what it held: the adds since the last good save go
         // again into a new segment, to be saved at the next save.
         arc_run_done += arc_size;
+        if (arc_batch) { // (nothing is to be found in one that is on no disk)
+            NSMutableArray *all = [arc_all mutableCopy];
+            [all removeObjectIdenticalTo:binary_archive];
+            arc_all = all;
+        }
         if (arc_new_segment() && arc_pending.count) {
+            // VICTORY_METAL_ARCHIVE_REFUSE=<n>: the pre-build's n-th add of these taken as refused (tools/metal/bridge-archive).
+            static int agains;
+            const char *refuse = arc_batch ? getenv("VICTORY_METAL_ARCHIVE_REFUSE") : NULL;
             for (id d in arc_pending) {
-                if ([d isKindOfClass:[MTLComputePipelineDescriptor class]]) [binary_archive addComputePipelineFunctionsWithDescriptor:d error:nil];
-                else if ([d isKindOfClass:[MTLRenderPipelineDescriptor class]]) [binary_archive addRenderPipelineFunctionsWithDescriptor:d error:nil];
-                else [binary_archive addMeshRenderPipelineFunctionsWithDescriptor:d error:nil];
+                BOOL took;
+                if (refuse && ++agains == atoi(refuse)) took = NO;
+                else took = arc_put(d, nil);
+                if (arc_batch && !took) arc_batch_short++;
                 arc_seg_draws |= ![d isKindOfClass:[MTLComputePipelineDescriptor class]];
             }
             atomic_fetch_add(&archive_dirty_count, arc_pending.count);
@@ -644,10 +906,96 @@ static void arc_added(BOOL ok, NSError *e, id d)
     mark_archive_dirty();
 }
 
+// 50 (the pre-build of `victory translate --cache --pipelines`; ABI 67; the game never calls it). `op` 1: it begins; `n[0]`
+// 1: look only, add nothing. `ok`: there is an archive; `n`: free bytes of its disk, bytes of the Mac's memory, archives
+// opened, their bytes; `text`: the archive's folder, and behind a line's end what the pipelines made here hang on: the
+// system's build, the folder's name (the GPU's family and the converter's flags), this library's bytes and the converter's.
+// 2: all added so far is saved now, by the calling thread; no pipeline may be in the making. `ok`: all of it is on the disk
+// and was opened from there (or there was nothing); `n`: free bytes, archives saved by this process, saves that failed;
+// `text`: the file it went to, empty if nothing was added. What two saves would not take is let go: the game makes it.
+// Not `ok` either if the first failed and the second lacks a pipeline the new segment did not take again: which one is not
+// said, so none may be marked; those that are in the file are found there by the next pre-build.
+// 3: `n`: the calling thread's `arc_mine` since it last asked.
+struct archive_args { u64 op, ok, n[5]; char text[1280]; };
+static int use_binary_archive(void);
+static u64 arc_free(void)
+{
+    struct statfs f;
+    return arc_root && !statfs(arc_root.UTF8String, &f) ? (u64)f.f_bavail * f.f_bsize : 0;
+}
+static NSString *arc_file_hash(const char *path)
+{
+    NSData *d = path ? [NSData dataWithContentsOfFile:[NSString stringWithUTF8String:path] options:NSDataReadingMappedIfSafe error:nil] : nil;
+    if (!d) return @"?";
+    unsigned char h[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(d.bytes, (CC_LONG)d.length, h);
+    NSMutableString *hex = [NSMutableString new];
+    for (int i = 0; i < 16; i++) [hex appendFormat:@"%02x", h[i]];
+    return hex;
+}
+static NTSTATUS archive_batch(void *p)
+{
+    struct archive_args *a = p;
+    const u64 op = a->op, look = a->n[0];
+    a->ok = 0;
+    memset(a->n, 0, sizeof a->n);
+    a->text[0] = 0;
+    if (op == 3) {
+        memcpy(a->n, arc_mine, sizeof arc_mine);
+        memset(arc_mine, 0, sizeof arc_mine);
+        a->ok = 1;
+        return 0;
+    }
+    if (!device || !use_binary_archive() || !arc_root) return 0;
+    @autoreleasepool {
+        if (op == 1) {
+            arc_batch = look ? 2 : 1;
+            // What a pre-build that was stopped in a save left: of no process that runs.
+            for (NSString *f in look ? @[] : [[NSFileManager defaultManager] contentsOfDirectoryAtPath:arc_root error:nil]) {
+                const NSRange at = [f rangeOfString:@".metallib.ahead."];
+                const int pid = at.location == NSNotFound ? 0 : [f substringFromIndex:NSMaxRange(at)].intValue;
+                if (pid > 0 && kill(pid, 0) && errno == ESRCH) unlink([arc_root stringByAppendingPathComponent:f].UTF8String);
+            }
+            char build[64] = "?";
+            size_t len = sizeof build;
+            sysctlbyname("kern.osversion", build, &len, NULL, 0);
+            u64 memory = 0;
+            len = sizeof memory;
+            sysctlbyname("hw.memsize", &memory, &len, NULL, 0);
+            Dl_info me = {0};
+            dladdr((const void *)archive_batch, &me);
+            a->n[0] = arc_free(); a->n[1] = memory; a->n[2] = (u64)arc_loaded_n; a->n[3] = arc_loaded;
+            const int k = snprintf(a->text, sizeof a->text, "%s\nmacOS %s, %s, bridge %s, converter %s", arc_root.UTF8String, build,
+                                   arc_root.lastPathComponent.UTF8String, arc_file_hash(me.dli_fname).UTF8String, arc_file_hash(getenv("VICTORY_MSC_LIB")).UTF8String);
+            a->ok = k > 0 && (size_t)k < sizeof a->text;
+        } else if (op == 2 && arc_batch == 1) {
+            arc_batch_file = nil;
+            arc_batch_short = 0;
+            // (A save on the queue asked for before the pre-build began ends first.)
+            if (archive_save_queue) dispatch_sync(archive_save_queue, ^{});
+            for (int k = 0; k < 2 && arc_pending.count; k++) save_archive_now();
+            a->ok = arc_pending.count == 0 && !arc_batch_short;
+            if (arc_pending.count) {
+                [arc_pending removeAllObjects];
+                atomic_store(&archive_dirty_count, 0);
+                NSMutableArray *all = [arc_all mutableCopy];
+                [all removeObjectIdenticalTo:binary_archive];
+                arc_all = all;
+                arc_new_segment();
+            }
+            a->n[0] = arc_free(); a->n[1] = atomic_load(&arc_n[4]); a->n[2] = atomic_load(&arc_n[5]);
+            snprintf(a->text, sizeof a->text, "%s", a->ok && arc_batch_file ? arc_batch_file.UTF8String : "");
+        }
+    }
+    // (Behind the pool: the segments saved are let go by then, and what is looked in is opened from their files.)
+    if (op == 2 && arc_batch == 1) @autoreleasepool { arc_scratch_saved(); }
+    return 0;
+}
+
 static void mark_archive_dirty(void)
 {
     u64 n = atomic_fetch_add(&archive_dirty_count, 1) + 1;
-    if (!archive_save_queue) return;
+    if (!archive_save_queue || arc_batch) return;
     // 128 adds since the last save: one now, even while the one 8 s after an add waits (it held 2422 adds back,
     // 538 MB in one save, 15 December); the queue runs them one after the other.
     if (n >= 128 && atomic_exchange(&archive_save_soon, 1) == 0) {
@@ -772,6 +1120,9 @@ static int hole_note(double from, double to, double prepared, double queued, dou
     return 1;
 }
 static _Atomic u64 cp_idle_ns[2], cp_hole_ns[2]; // by half of a VICTORY_METAL_AB by frames: the idle before its command buffers, that in holes
+// The GPU's time in a command buffer that is done (s): its end less its start, and for one of Metal 4's in parts (MetalFX between them,
+// VICTORY_METAL4_CMD) the parts' own, so that the frame's GPU time is the same measure on both paths.
+static double gpu_seconds(id<MTLCommandBuffer> done);
 // Notes command buffer `done` in the busy and idle sums above (VICTORY_METAL_CPU_TIMES=1); `half` 1 or 2, or 0.
 static void gap_note(id<MTLCommandBuffer> done, double prepared, double queued, double encoded, double shown, double committed, int half)
 {
@@ -784,7 +1135,7 @@ static void gap_note(id<MTLCommandBuffer> done, double prepared, double queued, 
     if (done.GPUEndTime > gap_last_end) gap_last_end = done.GPUEndTime;
     os_unfair_lock_unlock(&gap_lock);
     if (due) fputs(line, stderr);
-    atomic_fetch_add(&gap_busy_ns, (u64)((done.GPUEndTime - done.GPUStartTime) * 1e9));
+    atomic_fetch_add(&gap_busy_ns, (u64)(gpu_seconds(done) * 1e9));
     atomic_fetch_add(&gap_cbs, 1);
     if (gap > 0 && gap < 1.0) {
         atomic_fetch_add(&gap_idle_ns, (u64)(gap * 1e9));
@@ -794,6 +1145,166 @@ static void gap_note(id<MTLCommandBuffer> done, double prepared, double queued, 
         }
         if (gap > 0.001) { atomic_fetch_add(&gap_big_ns, (u64)(gap * 1e9)); atomic_fetch_add(&gap_big_n, 1); }
     }
+}
+// VICTORY_METAL_FRAME_COSTS=1 (off by default, on Metal 4 too, log only): every 5 s one line, "frame costs", the same
+// for command buffers on Metal 3 and on Metal 4 and counted by the same code: a frame's time (between presents asked
+// for), the GPU's time in it (command buffers that overlap are counted once) and the rest, what encoding into command
+// buffers took in `submit` (on the clock from the lock to the commit, and of the thread's processor time; the title's
+// lists were translated before that and are not in it), and the joints of command buffers: from when the later one could
+// begin (the one before it ended, and it was committed) to when it did. On Metal 3 MetalFX is in the title's own
+// command buffer and has no joint. (A Metal 3 command buffer that waits for an event may be said to start before the wait
+// is over: then its joint reads short.)
+enum { FC_RING = 256 };
+enum { FC_TITLE, FC_UPSCALER, FC_OTHER, FC_INSIDE }; // (the last: ours on Metal 4's queue, a present or the frame generator's)
+enum { FC_J_TITLE, FC_J_TO_UP, FC_J_FROM_UP, FC_J_TO_OTHER, FC_J_FROM_OTHER, FC_J_REST, FC_JOINTS };
+static os_unfair_lock fc_lock = OS_UNFAIR_LOCK_INIT;
+static struct { u64 seq; int kind, over; double begun, sent, start, end; } fc_ring[FC_RING];
+static u64 fc_seq, fc_n[FC_JOINTS], fc_titles;
+static double fc_longest, fc_longest_at; // the longest joint of them all (ms), and from when (tl_now's s): to be laid beside the wired memory's lines
+static double fc_ms[FC_JOINTS], fc_most[FC_JOINTS], fc_busy, fc_busy_to, fc_wall, fc_cpu, fc_at;
+static u64 fc_presents;
+// The GPU's idle time while `submit` encoded what it ran next (`fc_joint`): when the encoding of the title's next command buffer, or
+// part of one, was begun (under submit_lock); ms, times, the longest.
+static double fc_begun, fc_unsent, fc_unsent_most;
+static u64 fc_unsent_n;
+static _Atomic u64 present_no; // (told of further on)
+static int fc_metal4; // the title's last command buffer was Metal 4's
+// What `submit` asks for to keep its work in order, on either path (the encoders that wait for a fence, a fence within one too;
+// barriers in compute encoders, and in passes), and what Metal 4's objects make of it (`m4_waits`).
+enum { FC_W_FENCE, FC_W_COMPUTE, FC_W_PASS, FC_WAITS };
+// Of the encoding, by the clock: committing, MetalFX's own encoding, opening the passes.
+enum { FC_P_COMMIT, FC_P_FX, FC_P_PASS, FC_P_HEAD, FC_PARTS }; // (FC_P_HEAD: a pass's waits for fences, and on Metal 4 the barrier of the queue behind them)
+static _Atomic u64 fc_part[FC_PARTS];
+static _Atomic u64 fc_w[FC_WAITS];
+static void m4_waits(u64 n[7]);
+#define FC_WAIT(which_) atomic_fetch_add_explicit(&fc_w[which_], 1, memory_order_relaxed)
+static int fc_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("VICTORY_METAL_FRAME_COSTS");
+        on = v && *v && strcmp(v, "0") != 0;
+    }
+    return on;
+}
+// A command buffer about to be committed (under submit_lock, in the order of the commits): its number, 0 without the switch.
+static u64 fc_sent(int kind)
+{
+    if (!fc_on()) return 0;
+    os_unfair_lock_lock(&fc_lock);
+    const u64 seq = ++fc_seq;
+    fc_ring[seq % FC_RING].seq = seq;
+    fc_ring[seq % FC_RING].kind = kind;
+    fc_ring[seq % FC_RING].over = 0;
+    fc_ring[seq % FC_RING].sent = tl_now();
+    fc_ring[seq % FC_RING].begun = kind == FC_TITLE ? fc_begun : 0;
+    if (kind == FC_TITLE) fc_begun = fc_ring[seq % FC_RING].sent; // (of the next part, if it has one: `submit` says when a new one is begun)
+    os_unfair_lock_unlock(&fc_lock);
+    return seq;
+}
+static void fc_joint(u64 seq) // (under fc_lock)
+{
+    const u64 b = seq % FC_RING, a = (seq - 1) % FC_RING;
+    if (seq < 2 || fc_ring[b].seq != seq || fc_ring[a].seq != seq - 1 || fc_ring[b].over != 1 || fc_ring[a].over != 1) return;
+    if (fc_ring[b].begun > 0) {
+        double from = fmax(fc_ring[a].end, fc_ring[b].begun); // (a present may have ended before what it was sent after)
+        for (u64 q = 2; q <= 4 && q < seq; q++) if (fc_ring[(seq - q) % FC_RING].seq == seq - q && fc_ring[(seq - q) % FC_RING].over == 1) from = fmax(from, fc_ring[(seq - q) % FC_RING].end);
+        const double idle = (fmin(fc_ring[b].sent, fc_ring[b].start) - from) * 1e3;
+        if (idle > 0 && idle < 1000.0) { fc_unsent += idle; fc_unsent_n++; if (idle > fc_unsent_most) fc_unsent_most = idle; }
+    }
+    // (Ours on Metal 4's queue is not handed over to: with the title's own.)
+    const int from = fc_ring[a].kind == FC_INSIDE ? FC_TITLE : fc_ring[a].kind, to = fc_ring[b].kind == FC_INSIDE ? FC_TITLE : fc_ring[b].kind;
+    const int j = from == FC_TITLE ? (to == FC_TITLE ? FC_J_TITLE : to == FC_UPSCALER ? FC_J_TO_UP : FC_J_TO_OTHER)
+                                   : to != FC_TITLE ? FC_J_REST : from == FC_UPSCALER ? FC_J_FROM_UP : FC_J_FROM_OTHER;
+    const double ms = fmax(0.0, (fc_ring[b].start - fmax(fc_ring[a].end, fc_ring[b].sent)) * 1e3);
+    if (ms > 1000.0) return;
+    fc_n[j]++;
+    fc_ms[j] += ms;
+    if (ms > fc_most[j]) fc_most[j] = ms;
+    if (ms > fc_longest) { fc_longest = ms; fc_longest_at = fmax(fc_ring[a].end, fc_ring[b].sent); }
+}
+static void fc_done(u64 seq, double start, double end)
+{
+    if (!seq) return;
+    char line[2000];
+    static u64 w_was[FC_WAITS], four_was[7]; // (under fc_lock)
+    int due = 0;
+    os_unfair_lock_lock(&fc_lock);
+    const int timed = end > start && start > 0;
+    if (timed) {
+        const double from = fmax(start, fc_busy_to);
+        if (end > from) { fc_busy += end - from; fc_busy_to = end; }
+    }
+    if (fc_ring[seq % FC_RING].seq == seq) {
+        fc_ring[seq % FC_RING].over = timed ? 1 : 2; // (2: no times came: an error, or no work)
+        fc_ring[seq % FC_RING].start = start;
+        fc_ring[seq % FC_RING].end = end;
+        if (fc_ring[seq % FC_RING].kind == FC_TITLE) fc_titles++;
+        fc_joint(seq);
+        fc_joint(seq + 1);
+    }
+    const double now = tl_now();
+    const u64 shown = atomic_load(&present_no);
+    if (fc_at <= 0 || now - fc_at >= 5.0) {
+        const u64 frames = shown - fc_presents;
+        u64 w[FC_WAITS], four[7];
+        for (int i = 0; i < FC_WAITS; i++) w[i] = atomic_load(&fc_w[i]);
+        m4_waits(four);
+        u64 part[FC_PARTS];
+        static u64 part_was[FC_PARTS];
+        for (int i = 0; i < FC_PARTS; i++) part[i] = atomic_load(&fc_part[i]);
+        if (fc_at > 0 && frames) {
+            const double f = (double)frames, frame = (now - fc_at) * 1e3 / f, gpu = fc_busy * 1e3 / f;
+            snprintf(line, sizeof line, "victory_metal: frame costs on Metal %d (%.1f s, %llu frames), ms a frame: frame %.2f, GPU %.2f, GPU idle %.2f, encoding %.2f (processor %.2f), "
+                     "handed over %.3f; %.1f of the title's command buffers; joints, ms a frame (times, longest): to MetalFX %.3f (%llu, %.2f), back %.3f (%llu, %.2f), "
+                     "to presents and copies %.3f (%llu, %.2f), back %.3f (%llu, %.2f); beside them between the title's own %.3f (%llu, %.2f); order, a frame: %.1f encoders wait for a fence, %.1f barriers in compute encoders, "
+                     "%.1f in passes; Metal 4 made of them: %.2f waits for the whole queue, %.1f barriers with shared memory (%.1f at an encoder's start), %.1f without, "
+                     "%.1f encoders joined, %.1f fences within one; of the encoding: sending %.3f, MetalFX %.3f, opening passes %.3f, their fences and barriers %.3f (barriers with shared memory there %.1f); the GPU idle while its next work was encoded and not sent %.3f (%.1f times, longest %.2f); the longest joint %.2f ms, from %.3f s\n",
+                     fc_metal4 ? 4 : 3, now - fc_at, frames, frame, gpu, fmax(0.0, frame - gpu), fc_wall * 1e3 / f, fc_cpu * 1e3 / f,
+                     (fc_ms[FC_J_TO_UP] + fc_ms[FC_J_FROM_UP] + fc_ms[FC_J_TO_OTHER] + fc_ms[FC_J_FROM_OTHER]) / f, (double)fc_titles / f,
+                     fc_ms[FC_J_TO_UP] / f, fc_n[FC_J_TO_UP], fc_most[FC_J_TO_UP], fc_ms[FC_J_FROM_UP] / f, fc_n[FC_J_FROM_UP], fc_most[FC_J_FROM_UP],
+                     fc_ms[FC_J_TO_OTHER] / f, fc_n[FC_J_TO_OTHER], fc_most[FC_J_TO_OTHER], fc_ms[FC_J_FROM_OTHER] / f, fc_n[FC_J_FROM_OTHER], fc_most[FC_J_FROM_OTHER],
+                     fc_ms[FC_J_TITLE] / f, fc_n[FC_J_TITLE], fc_most[FC_J_TITLE],
+                     (double)(w[FC_W_FENCE] - w_was[FC_W_FENCE]) / f, (double)(w[FC_W_COMPUTE] - w_was[FC_W_COMPUTE]) / f, (double)(w[FC_W_PASS] - w_was[FC_W_PASS]) / f,
+                     (double)(four[0] - four_was[0]) / f, (double)(four[1] - four_was[1]) / f, (double)(four[2] - four_was[2]) / f, (double)(four[3] - four_was[3]) / f,
+                     (double)(four[4] - four_was[4]) / f, (double)(four[5] - four_was[5]) / f,
+                     (double)(part[FC_P_COMMIT] - part_was[FC_P_COMMIT]) * 1e-6 / f, (double)(part[FC_P_FX] - part_was[FC_P_FX]) * 1e-6 / f, (double)(part[FC_P_PASS] - part_was[FC_P_PASS]) * 1e-6 / f,
+                     (double)(part[FC_P_HEAD] - part_was[FC_P_HEAD]) * 1e-6 / f, (double)(four[6] - four_was[6]) / f, fc_unsent / f, (double)fc_unsent_n / f, fc_unsent_most, fc_longest, fc_longest_at);
+            due = 1;
+        }
+        memcpy(part_was, part, sizeof part_was);
+        memcpy(w_was, w, sizeof w_was); memcpy(four_was, four, sizeof four_was);
+        memset(fc_n, 0, sizeof fc_n); memset(fc_ms, 0, sizeof fc_ms); memset(fc_most, 0, sizeof fc_most);
+        fc_busy = fc_wall = fc_cpu = 0;
+        fc_unsent = fc_unsent_most = 0;
+        fc_longest = fc_longest_at = 0;
+        fc_unsent_n = 0;
+        fc_titles = 0;
+        fc_at = now;
+        fc_presents = shown;
+    }
+    os_unfair_lock_unlock(&fc_lock);
+    if (due) fputs(line, stderr);
+}
+// A Metal 3 command buffer right before its commit.
+static void fc_sending(id<MTLCommandBuffer> c, int kind)
+{
+    const u64 seq = c ? fc_sent(kind) : 0;
+    if (seq) on_done(c, ^(id<MTLCommandBuffer> done) { fc_done(seq, done.GPUStartTime, done.GPUEndTime); });
+}
+static u64 fc_now(void) { return fc_on() ? now_ns() : 0; }
+static void fc_took(int part, u64 since) { if (since) atomic_fetch_add_explicit(&fc_part[part], now_ns() - since, memory_order_relaxed); }
+static u64 fc_thread_ns(void) { return fc_on() ? clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) : 0; }
+// `submit` has encoded and committed one: since `from` (s) and `cpu` (the thread's ns).
+static void fc_encoded(double from, u64 cpu, int metal4)
+{
+    if (!fc_on()) return;
+    const double wall = tl_now() - from, own = (double)(fc_thread_ns() - cpu) * 1e-9;
+    os_unfair_lock_lock(&fc_lock);
+    fc_wall += wall;
+    fc_cpu += own;
+    fc_metal4 = metal4;
+    os_unfair_lock_unlock(&fc_lock);
 }
 // VICTORY_HOLE_LISTS=1 (off by default, log only; ABI 48, the pair of halves ABI 49): each pause of the GPU over 1 ms by what stands behind it. The
 // layer says of a command buffer (hole_lists.rs) which ExecuteCommandLists of the frame sent it; of the lists of that call
@@ -1206,6 +1717,7 @@ static _Atomic u64 pa_presents, pa_said_ns;
 // 0 none yet), and the presents after one of each.
 static _Atomic int cp_last;
 static _Atomic int ab_b; // VICTORY_METAL_AB: this window is B (the switch on)
+static const char *ab_name(void);
 enum { AB_FRAMES = 64 }; // presents a half lasts at a time (`ab_by_frames`)
 // VICTORY_METAL_AB2=pull_title (off by default; a measure): a second switch with halves of its own in the same run, on in
 // every other AB2_FRAMES presents; the first's last twice that then, not AB_FRAMES. Both are counted from the same
@@ -1939,13 +2451,197 @@ static void residency_say(u64 now)
     fprintf(stderr, "victory_metal: residency requests (5 s, detached %d, keep %d ms): %llu, %.1f ms in all, longest %.1f ms\n",
             detach_on(), keep_ms(), n, ns / 1e6, w / 1e6);
 }
+// VICTORY_METAL_WIRED_WHO=1 (off by default, log only; Metal 4's encoders alone are looked at): whose memory it is that falls and rises.
+// The guess it is to prove or to refute: the driver keeps some 2.3 GiB for certain programs, lets it go when they have not run for a
+// second or more, and wires it again when they are back, while the GPU waits. So
+// - the driver's own counters (IOKit's PerformanceStatistics of the device: allocated, in use, the parameter buffer), read by the keeping
+//   thread every 250 ms and at each fall and rise, never by a thread that encodes;
+// - of each pipeline when it was last set, and when it came back after PW_AWAY ms or more. At a rise the ones that came back within the last
+//   PW_NEAR ms are named, at a fall the ones last set PW_NEAR ms to PW_LONG ms before; each with the number of rises (falls) it
+//   was named at and of its returns in all: one that comes back all the time is named often by chance.
+// A pipeline is named by its handle, a second one (VICTORY_METAL_NOBOUNDS) by its first one's: with this switch the lines "metal compute
+// pipeline" and "metal render pipeline" give the title's programs by handle; "ours" is a kernel of the bridge's, which has no such line.
+// Set is not run: a draw or dispatch the GPU finds empty counts too. The time is that of the encoding, some tens of ms before the GPU's.
+enum { PW_CAP = 1 << 14, PW_AWAY = 1000, PW_NEAR = 400, PW_LONG = 4500, PW_HITS = 512, PW_SAID = 16 };
+static struct pw_slot { _Atomic u64 pipe, of; _Atomic uint32_t last, back, gap, backs, at[2], in[2]; } pw[PW_CAP]; // ms of pw_ms; of: 0 ours; at, in: the last event it was named at, and at how many (0 falls, 1 rises)
+static _Atomic uint32_t pw_n, pw_left_out, pw_sets;
+static os_unfair_lock pw_lock = OS_UNFAIR_LOCK_INIT; // for what puts a pipeline in
+static uint32_t pw_now;                              // under submit_lock, as pw_used
+static int pw_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char *v = getenv("VICTORY_METAL_WIRED_WHO"); on = v && strcmp(v, "1") == 0; }
+    return on;
+}
+static uint32_t pw_ms(void)
+{
+    static _Atomic u64 from;
+    u64 now = now_ns(), first = 0;
+    if (atomic_compare_exchange_strong(&from, &first, now)) first = now;
+    return (uint32_t)((now > first ? now - first : 0) / 1000000) + 1;
+}
+static struct pw_slot *pw_find(u64 pipe)
+{
+    unsigned i = (unsigned)((pipe >> 4) * 0x9E3779B97F4A7C15ull >> 50);
+    for (;; i = (i + 1) % PW_CAP) { // (never full: pw_put)
+        const u64 is = atomic_load_explicit(&pw[i].pipe, memory_order_acquire);
+        if (is == pipe || !is) return &pw[i];
+    }
+}
+// The slot of `pipe`, made if there is none; NULL: no room.
+static struct pw_slot *pw_put(u64 pipe)
+{
+    struct pw_slot *s = pw_find(pipe);
+    if (atomic_load_explicit(&s->pipe, memory_order_relaxed) == pipe) return s;
+    os_unfair_lock_lock(&pw_lock);
+    s = pw_find(pipe);
+    if (atomic_load_explicit(&s->pipe, memory_order_relaxed) != pipe) {
+        if (atomic_load(&pw_n) >= PW_CAP / 4 * 3) { atomic_fetch_add(&pw_left_out, 1); s = NULL; }
+        else { atomic_fetch_add(&pw_n, 1); atomic_store_explicit(&s->pipe, pipe, memory_order_release); }
+    }
+    os_unfair_lock_unlock(&pw_lock);
+    return s;
+}
+// A pipeline of the title's was made; `of`: the handle it is named by. (An address given out again begins anew.)
+static void pw_name(u64 pipe, u64 of)
+{
+    if (!pw_on() || !pipe) return;
+    struct pw_slot *s = pw_put(pipe);
+    if (!s) return;
+    atomic_store(&s->of, of);
+    atomic_store(&s->last, 0); atomic_store(&s->back, 0); atomic_store(&s->gap, 0); atomic_store(&s->backs, 0);
+    for (int k = 0; k < 2; k++) { atomic_store(&s->at[k], 0); atomic_store(&s->in[k], 0); }
+}
+static void pw_tick(void) { if (pw_on()) pw_now = pw_ms(); } // (at each command buffer's beginning)
+// A pipeline is set on an encoder of Metal 4's, under submit_lock.
+static void pw_used(u64 pipe)
+{
+    if (!pipe) return;
+    static unsigned n;
+    if (!(n++ & 31) || !pw_now) pw_now = pw_ms(); // (the clock costs more than the rest)
+    atomic_store_explicit(&pw_sets, n, memory_order_relaxed);
+    struct pw_slot *s = pw_put(pipe);
+    if (!s) return;
+    const uint32_t last = atomic_load_explicit(&s->last, memory_order_relaxed);
+    if (last == pw_now) return;
+    if (!last || pw_now - last >= PW_AWAY) {
+        atomic_store_explicit(&s->gap, last ? pw_now - last : 0, memory_order_relaxed);
+        atomic_store_explicit(&s->back, pw_now, memory_order_relaxed);
+        if (last) atomic_fetch_add_explicit(&s->backs, 1, memory_order_relaxed);
+    }
+    atomic_store_explicit(&s->last, pw_now, memory_order_relaxed);
+}
+struct pw_hit { struct pw_slot *s; uint32_t in, backs, ms; };
+static int pw_order(const void *a, const void *b)
+{
+    const struct pw_hit *x = a, *y = b;
+    if (x->in != y->in) return x->in < y->in ? 1 : -1;
+    return x->backs < y->backs ? -1 : x->backs > y->backs;
+}
+// Those that came back (`rose`; ms: after how long) or stopped (ms: since when), the most telling first; in `event` (0: none is counted). `fresh`: those
+// set for the first time within the same while, not among them.
+static int pw_collect(int rose, uint32_t event, struct pw_hit *out, int cap, int *fresh)
+{
+    const uint32_t now = pw_ms();
+    int n = 0;
+    *fresh = 0;
+    for (int i = 0; i < PW_CAP; i++) {
+        struct pw_slot *s = &pw[i];
+        const uint32_t last = atomic_load(&s->last), back = atomic_load(&s->back), gap = atomic_load(&s->gap);
+        if (!atomic_load(&s->pipe) || !last) continue;
+        const uint32_t since = now > last ? now - last : 0, came = now > back ? now - back : 0;
+        if (rose ? came > PW_NEAR : since < PW_NEAR || since > PW_LONG) continue;
+        if (rose && !gap) { ++*fresh; continue; }
+        if (event && atomic_exchange(&s->at[rose], event) != event) atomic_fetch_add(&s->in[rose], 1);
+        if (n < cap) out[n++] = (struct pw_hit){ s, atomic_load(&s->in[rose]), atomic_load(&s->backs), rose ? gap : since };
+    }
+    qsort(out, (size_t)n, sizeof *out, pw_order);
+    return n;
+}
+// The driver's counters, bytes: allocated, in use, the parameter buffer, the scenes in tiles. 0: not given.
+enum { GM_N = 4 };
+static u64 gm_ns, gm_most, gm_reads; // (the keeping thread's own)
+static int gm_read(u64 out[GM_N])
+{
+    static io_registry_entry_t gpu;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ gpu = IOServiceGetMatchingService(kIOMainPortDefault, IORegistryEntryIDMatching(device.registryID)); });
+    memset(out, 0, GM_N * sizeof *out);
+    if (!gpu) return 0;
+    CFTypeRef d = IORegistryEntrySearchCFProperty(gpu, kIOServicePlane, CFSTR("PerformanceStatistics"), kCFAllocatorDefault, kIORegistryIterateRecursively | kIORegistryIterateParents);
+    if (!d) return 0;
+    int given = 0;
+    if (CFGetTypeID(d) == CFDictionaryGetTypeID()) {
+        const CFStringRef names[GM_N] = { CFSTR("Alloc system memory"), CFSTR("In use system memory"), CFSTR("Allocated PB Size"), CFSTR("TiledSceneBytes") };
+        for (int i = 0; i < GM_N; i++) {
+            CFTypeRef v = CFDictionaryGetValue((CFDictionaryRef)d, names[i]);
+            long long to = 0;
+            if (v && CFGetTypeID(v) == CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)v, kCFNumberLongLongType, &to)) { out[i] = (u64)to; given++; }
+        }
+    }
+    CFRelease(d);
+    return given == GM_N;
+}
+static int gm_timed(u64 out[GM_N])
+{
+    const u64 t = now_ns();
+    const int given = gm_read(out);
+    const u64 took = now_ns() - t;
+    gm_ns += took; gm_reads++;
+    if (took > gm_most) gm_most = took;
+    return given;
+}
+// After a line "wired rose" or "wired fell": the counters now and as they were at the low (the high) before, and the pipelines.
+static void pw_say(int rose, const u64 before[GM_N])
+{
+    static uint32_t events[2], said[2]; // an event: lines less than a second apart
+    static struct pw_hit hits[PW_HITS];
+    u64 g[GM_N];
+    const int given = gm_timed(g);
+    const uint32_t now = pw_ms();
+    if (!said[rose] || now - said[rose] > 1000) events[rose]++;
+    said[rose] = now;
+    int fresh = 0;
+    const int n = pw_collect(rose, events[rose], hits, PW_HITS, &fresh);
+    char line[4096];
+    int at = 0;
+    for (int i = 0; i < n && i < PW_SAID && at < (int)sizeof line - 160; i++) {
+        const u64 of = atomic_load(&hits[i].s->of);
+        at += snprintf(line + at, sizeof line - (size_t)at, "%s %#llx%s %.1f s (in %u, %u returns)", i ? ";" : "", of ? of : atomic_load(&hits[i].s->pipe), of ? "" : " ours",
+                       hits[i].ms / 1e3, hits[i].in, hits[i].backs);
+    }
+    if (!at) snprintf(line, sizeof line, " none");
+    fprintf(stderr, "victory_metal: wired who: %s %u at %.1f s: the driver's memory allocated %.2f GiB (%.2f before), in use %.2f (%.2f), parameter buffer %.0f MiB (%.0f)%s; pipelines %s: %d%s%s:%s\n",
+            rose ? "rise" : "fall", events[rose], tl_now(), g[0] / 1073741824.0, before[0] / 1073741824.0, g[1] / 1073741824.0, before[1] / 1073741824.0, g[2] / 1048576.0, before[2] / 1048576.0,
+            given ? "" : " (NOT GIVEN)", rose ? "back after a second or more" : "not set any more since 0.4 to 4.5 s", n, n == PW_HITS ? " or more" : "",
+            rose ? [NSString stringWithFormat:@", and %d set for the first time", fresh].UTF8String : "", line);
+}
+// Every 5 s, whatever the memory does: that the instrument sees.
+static void pw_alive(u64 now, const u64 g[GM_N], int given)
+{
+    static u64 said;
+    static uint32_t sets;
+    if (!said) said = now;
+    if (now - said < 5000000000ull) return;
+    said = now;
+    const uint32_t all = atomic_load(&pw_sets);
+    fprintf(stderr, "victory_metal: wired who (5 s): the driver's memory allocated %.2f GiB, in use %.2f, parameter buffer %.0f MiB, scenes in tiles %.1f MiB%s; read %llu times, %.3f ms each, longest %.3f; "
+            "pipelines known %u (no room for %u), set %u times\n",
+            g[0] / 1073741824.0, g[1] / 1073741824.0, g[2] / 1048576.0, g[3] / 1048576.0, given ? "" : " (NOT GIVEN)", gm_reads, gm_reads ? gm_ns / 1e6 / gm_reads : 0, gm_most / 1e6,
+            atomic_load(&pw_n), atomic_load(&pw_left_out), all - sets);
+    sets = all;
+    gm_reads = gm_ns = gm_most = 0;
+}
 // VICTORY_METAL_WIRED_WATCH=1 (log only; on with the keeping thread too): the host's wired memory read every 250 ms
 // (host_statistics64), and a line whenever it has fallen more than 0.5 GiB below its high since the line before:
 // the driver's collector at work. vm_stat every 5 s catches a fall that is back within 240 ms one time in 20.
+// And so for a rise of more than 0.5 GiB above its low since the line before: on Metal 4 some 2.3 GiB fall where the scene gets
+// light, and the question is whether they come back where the GPU begins its work 10 to 80 ms late ("the longest joint", VICTORY_METAL_FRAME_COSTS=1,
+// by the same clock). Each line with the set's size and what Metal 4's command allocators hold: whose memory it is.
 static int wired_watch_on(void)
 {
     static int on = -1;
-    if (on < 0) { const char *e = getenv("VICTORY_METAL_WIRED_WATCH"); on = (e && strcmp(e, "0") != 0) || keep_ms() > 0; }
+    if (on < 0) { const char *e = getenv("VICTORY_METAL_WIRED_WATCH"); on = (e && strcmp(e, "0") != 0) || keep_ms() > 0 || pw_on(); }
     return on;
 }
 static u64 wired_bytes(void)
@@ -1957,15 +2653,26 @@ static u64 wired_bytes(void)
     if (host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vs, &n) != KERN_SUCCESS) return 0;
     return (u64)vs.wire_count * vm_kernel_page_size;
 }
+static void wired_say(const char *what, const char *since, double from, double to, double ms, u64 times)
+{
+    os_unfair_lock_lock(&residency_lock);
+    const double set = (double)residency.allocatedSize / 1073741824.0;
+    os_unfair_lock_unlock(&residency_lock);
+    fprintf(stderr, "victory_metal: wired %s %.2f GiB (%.2f to %.2f GiB) in %.0f ms since its %s, at %.1f s; %ss %llu; the residency set %.2f GiB, Metal 4's command allocators %.2f GiB\n",
+            what, fabs(to - from), from, to, ms, since, tl_now(), !strcmp(what, "fell") ? "fall" : "rise", times, set, (double)atomic_load(&m4_alloc_bytes) / 1073741824.0);
+}
 static void *keep_worker(void *arg)
 {
     (void)arg;
     pthread_setname_np("victory-keep");
     const int ms = keep_ms();
-    const u64 step_us = ms > 0 ? (u64)ms * 1000 : 250000, watch_ns = 250000000ull;
-    u64 watched = 0, high = 0, high_at = 0, falls = 0;
+    // (With VICTORY_METAL_WIRED_WHO the memory is looked at every 50 ms, to know what ran when it rose; the driver's counters every 250.)
+    const u64 most_us = pw_on() ? 50000 : 250000, step_us = ms > 0 && (u64)ms * 1000 < most_us ? (u64)ms * 1000 : most_us, watch_ns = pw_on() ? 45000000ull : 250000000ull;
+    u64 gm[GM_N] = { 0 }, gm_high[GM_N] = { 0 }, gm_low[GM_N] = { 0 }, counted = 0;
+    int given = 0;
+    u64 watched = 0, high = 0, high_at = 0, falls = 0, low = ~0ull, low_at = 0, rises = 0;
     for (;;) {
-        usleep((useconds_t)(step_us < 250000 ? step_us : 250000));
+        usleep((useconds_t)step_us);
         u64 now = now_ns();
         static u64 asked;
         if (ms > 0 && now - asked >= (u64)ms * 1000000ull) {
@@ -1979,13 +2686,22 @@ static void *keep_worker(void *arg)
         if (now - watched >= watch_ns) {
             watched = now;
             u64 w = wired_bytes();
-            if (w >= high) { high = w; high_at = now; }
+            if (pw_on() && now - counted >= 250000000ull) { counted = now; given = gm_timed(gm); }
+            if (w >= high) { high = w; high_at = now; memcpy(gm_high, gm, sizeof gm); }
             else if (high - w > (512ull << 20)) {
                 falls++;
-                fprintf(stderr, "victory_metal: wired fell %.2f GiB (%.2f to %.2f GiB) in %.0f ms since its high, at %.1f s; falls %llu\n",
-                        (high - w) / 1073741824.0, high / 1073741824.0, w / 1073741824.0, (now - high_at) / 1e6, tl_now(), falls);
-                high = w; high_at = now;
+                wired_say("fell", "high", high / 1073741824.0, w / 1073741824.0, (now - high_at) / 1e6, falls);
+                if (pw_on()) pw_say(0, gm_high);
+                high = w; high_at = now; memcpy(gm_high, gm, sizeof gm);
             }
+            if (w && w <= low) { low = w; low_at = now; memcpy(gm_low, gm, sizeof gm); }
+            else if (w > low && w - low > (512ull << 20)) {
+                rises++;
+                wired_say("rose", "low", low / 1073741824.0, w / 1073741824.0, (now - low_at) / 1e6, rises);
+                if (pw_on()) pw_say(1, gm_low);
+                low = w; low_at = now; memcpy(gm_low, gm, sizeof gm);
+            }
+            if (pw_on()) pw_alive(now, gm, given);
         }
         if (ms > 0) residency_say(now);
     }
@@ -2096,6 +2812,13 @@ static NTSTATUS init(void *p)
             return 0;
         }
         no_app_nap();
+        // VICTORY_METAL_AB_FIRST=b (off by default): the halves of VICTORY_METAL_AB begin with B, so that over two runs of one
+        // drive each place is in both.
+        const char *first_half = getenv("VICTORY_METAL_AB_FIRST");
+        if (!device && ab_name() && first_half && strcmp(first_half, "b") == 0) {
+            atomic_store(&ab_b, 1);
+            fprintf(stderr, "victory_metal: VICTORY_METAL_AB_FIRST=b: the halves begin with B\n");
+        }
         if (!device) {
             device = MTLCreateSystemDefaultDevice();
             if (lg_on()) lg_snap(lg_at_device);
@@ -2105,6 +2828,7 @@ static NTSTATUS init(void *p)
             event = [device newSharedEvent];
             fence = [device newFence];
             gfence = [device newFence];
+            cfence = [device newFence];
             MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
             rd.label = @"victory";
             rd.initialCapacity = 4096;
@@ -2120,6 +2844,7 @@ static NTSTATUS init(void *p)
                 pthread_detach(th);
             }
             init_cache();
+            if (queue && event && fence && gfence && cfence && residency) m4_init();
         }
         if (!device || !queue || !event || !fence || !residency) {
             SAY(a->err, "no Metal device, queue, event or residency set");
@@ -2169,37 +2894,67 @@ static void *metal_view;
 // (1720x938 for the fitted 1080p window), the picture is scaled down to that by our filter, and the system then
 // doubles it to the panel, so of the 2.07 Mpx the title put out 1.61 reach the screen, enlarged. With it the picture
 // is scaled once, to the panel's own pixels (3440x1876 there). The present pass then fills four times the pixels;
-// its price is not measured. The main display's scale: a window on another display gets that one's.
+// its price is not measured. The scale is that of the display the window is on, asked with each look at the layer (every
+// 30th frame, 0.02 to 0.04 ms), so that it follows the window and the display's mode; the main display's while the window
+// is on none. (Until 30 December the main one's, asked once, wherever the window was.)
+// present scale: begin
+static double scale_of(size_t pixels, size_t points)
+{
+    const double s = points ? (double)pixels / (double)points : 0.0;
+    return s >= 1.0 && s <= 4.0 ? s : 0.0;
+}
+// present scale: end
+static int present_scale_asked(void)
+{
+    static int on;
+    static dispatch_once_t once; // (the title's thread asks, and the one that submits)
+    dispatch_once(&once, ^{
+        const char *v = getenv("VICTORY_PRESENT_SCALE");
+        on = v && strcmp(v, "screen") == 0;
+        if (!on && v && *v && strcmp(v, "0") != 0)
+            fprintf(stderr, "victory_metal: VICTORY_PRESENT_SCALE=%s: expected screen; the layer keeps its own scale\n", v);
+    });
+    return on;
+}
+// The display the title's window is on (main thread); the main one while it is on none.
+static CGDirectDisplayID window_display(void)
+{
+    @try {
+        NSScreen *screen = metal_view ? [[(__bridge id)metal_view valueForKey:@"window"] valueForKey:@"screen"] : nil;
+        NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+        if (number) return number.unsignedIntValue;
+    } @catch (NSException *x) { (void)x; }
+    return CGMainDisplayID();
+}
+// The scale the layer is to have; 0: its own. Main thread.
 static double present_scale(void)
 {
-    static double scale = -1.0;
-    if (scale < 0.0) {
-        const char *v = getenv("VICTORY_PRESENT_SCALE");
-        double s = 0.0;
-        if (v && strcmp(v, "screen") == 0) {
-            CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
-            const size_t points = mode ? CGDisplayModeGetWidth(mode) : 0, pixels = mode ? CGDisplayModeGetPixelWidth(mode) : 0;
-            if (mode) CGDisplayModeRelease(mode);
-            s = points ? (double)pixels / (double)points : 0.0;
-            if (!(s >= 1.0 && s <= 4.0)) s = 0.0;
-            fprintf(stderr, s > 0.0 ? "victory_metal: VICTORY_PRESENT_SCALE=screen: the layer's scale is the main display's, %.2f (%zu pixels over %zu points); the drawable is in the screen's pixels\n"
-                                    : "victory_metal: VICTORY_PRESENT_SCALE=screen: the main display's mode gives no scale (%.2f, %zu pixels over %zu points); the layer keeps its own\n",
-                    s > 0.0 ? s : (points ? (double)pixels / (double)points : 0.0), pixels, points);
-        } else if (v && *v && strcmp(v, "0") != 0) {
-            fprintf(stderr, "victory_metal: VICTORY_PRESENT_SCALE=%s: expected screen; the layer keeps its own scale\n", v);
-        }
-        scale = s;
+    if (!present_scale_asked()) return 0.0;
+    const CGDirectDisplayID display = window_display();
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+    const size_t points = mode ? CGDisplayModeGetWidth(mode) : 0, pixels = mode ? CGDisplayModeGetPixelWidth(mode) : 0;
+    if (mode) CGDisplayModeRelease(mode);
+    const double s = scale_of(pixels, points);
+    static CGDirectDisplayID of; static double was = -1.0; // (the main thread's alone)
+    if (display != of || s != was) {
+        of = display; was = s;
+        fprintf(stderr, s > 0.0 ? "victory_metal: VICTORY_PRESENT_SCALE=screen: the layer's scale is that of the window's display (%u%s), %.2f (%zu pixels over %zu points); the drawable is in the screen's pixels\n"
+                                : "victory_metal: VICTORY_PRESENT_SCALE=screen: the mode of the window's display (%u%s) gives no scale (%.2f, %zu pixels over %zu points); the layer keeps what it has\n",
+                display, display == CGMainDisplayID() ? ", the main one" : "", s > 0.0 ? s : (points ? (double)pixels / (double)points : 0.0), pixels, points);
     }
-    return scale;
+    return s;
 }
 // The layer's size in pixels from its bounds, on the main thread; set as
 // its drawable size when it differs (the window was resized).
 static void fg_glass_forget(void);
+static int fg_on(void);
+static int fg_screen_asked(void);
+static void fg_screen_look(void);
 static CGSize fit_layer(void)
 {
     __block CGSize size;
-    const double asked = present_scale();
     on_main(^{
+        const double asked = present_scale();
         // (Set again whenever it is not what was asked: winemac may give the layer its own scale back.)
         if (asked > 0.0 && fabs(layer.contentsScale - asked) > 0.01) layer.contentsScale = asked;
         CGSize points = layer.bounds.size;
@@ -2210,6 +2965,7 @@ static CGSize fit_layer(void)
             fg_glass_forget(); // (VICTORY_FRAMEGEN_GLASS: another size, perhaps full screen or no longer)
         }
         size = layer.drawableSize;
+        if (fg_on() && fg_screen_asked()) fg_screen_look();
     });
     return size;
 }
@@ -2223,8 +2979,8 @@ static NTSTATUS layer_fits(void *p)
     if (!layer || !macdrv) return 0;
     @autoreleasepool {
         __block BOOL fits = NO;
-        const double asked = present_scale();
         on_main(^{
+            const double asked = present_scale();
             CGSize points = layer.bounds.size;
             CGFloat scale = layer.contentsScale;
             if (asked > 0.0 && fabs(scale - asked) > 0.01) return;
@@ -2254,12 +3010,16 @@ static NTSTATUS layer_fits(void *p)
 // "more than 1.0" is not taken for HDR: by Apple (WWDC21, "Explore HDR rendering with EDR") an ordinary backlit screen
 // has up to 2x, an external HDR10 display about 5x, an XDR panel 16x. The 2x is brightness kept back under a dimmed
 // white, and a PQ picture on it loses its highlights. So 2.5 and more is HDR, here and in ZverDVD (`HDRScreen`).
-// NSScreen is reached by its name and by key: this library does not link AppKit; the process does, through Wine's
-// driver. Without the switch nothing is asked.
+// NSScreen is reached by its name and by key here, as it was before this library linked AppKit itself; it does now
+// (fg_screen_watch and the pointer need its names). Without the switch nothing is asked.
 #define HDR_REFERENCE_WHITE 203.0
 #define HDR_LEAST_ROOM 2.5
+// (The menu's, metal-bridge-menu.sh: nits, and for the dark parts hundredths and one more; 0: as the switches say.)
+static _Atomic int hdr_live_paper, hdr_live_layer, hdr_live_shadows;
 static float hdr_paper_white(void)
 {
+    const int live = atomic_load(&hdr_live_paper);
+    if (live) return fminf(fmaxf((float)live, 80.0f), 500.0f);
     const char *e = getenv("VICTORY_HDR_PAPER_WHITE");
     float nits = e ? strtof(e, NULL) : 0.0f;
     return nits > 0.0f && isfinite(nits) ? fminf(fmaxf(nits, 80.0f), 500.0f) : (float)HDR_REFERENCE_WHITE;
@@ -2273,8 +3033,20 @@ static double hdr_test_white; // (`hdr_test`: in place of the switch)
 static double hdr_layer_scale(void)
 {
     const char *e = getenv("VICTORY_HDR_LAYER_WHITE");
-    const double nits = hdr_test_white > 0.0 ? hdr_test_white : e ? strtod(e, NULL) : 0.0;
+    const int live = atomic_load(&hdr_live_layer);
+    const double nits = hdr_test_white > 0.0 ? hdr_test_white : live ? live : e ? strtod(e, NULL) : 0.0;
     return nits > 0.0 && isfinite(nits) ? fmin(fmax(nits, 80.0), HDR_REFERENCE_WHITE) / HDR_REFERENCE_WHITE : 1.0;
+}
+// `VICTORY_HDR_SHADOWS` (0 to 4; 0 unless set): the darkest parts of the title's HDR10 picture lifted. Light far under 2 % of
+// SDR white (203 nits) is shown up to 1 + this many times as bright, and what is over 10 % as it was. The curve is WinMac's
+// (9628ba74, tools/metal/bridge/hdr-picture.h and hdr-options.h, WINMAC_HDR_SHADOWS; GPL-3.0-or-later). At 0 the shader is
+// the one without it. An SDR picture on the layer and the interface are left alone.
+static double hdr_shadows(void)
+{
+    const int live = atomic_load(&hdr_live_shadows);
+    const char *e = getenv("VICTORY_HDR_SHADOWS");
+    const double v = live ? (live - 1) / 100.0 : e ? strtod(e, NULL) : 0.0;
+    return v > 0.0 && isfinite(v) ? fmin(v, 4.0) : 0.0;
 }
 // A screen's room above SDR white: at most, and now (main thread).
 static void hdr_room(id screen, double *most, double *now)
@@ -2284,18 +3056,19 @@ static void hdr_room(id screen, double *most, double *now)
 }
 // Which of `n` screens (their frames, in the system's points: up from the first one's lower left corner) the title's
 // window opens on: 0, or the one `secondary` (VICTORY_WINDOW_SECONDARY) names: "1" the only other one, "x,y" the one
-// that holds this point of the Windows desktop (down from the first one's upper left corner). -1: none does.
+// that holds this point of the Windows desktop (down from the first one's upper left corner). Where it names none the
+// window opens on the first (victory-hle's `on_secondary`). -1: there is no screen.
 static int hdr_screen_of(const CGRect *frames, int n, const char *secondary)
 {
     double x, y; char end;
     if (n < 1) return -1;
-    if (secondary && !strcmp(secondary, "1")) return n == 2 ? 1 : -1;
+    if (secondary && !strcmp(secondary, "1")) return n == 2 ? 1 : 0;
     if (!secondary || sscanf(secondary, " %lf , %lf %c", &x, &y, &end) != 2) return 0;
     for (int i = 0; i < n; i++) {
         const double top = frames[0].size.height - (frames[i].origin.y + frames[i].size.height);
         if (x >= frames[i].origin.x && x < frames[i].origin.x + frames[i].size.width && y >= top && y < top + frames[i].size.height) return i;
     }
-    return -1;
+    return 0;
 }
 // The peak the title is told of, in nits, from the most room a screen can have; 0: not an HDR screen.
 static double hdr_told(double most) { return most >= HDR_LEAST_ROOM ? fmin(most * 100.0, 1000.0) : 0.0; }
@@ -2355,6 +3128,11 @@ static NTSTATUS hdr_display(void *p)
 }
 // The layer is in PQ: said with the layer (`make_layer`) by the layer of the title's own answer, so that the two agree.
 static int hdr_layer;
+static float hdr_layer_nits; // the peak the title was told, for the layer's metadata (hdr_tag_layer, and again by the menu's)
+static CAEDRMetadata *hdr_metadata(float nits)
+{
+    return [CAEDRMetadata HDR10MetadataWithMinLuminance:0.005f maxLuminance:nits opticalOutputScale:100.0f];
+}
 // HDR10 on the layer (main thread): BT.2020 in PQ, ten bits, with extended range. The system is told that the picture
 // goes up to `nits`, what the title was told (or to the interface's white, where that is set brighter), so that it fits it to what the screen has at this brightness; without
 // that it may cut off what is over. As BareMetalVI #965 does (AnastasisKon, 83ae7a08, crates/baremetal-metal/src/present.rs;
@@ -2362,6 +3140,7 @@ static int hdr_layer;
 // does not use.
 static void hdr_tag_layer(CAMetalLayer *l, float nits)
 {
+    hdr_layer_nits = nits;
     nits = fmaxf(nits, hdr_paper_white());
     const double scale = hdr_layer_scale();
     if (scale != 1.0) {
@@ -2374,7 +3153,7 @@ static void hdr_tag_layer(CAMetalLayer *l, float nits)
     l.colorspace = pq;
     if (pq) CGColorSpaceRelease(pq);
     l.wantsExtendedDynamicRangeContent = YES;
-    if (CAEDRMetadata.available) l.EDRMetadata = [CAEDRMetadata HDR10MetadataWithMinLuminance:0.005f maxLuminance:nits opticalOutputScale:100.0f];
+    if (CAEDRMetadata.available) l.EDRMetadata = hdr_metadata(nits);
     // (The screen the window is really on, for the log: elsewhere than on the one asked the system brings the picture
     // down to what that one has.)
     @try {
@@ -2419,7 +3198,14 @@ static NSString *const HDR_SOURCE = @
     "    float3 p = hdr_pow(mix(pq_light(below), pq_light(ui), o.a), 0.1593017578125);\n"
     "    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);\n"
     "}\n"
-    "#if SCENE_PQ && HDR_SCALED\n"
+    "#if SCENE_PQ && HDR_LIFTED\n" // (VICTORY_HDR_SHADOWS; with the layer's white in the same step)
+    "static float3 out_plane(float3 c) {\n"
+    "    float3 y = pq_light(c);\n"
+    "    y *= (1.0 + HDR_SHADOWS * exp(-50.0 * 10000.0 / 203.0 * dot(y, float3(0.2627, 0.6780, 0.0593)))) * HDR_SCALE;\n"
+    "    float3 p = hdr_pow(y, 0.1593017578125);\n"
+    "    return pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p), 78.84375);\n"
+    "}\n"
+    "#elif SCENE_PQ && HDR_SCALED\n"
     "static float3 out_plane(float3 c) {\n" // (the curve of `hdr_scale_table`, a line between its points)
     "    float3 at = saturate(c) * 256.0;\n"
     "    uint3 i = min(uint3(at), uint3(255));\n"
@@ -2515,7 +3301,11 @@ static NTSTATUS make_layer(void *p)
 // The present pass: a full-screen triangle that samples the plane at the
 // nearest texel centre for each drawable pixel (composite.rs's rule), plus
 // an optional live FPS HUD pill (disable with VICTORY_METAL_FPS_OVERLAY=0).
-static id<MTLRenderPipelineState> present_pipeline, overlay_pipeline, fps_hud_pipeline, blend_pipeline;
+static id<MTLRenderPipelineState> present_pipeline, overlay_pipeline, fps_hud_pipeline, blend_pipeline, menu_pipeline;
+// The menu over all that is shown (metal-bridge-menu.sh): drawn into a pass whose viewport is `w` x `h`. Without a menu one load.
+static _Atomic int menu_on;
+static void menu_draw_over(id<MTLRenderCommandEncoder> e, double w, double h);
+#define menu_over(e, w, h) do { if (__builtin_expect(atomic_load_explicit(&menu_on, memory_order_relaxed), 0)) menu_draw_over(e, w, h); } while (0)
 // VICTORY_METAL_PRESENT_ONE_PASS=1: the picture with the overlay in one pass (one), that for a drawable of the
 // picture's size (one_exact), and the picture alone for such a drawable (sharp_exact). nil without the switch, and
 // with VICTORY_METAL_PRESENT_SHARP=0, whose picture is read already.
@@ -2780,10 +3570,25 @@ static NSString *const PRESENT_SOURCE = @
     "        return float4(out_ui(float3(0.0)), 0.85 * edge_a);\n"
     "    }\n"
     "    return float4(out_ui(bg.rgb), bg.a);\n"
-    "}\n";
+    "}\n"
+    // The menu's picture, a texel a pixel at the place of FpsHud's `rect` (fps_hud_vertex); its colours have their alpha in them.
+    "fragment float4 menu_fragment(V v [[stage_in]], texture2d<float> menu [[texture(0)]]) {\n"
+    "    return menu.read(min(uint2(v.uv), uint2(menu.get_width(), menu.get_height()) - 1));\n"
+    "}\n"
+    "#ifdef HDR_OUT\n"
+    "fragment float4 menu_fragment_hdr(V v [[stage_in]], texture2d<float> menu [[texture(0)]], float4 below [[color(0)]]) {\n"
+    "    float4 c = menu.read(min(uint2(v.uv), uint2(menu.get_width(), menu.get_height()) - 1));\n"
+    "    if (c.a > 0.0) c.rgb /= c.a;\n"
+    "    return float4(over_plane(below.rgb, c), 1);\n"
+    "}\n"
+    "#endif\n";
 
+static _Atomic int fps_live = -1; // the menu's: 0, 1; -1: as the switch says
+static _Atomic int fps_again;     // the counter begins anew: what it kept is from before it was off
 static int fps_overlay_enabled(void)
 {
+    const int live = atomic_load_explicit(&fps_live, memory_order_relaxed);
+    if (live >= 0) return live;
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("VICTORY_METAL_FPS_OVERLAY");
@@ -2818,6 +3623,7 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float targ
     static int head = 0, count = 0;
     static double disp_fps = -1.0, disp_ms = -1.0;
     static u64 last_update = 0;
+    if (atomic_load_explicit(&fps_again, memory_order_relaxed) && atomic_exchange(&fps_again, 0)) { head = count = 0; disp_fps = disp_ms = -1.0; last_update = 0; }
 
     u64 now = now_ns();
     ts[head] = now;
@@ -2896,7 +3702,9 @@ static id<MTLLibrary> present_library(int scene_pq, NSError **e)
     // (SDR white is made at the layer's white at once; the title's plane by the table.)
     const double scale = hdr_layer_scale();
     const int scaled = scene_pq && scale != 1.0;
-    o.preprocessorMacros = @{ @"SCENE_PQ" : @(scene_pq), @"HDR_SCALED" : @(scaled),
+    const double shadows = scene_pq ? hdr_shadows() : 0.0;
+    o.preprocessorMacros = @{ @"SCENE_PQ" : @(scene_pq), @"HDR_SCALED" : @(scaled), @"HDR_LIFTED" : @(shadows > 0.0),
+                              @"HDR_SHADOWS" : [NSString stringWithFormat:@"%.4ff", shadows], @"HDR_SCALE" : [NSString stringWithFormat:@"%.6ff", scale],
                               @"PAPER_WHITE" : scale == 1.0 ? [NSString stringWithFormat:@"%.1ff", hdr_paper_white()] : [NSString stringWithFormat:@"%.6ff", hdr_paper_white() * scale] };
     NSString *source = [HDR_SOURCE stringByAppendingString:PRESENT_SOURCE];
     return [device newLibraryWithSource:scaled ? [hdr_scale_table(scale) stringByAppendingString:source] : source options:o error:e];
@@ -2925,10 +3733,19 @@ static struct present_four present_four_for(int pq)
     }
     return (struct present_four){ present_pipeline, one_pipeline, one_exact_pipeline, sharp_exact_pipeline };
 }
-// `pq`: the picture is the title's HDR10 plane.
-static id<MTLRenderPipelineState> make_present_pipeline(int pq)
+// All the passes of the present for the layer there is, by the numbers of HDR as they are now. Made apart from where the
+// presents look for them: the menu has them made anew on another thread while pictures are shown (present_again).
+@interface VictoryPresentSet : NSObject {
+@public
+    id<MTLRenderPipelineState> plain, over, blend, hud, menu, one[3], hdr[2][4];
+    int ones; // the three of VICTORY_METAL_PRESENT_ONE_PASS were made
+}
+@end
+@implementation VictoryPresentSet
+@end
+static VictoryPresentSet *present_set_made(void)
 {
-    if (present_pipeline) return present_for(pq);
+    VictoryPresentSet *const s = [VictoryPresentSet new];
     NSError *e = nil;
     id<MTLLibrary> library = present_library(0, &e);
     if (!library) {
@@ -2941,7 +3758,7 @@ static id<MTLRenderPipelineState> make_present_pipeline(int pq)
     int sharp = !(sharp_env && strcmp(sharp_env, "0") == 0);
     d.fragmentFunction = [library newFunctionWithName:sharp ? @"present_sharp_fragment" : @"present_fragment"];
     d.colorAttachments[0].pixelFormat = hdr_layer ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm;
-    present_pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
+    s->plain = [device newRenderPipelineStateWithDescriptor:d error:&e];
     // The overlay plane over it: lerp by the overlay's alpha (composite.rs).
     NSString *const over = sharp ? @"overlay_linear_fragment" : @"overlay_fragment";
     d.fragmentFunction = [library newFunctionWithName:hdr_layer ? [over stringByAppendingString:@"_hdr"] : over];
@@ -2950,10 +3767,10 @@ static id<MTLRenderPipelineState> make_present_pipeline(int pq)
     d.colorAttachments[0].destinationRGBBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
     d.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorZero;
     d.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
-    overlay_pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
+    s->over = [device newRenderPipelineStateWithDescriptor:d error:&e];
     d.fragmentFunction = [library newFunctionWithName:@"blend_fragment"];
     d.colorAttachments[0].blendingEnabled = NO;
-    blend_pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
+    s->blend = [device newRenderPipelineStateWithDescriptor:d error:&e];
     if (sharp && (present_one_pass() || present_test_pipes)) {
         d.fragmentFunction = [library newFunctionWithName:@"present_one_fragment"];
         id<MTLRenderPipelineState> one = [device newRenderPipelineStateWithDescriptor:d error:&e];
@@ -2962,8 +3779,7 @@ static id<MTLRenderPipelineState> make_present_pipeline(int pq)
         d.fragmentFunction = [library newFunctionWithName:@"present_sharp_exact_fragment"];
         id<MTLRenderPipelineState> sharp_exact = [device newRenderPipelineStateWithDescriptor:d error:&e];
         if (one && one_exact && sharp_exact) {
-            test_one_pipeline = one; test_one_exact_pipeline = one_exact; test_sharp_exact_pipeline = sharp_exact;
-            if (present_one_pass()) { one_pipeline = one; one_exact_pipeline = one_exact; sharp_exact_pipeline = sharp_exact; }
+            s->one[0] = one; s->one[1] = one_exact; s->one[2] = sharp_exact; s->ones = 1;
         } else {
             fprintf(stderr, "victory_metal: VICTORY_METAL_PRESENT_ONE_PASS: its passes did not build (%s); the picture is shown as without it\n", e.localizedDescription.UTF8String ?: "?");
         }
@@ -2972,25 +3788,58 @@ static id<MTLRenderPipelineState> make_present_pipeline(int pq)
     // Live FPS HUD overlay (drawn on top of game & UI overlay).
     d.vertexFunction = [library newFunctionWithName:@"fps_hud_vertex"];
     d.fragmentFunction = [library newFunctionWithName:@"fps_hud_fragment"];
-    fps_hud_pipeline = [device newRenderPipelineStateWithDescriptor:d error:&e];
+    s->hud = [device newRenderPipelineStateWithDescriptor:d error:&e];
+    // (The menu's: its alpha is in its colours already; on a PQ layer the pass mixes by itself, as light.)
+    d.fragmentFunction = [library newFunctionWithName:hdr_layer ? @"menu_fragment_hdr" : @"menu_fragment"];
+    d.colorAttachments[0].blendingEnabled = hdr_layer ? NO : YES;
+    d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
+    s->menu = [device newRenderPipelineStateWithDescriptor:d error:&e];
+    if (!s->menu) fprintf(stderr, "victory_metal: the menu's pass did not build, there will be no menu: %s\n", e.localizedDescription.UTF8String ?: "?");
+    d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorSourceAlpha;
     if (hdr_layer) {
-        hdr_passes[0][0] = present_pipeline; hdr_passes[0][1] = one_pipeline; hdr_passes[0][2] = one_exact_pipeline; hdr_passes[0][3] = sharp_exact_pipeline;
+        const int with_ones = s->ones && present_one_pass();
+        s->hdr[0][0] = s->plain;
+        for (int i = 0; i < 3; i++) s->hdr[0][i + 1] = with_ones ? s->one[i] : nil;
         id<MTLLibrary> scene = present_library(1, &e);
         d.vertexFunction = [library newFunctionWithName:@"present_vertex"];
         d.colorAttachments[0].blendingEnabled = NO;
         NSString *names[4] = { sharp ? @"present_sharp_fragment" : @"present_fragment", @"present_one_fragment", @"present_one_exact_fragment", @"present_sharp_exact_fragment" };
         for (int i = 0; i < 4; i++) {
-            hdr_passes[1][i] = nil;
-            if (i && !test_one_pipeline) continue; // (the switch is off, or the SDR ones did not build)
+            if (i && !s->ones) continue; // (the switch is off, or the SDR ones did not build)
             d.fragmentFunction = [scene newFunctionWithName:names[i]];
-            hdr_passes[1][i] = d.fragmentFunction ? [device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
-            if (!hdr_passes[1][i]) fprintf(stderr, "victory_metal: HDR: the pass %s did not build: %s\n", names[i].UTF8String, e.localizedDescription.UTF8String ?: "?");
+            s->hdr[1][i] = d.fragmentFunction ? [device newRenderPipelineStateWithDescriptor:d error:&e] : nil;
+            if (!s->hdr[1][i]) fprintf(stderr, "victory_metal: HDR: the pass %s did not build: %s\n", names[i].UTF8String, e.localizedDescription.UTF8String ?: "?");
         }
         // (Any of the three missing: the overlay goes in its own pass, as without the switch.)
-        if (!hdr_passes[1][1] || !hdr_passes[1][2] || !hdr_passes[1][3]) hdr_passes[1][1] = hdr_passes[1][2] = hdr_passes[1][3] = nil;
+        if (!s->hdr[1][1] || !s->hdr[1][2] || !s->hdr[1][3]) s->hdr[1][1] = s->hdr[1][2] = s->hdr[1][3] = nil;
     }
+    return s;
+}
+// Puts them where the presents look for them (on the thread that presents). The generator's thread reads some of these places
+// while it draws, so that none of them may be let go: each set taken is kept (a handful a change, and only of the menu's).
+static void present_set_taken(VictoryPresentSet *s)
+{
+    static NSMutableArray<VictoryPresentSet *> *taken;
+    if (!taken) taken = [NSMutableArray new];
+    [taken addObject:s];
+    present_pipeline = s->plain; overlay_pipeline = s->over; blend_pipeline = s->blend; fps_hud_pipeline = s->hud; menu_pipeline = s->menu;
+    if (s->ones) {
+        test_one_pipeline = s->one[0]; test_one_exact_pipeline = s->one[1]; test_sharp_exact_pipeline = s->one[2];
+        if (present_one_pass()) { one_pipeline = s->one[0]; one_exact_pipeline = s->one[1]; sharp_exact_pipeline = s->one[2]; }
+    }
+    if (hdr_layer) for (int i = 0; i < 2; i++) for (int k = 0; k < 4; k++) hdr_passes[i][k] = s->hdr[i][k];
+}
+// `pq`: the picture is the title's HDR10 plane.
+static id<MTLRenderPipelineState> make_present_pipeline(int pq)
+{
+    if (present_pipeline) return present_for(pq);
+    VictoryPresentSet *const s = present_set_made();
+    if (!s) return nil;
+    present_set_taken(s);
     return present_for(pq);
 }
+static _Atomic int present_next_there; // a set made since waits for the next present
+static void present_next(void);
 
 // 3: presents frame `frame`: texture `texture` scaled to the drawable, or a
 // clear to a colour that moves with the frame number when it is 0. The
@@ -3121,7 +3970,11 @@ static void shot_write(const struct shot_item *it, const char *note)
 // VICTORY_FRAMEGEN=mvfg: the frame shown between is made from the title's motion vectors and depth instead
 // (fg_generate below); it needs VICTORY_METAL_UPSCALER=metalfx, whose upscaling command brings both.
 // VICTORY_FRAMEGEN=metalfx: the same, the frame made by MetalFX's frame interpolator (fg_interpolate; macOS 26).
-static int fg_mode(void) { static int m = -1; if (m < 0) { const char *v = getenv("VICTORY_FRAMEGEN"); m = !v ? 0 : strcmp(v, "1") == 0 ? 1 : strcmp(v, "mvfg") == 0 ? 2 : strcmp(v, "metalfx") == 0 ? 3 : 0; } return m; }
+static int fg_env(void) { static int m = -1; if (m < 0) { const char *v = getenv("VICTORY_FRAMEGEN"); m = !v ? 0 : strcmp(v, "1") == 0 ? 1 : strcmp(v, "mvfg") == 0 ? 2 : strcmp(v, "metalfx") == 0 ? 3 : 0; } return m; }
+// The menu turns it on and off while the title runs (metal-bridge-menu.sh): on is the way VICTORY_FRAMEGEN names, or mvfg.
+static _Atomic int fg_live = -1; // the way in use; -1: as VICTORY_FRAMEGEN says
+static int fg_mode(void) { const int live = atomic_load_explicit(&fg_live, memory_order_relaxed); return live >= 0 ? live : fg_env(); }
+static int fg_would(void) { return fg_env() ? fg_env() : 2; } // (what the switches beside it are asked of, once: off now is not off for good)
 static int fg_on(void) { return fg_mode() != 0; }
 static int fg_mvfg(void) { return fg_mode() >= 2; } // a frame made from the title's motion vectors and depth, by either
 // The title's thread only copies its frame (and UI plane) into a ring of three and
@@ -3160,10 +4013,12 @@ static id<MTLTexture> fg_fit(id<MTLTexture> have, id<MTLTexture> like)
     td.usage = MTLTextureUsageShaderRead; td.storageMode = MTLStorageModePrivate;
     // (`have` goes: the caller puts the new one in its place.)
     lg_sub(LG_FG, have);
+    own_replaced(have);
     lg_mark();
     id<MTLTexture> t = [device newTextureWithDescriptor:td];
     lg_mark();
     lg_add(LG_FG, t);
+    own_resident(t);
     return t;
 }
 // The gaps between pictures shown (log only, on unless VICTORY_PRESENT_GAPS=0): every drawable given to the
@@ -3315,7 +4170,7 @@ static int fg_glass_on(void)
     dispatch_once(&once, ^{
         const char *v = getenv("VICTORY_FRAMEGEN_GLASS");
         on = !v ? FG_GLASS_OFF : strcmp(v, "1") == 0 ? FG_GLASS_SET : strcmp(v, "count") == 0 ? FG_GLASS_COUNT : FG_GLASS_OFF;
-        if (on && !(fg_mvfg() && fg_pace() > 0.0)) {
+        if (on && !(fg_would() >= 2 && fg_pace() > 0.0)) {
             on = FG_GLASS_OFF;
             fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_GLASS does nothing: it needs a generator (VICTORY_FRAMEGEN=mvfg or metalfx) and VICTORY_FRAMEGEN_PACE\n");
         } else if (on)
@@ -3327,10 +4182,15 @@ static int fg_glass_on(void)
 // Under fg_pace_lock: the average, and since the last line the pairs measured and by how much they came sooner in all.
 static double fg_glass, fg_glass_sum;
 static u64 fg_glass_n;
+// VICTORY_FRAMEGEN_GRID (below): the share, under fg_pace_lock; whether the display shows pictures at half refreshes.
+static double fg_grid_share;
+static _Atomic int fg_grid_is;
 static void fg_glass_forget(void)
 {
     os_unfair_lock_lock(&fg_pace_lock);
     fg_glass = 0.0;
+    fg_grid_share = 0.0;
+    atomic_store(&fg_grid_is, 0);
     os_unfair_lock_unlock(&fg_pace_lock);
 }
 // The hold to ask for in place of `hold`, the title's frame time being `frame`.
@@ -3342,11 +4202,52 @@ static double fg_glass_of(double hold, double frame)
     os_unfair_lock_unlock(&fg_pace_lock);
     return fg_glass_hold(hold, sooner, frame);
 }
-// `asked`: how long after its generated picture a title's frame was to come (0: not held).
-static void fg_presented(int generated, double at, double asked)
+// VICTORY_FRAMEGEN_GRID=1 (off by default), with a generator and VICTORY_FRAMEGEN_PACE: the hold in halves of the
+// display's refresh, where the display shows pictures at them. fg_hold asks for half a refresh less than it means, for a
+// display that takes a picture away at the first refresh after that. The M1 Max's own (ProMotion, 120 Hz by its mode)
+// does so at half refreshes too: 12.5 ms asked for 16.7 stay 12.5, and with frames of 36 to 42 ms the generated picture
+// stood 14.6 ms and the title's own 24.6 (30 December, two drives of the owner's). What the display does is learnt from
+// the held pairs themselves: a hold that ends within an odd half of a refresh is over at that half on such a display,
+// and at the refresh after it on any other. Until the first is seen more often than the second, and on a display where
+// it is not, the hold is as without the switch. On such a display the title's frame then comes no more than a quarter of
+// a refresh off the place asked, and at no frame time farther off it than before; it comes up to a refresh later.
+// The share of the first, after a pair held for `hold` whose frame came after `came`; `was` where that says nothing.
+static double fg_grid_next(double was, double refresh, double hold, double came)
+{
+    if (!(refresh > 0.0) || !(hold > 0.0) || !(came > 0.0) || !(came < 0.160)) return was;
+    const double half = refresh * 0.5, first = ceil(hold / half - 0.05), at = came / half, n = floor(at + 0.5);
+    if (fabs(at - n) > 0.2 || fmod(first, 2.0) != 1.0 || (n != first && n != first + 1.0)) return was;
+    return was + ((n == first ? 1.0 : 0.0) - was) / 32.0;
+}
+static int fg_grid_fine(double share, int was) { return share > (was ? 0.25 : 0.5); }
+static int fg_grid_on(void)
+{
+    static int on;
+    static dispatch_once_t once; // (the thread that shows asks, and the display's)
+    dispatch_once(&once, ^{
+        const char *v = getenv("VICTORY_FRAMEGEN_GRID");
+        if (!v || strcmp(v, "1") != 0) return;
+        on = fg_would() >= 2 && fg_pace() > 0.0 && fg_glass_on() != FG_GLASS_SET;
+        if (on) fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_GRID=1: the hold is counted in halves of the display's refresh once the display is seen to show pictures at them\n");
+        else fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_GRID=1 does nothing: it needs a generator (VICTORY_FRAMEGEN=mvfg or metalfx) and VICTORY_FRAMEGEN_PACE, and no VICTORY_FRAMEGEN_GLASS=1\n");
+    });
+    return on;
+}
+// The step (s) the hold is counted in.
+static double fg_step(void) { return fg_grid_on() && atomic_load(&fg_grid_is) ? fg_refresh() * 0.5 : fg_refresh(); }
+// `asked`: how long after its generated picture a title's frame was to come (0: not held); `hold`: the least time asked
+// of the display for it.
+static void fg_presented(int generated, double at, double asked, double hold)
 {
     if (at <= 0.0) return; // never shown
+    int turned = 0;
     os_unfair_lock_lock(&fg_pace_lock);
+    if (!generated && hold > 0.0 && fg_at_gen > 0.0 && fg_at_real == 0.0 && at > fg_at_gen && fg_grid_on()) {
+        const int was = atomic_load(&fg_grid_is);
+        fg_grid_share = fg_grid_next(fg_grid_share, fg_refresh(), hold, at - fg_at_gen);
+        const int is = fg_grid_fine(fg_grid_share, was);
+        if (is != was) { atomic_store(&fg_grid_is, is); turned = is ? 1 : -1; }
+    }
     if (!generated && asked > 0.0 && fg_at_gen > 0.0 && fg_at_real == 0.0 && at > fg_at_gen && fg_glass_on()) {
         fg_glass = fg_glass_next(fg_glass, asked, at - fg_at_gen);
         if (at - fg_at_gen < 0.160) { fg_glass_sum += asked - (at - fg_at_gen); fg_glass_n++; }
@@ -3361,6 +4262,10 @@ static void fg_presented(int generated, double at, double asked)
         fg_at_gen = at; fg_at_real = 0.0;
     }
     os_unfair_lock_unlock(&fg_pace_lock);
+    static _Atomic int said;
+    if (turned && atomic_fetch_add(&said, 1) < 8)
+        fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_GRID: the display shows pictures at %s: the hold is counted in steps of %.2f ms\n",
+                turned > 0 ? "half refreshes" : "whole refreshes alone", fg_step() * 1e3);
 }
 // VICTORY_FRAMEGEN_PACE=<0.1-1>, with a generator. Off without it.
 // - The generated picture of a pair is given to the display to hold before the title's frame takes its place
@@ -3380,17 +4285,87 @@ static double fg_pace(void)
     if (share < 0.0) { const char *v = getenv("VICTORY_FRAMEGEN_PACE"); double x = v ? atof(v) : 0.0; share = x >= 0.1 && x <= 1.0 ? x : 0.0; }
     return share;
 }
-// The display's refresh (s): the main display's mode; 1/60 where it names none.
+// framegen screen: begin
+// The refresh (s) of the display the title's window is on, by the mode it is in: for a display of changing rate that is its
+// highest. By the main display's, as until 30 December, a window on another one had its holds counted in the wrong steps
+// and the wrong limit (Neophrom's finding, issue #16: the main one at 60 Hz, the window's at 120, the title's frame 11 ms
+// off the middle of its pair, 4 to 7 with the right one). Looked at on the main thread at the first present, when the
+// window has come to another screen, when the screens or their modes change, and with fit_layer; in between the last
+// answer counts. Until the first look, and for a window on no screen, the main display's.
+// VICTORY_FRAMEGEN_SCREEN=main: the main display's, asked once, as before.
+static double fg_refresh_of(double hz, double most)
+{
+    if (!(hz >= 24.0 && hz <= 480.0)) hz = most; // (a mode that names no rate: the screen's own word)
+    return hz >= 24.0 && hz <= 480.0 ? 1.0 / hz : 1.0 / 60.0;
+}
+static double fg_display_refresh(CGDirectDisplayID display, double most)
+{
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+    const double hz = mode ? CGDisplayModeGetRefreshRate(mode) : 0.0;
+    if (mode) CGDisplayModeRelease(mode);
+    return fg_refresh_of(hz, most);
+}
+static _Atomic double fg_refresh_is; // 0: not asked yet
 static double fg_refresh(void)
 {
-    static double step = 0.0;
-    if (step <= 0.0) {
-        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
-        double hz = mode ? CGDisplayModeGetRefreshRate(mode) : 0.0;
-        if (mode) CGDisplayModeRelease(mode);
-        step = hz >= 24.0 && hz <= 480.0 ? 1.0 / hz : 1.0 / 60.0;
+    double step = atomic_load(&fg_refresh_is), none = 0.0;
+    if (step > 0.0) return step;
+    step = fg_display_refresh(CGMainDisplayID(), 0.0);
+    // (The main thread may have looked meanwhile: then its answer.)
+    return atomic_compare_exchange_strong(&fg_refresh_is, &none, step) ? step : none;
+}
+// `step` is the refresh from now on; whether that is another one than before.
+static int fg_refresh_set(double step)
+{
+    const double was = atomic_exchange(&fg_refresh_is, step);
+    return !(fabs(was - step) < 1e-6);
+}
+// framegen screen: end
+static int fg_screen_asked(void)
+{
+    static int on;
+    static dispatch_once_t once; // (the thread that presents asks, and the main one)
+    dispatch_once(&once, ^{
+        const char *v = getenv("VICTORY_FRAMEGEN_SCREEN");
+        on = !(v && strcmp(v, "main") == 0);
+        if (!on) fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_SCREEN=main: the refresh is the main display's, whichever the window is on\n");
+    });
+    return on;
+}
+// On the main thread.
+static void fg_screen_look(void)
+{
+    if (!metal_view) return;
+    @try {
+        NSScreen *screen = [[(__bridge id)metal_view valueForKey:@"window"] valueForKey:@"screen"];
+        NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+        if (!number) return; // (on no screen: the last answer stays)
+        const CGDirectDisplayID display = number.unsignedIntValue;
+        const double step = fg_display_refresh(display, (double)screen.maximumFramesPerSecond);
+        static CGDirectDisplayID of;
+        const int moved = display != of, other = fg_refresh_set(step);
+        of = display;
+        if (!moved && !other) return;
+        fg_glass_forget(); // (what the display was seen to do was another's, or at another rate)
+        fprintf(stderr, "victory_metal: framegen: the window is on display %u%s, its refresh %.2f ms\n",
+                display, display == CGMainDisplayID() ? " (the main one)" : "", step * 1e3);
+    } @catch (NSException *x) {
+        static int said;
+        if (!said++) fprintf(stderr, "victory_metal: framegen: the window's screen could not be asked: %s; the refresh stays %.2f ms\n", x.reason.UTF8String ?: "?", fg_refresh() * 1e3);
     }
-    return step;
+}
+// Once, from the first present with a generator or the mix (the window is there by then).
+static void fg_screen_watch(void)
+{
+    if (!fg_screen_asked()) return;
+    on_main(^{
+        // (Of any window: which of the driver's holds the view is looked up each time. Posted on the main thread, which has
+        // had the order of memory of metal-bridge-arch.sh since this block; on_main would wait there for itself.)
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:NSWindowDidChangeScreenNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; fg_screen_look(); }];
+        [nc addObserverForName:NSApplicationDidChangeScreenParametersNotification object:nil queue:nil usingBlock:^(NSNotification *n) { (void)n; fg_screen_look(); }];
+        fg_screen_look();
+    });
 }
 // The refreshes a generated picture is held for: the number whose time is nearest to `share` of half of `dt`, the
 // title's frame time, on a display refreshed every `step` seconds (none where that is less than half a refresh).
@@ -3410,31 +4385,60 @@ static double fg_hold(double dt, double step, double share)
     u64 n = fg_hold_steps(dt, step, share);
     return n ? ((double)n - 0.5) * step : 0.0;
 }
+// framegen limit: begin
 // The title's frame time (s) at and under which nothing is generated: doubled, the pictures would come nearer to each
-// other than the display shows them. 2.4 refreshes: 20 ms at 120 Hz (50 frames a second of the title's), 40 at 60 Hz,
-// which was the one number for every display. `most` (VICTORY_FRAMEGEN_MAX): pictures a second to count with in place
-// of the display's refreshes, if fewer; 0: the display's.
-static double fg_least(double step, double most)
+// other than the display shows them. 1.9 refreshes: 15.8 ms at 120 Hz, 31.7 at 60 Hz. `most` (VICTORY_FRAMEGEN_MAX):
+// pictures a second to count with in place of the display's refreshes, if fewer; 0: the display's.
+// VICTORY_FRAMEGEN_LEAST=<1.5 to 1.94, or 2 to 4>: so many refreshes in place of 1.9; 2.4 is what it was until 30 December, 40 ms at
+// 60 Hz: the one number there had been for every display. Two pictures a frame fit from 2.0 on, so it left frames of 33.3
+// to 40 ms, 25 to 30 a second, single there without need (Neophrom, issue #16: 57 pictures a second for 28 with 1.9). By
+// 1.9 a title at 30 a second, just on 2.0, is not turned off by a frame time that wavers; between 1.9 and 2.0 up to one
+// picture in twenty has no refresh of its own, and such a generated one is not shown.
+static double fg_least_n(const char *v)
+{
+    const double n = v ? atof(v) : 0.0;
+    return (n >= 1.5 && n <= 1.94) || (n >= 2.0 && n <= 4.0) ? n : 1.9;
+}
+static double fg_least_refreshes(void)
+{
+    static double n = 0.0; // (one thread presents, and it alone asks)
+    if (n <= 0.0) {
+        const char *v = getenv("VICTORY_FRAMEGEN_LEAST");
+        n = fg_least_n(v);
+        if (v && n != atof(v)) fprintf(stderr, "victory_metal: VICTORY_FRAMEGEN_LEAST=%s is not a number from 1.5 to 1.94 or from 2 to 4: not taken\n", v);
+    }
+    return n;
+}
+static double fg_least_of(double n, double step, double most)
 {
     const double shows = step > 0.0 ? 1.0 / step : 60.0;
-    return 2.4 / (most > 0.0 && most < shows ? most : shows);
+    return n / (most > 0.0 && most < shows ? most : shows);
 }
+static double fg_least(double step, double most) { return fg_least_of(fg_least_refreshes(), step, most); }
 // Whether the title's frames are too short for it, `was` the answer for the frame before: once they are, they must be
-// a tenth longer than the limit before anything is generated again, so that a frame time at the limit does not turn
-// the generator on and off.
-static int fg_short(double dt, double least, int was) { return dt <= (was ? least * 1.1 : least); }
+// `back` times the limit before anything is generated again, so that a frame time at the limit does not turn the
+// generator on and off. A tenth longer; less where that would be past 2.0 refreshes from a limit under them: a title
+// at 30 a second on 60 Hz would never have it back. (Nearer to 2.0 than 1.94 there is no room for both: not taken.)
+static double fg_back(double n) { return n < 2.0 && n * 1.1 > 1.98 ? 1.98 / n : 1.1; }
+static int fg_short_of(double dt, double least, double back, int was) { return dt <= (was ? least * back : least); }
+static int fg_short(double dt, double least, int was) { return fg_short_of(dt, least, fg_back(fg_least_refreshes()), was); }
+// framegen limit: end
 static double fg_limit(void)
 {
-    static double least = 0.0;
-    if (least > 0.0) return least;
-    if (fg_mode() == 3) return least = 0.04; // (MetalFX's generator: as it was, not tried under it)
-    const char *v = getenv("VICTORY_FRAMEGEN_MAX");
-    const double most = v ? atof(v) : 0.0;
-    const int taken = most >= 24.0 && most <= 480.0;
-    if (v && !taken) fprintf(stderr, "victory_metal: VICTORY_FRAMEGEN_MAX=%s is not a number from 24 to 480: not taken\n", v);
-    least = fg_least(fg_refresh(), taken ? most : 0.0);
+    static double least = 0.0, of = 0.0, most = 0.0; // (one thread asks)
+    if (fg_mode() == 3) return 0.04; // (MetalFX's generator: as it was, not tried under it)
+    const double step = fg_refresh();
+    if (least > 0.0 && step == of) return least;
+    if (of <= 0.0) {
+        const char *v = getenv("VICTORY_FRAMEGEN_MAX");
+        const double n = v ? atof(v) : 0.0;
+        most = n >= 24.0 && n <= 480.0 ? n : 0.0;
+        if (v && !(most > 0.0)) fprintf(stderr, "victory_metal: VICTORY_FRAMEGEN_MAX=%s is not a number from 24 to 480: not taken\n", v);
+    }
+    of = step;
+    least = fg_least(step, most);
     fprintf(stderr, "victory_metal: framegen: nothing is generated while the title's frames are %.1f ms or shorter (the display's refresh %.2f ms%s)\n",
-            least * 1e3, fg_refresh() * 1e3, taken ? ", VICTORY_FRAMEGEN_MAX" : "");
+            least * 1e3, step * 1e3, most > 0.0 ? ", VICTORY_FRAMEGEN_MAX" : "");
     return least;
 }
 // VICTORY_FRAMEGEN_HITCH=1 (off by default), with a generator: what a frame of the title's that came late gets. Its rules
@@ -3485,7 +4489,7 @@ static int fg_even_on(void)
     dispatch_once(&once, ^{
         const char *v = getenv("VICTORY_FRAMEGEN_EVEN");
         if (!v || strcmp(v, "1") != 0) return;
-        on = fg_mvfg() && fg_ready_on();
+        on = fg_would() >= 2 && fg_ready_on();
         if (on) fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_EVEN=1: a generated picture comes no sooner than three quarters of a step after the picture before it, and none is left out for a frame that came early\n");
         else fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_EVEN=1 does nothing: it needs a generator (VICTORY_FRAMEGEN=mvfg or metalfx) and VICTORY_FRAMEGEN_READY=1\n");
     });
@@ -3529,7 +4533,7 @@ static int fg_jam_on(void)
     dispatch_once(&once, ^{
         const char *v = getenv("VICTORY_FRAMEGEN_JAM");
         if (!v || strcmp(v, "1") != 0) return;
-        on = fg_mvfg() && fg_pace() > 0.0;
+        on = fg_would() >= 2 && fg_pace() > 0.0;
         if (on) fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_JAM=1: with no drawable free for two frames in a row a generated picture is held shorter, and then none is generated for a while\n");
         else fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_JAM=1 does nothing: it needs a generator (VICTORY_FRAMEGEN=mvfg or metalfx) and VICTORY_FRAMEGEN_PACE\n");
     });
@@ -3548,7 +4552,7 @@ static void fg_jam_frame(double usual)
     before = waited;
     if (fg_jam_cut * 1e9 > (double)atomic_load(&fg_jam_most_ns)) atomic_store(&fg_jam_most_ns, (u64)(fg_jam_cut * 1e9));
     // (Of the hold the frame will have: with VICTORY_FRAMEGEN_GLASS, the longer one.)
-    const double hold = fg_glass_of(fg_hold(usual, fg_refresh(), fg_pace()), usual);
+    const double hold = fg_glass_of(fg_hold(usual, fg_step(), fg_pace()), usual);
     atomic_store(&fg_jam_resting, fg_jam_rest(atomic_load(&fg_jam_resting), hold, fg_jam_cut));
 }
 static _Atomic u64 fg_n_even, fg_even_ns, fg_n_even_cut; // pictures held; for how long in all; of them, those the next frame came before
@@ -3556,10 +4560,12 @@ static _Atomic u64 fg_n_even, fg_even_ns, fg_n_even_cut; // pictures held; for h
 // fg_short of `dt` under it after `was`; fg_hitch of `dt` with `usual`;
 // fg_even of `since` with `usual`; fg_glass_next of `asked` and `came` after `glass_was`, and fg_glass_hold of `base` with
 // `glass_was` and frames of `usual`; fg_jam_next of `waited` and `waited_before` after `jam_was`, and fg_jam_hold and
-// fg_jam_rest of `base` with that, after `rest_was`.
+// fg_jam_rest of `base` with that, after `rest_was`; fg_grid_next of `base` and `came` after `grid_was` at refreshes of
+// `step`, and fg_grid_fine of that after `fine_was`.
 struct fg_pace_test_args { double dt, step, share, hold; u64 steps; double d[3], mid, most, least; u64 was, brief; double usual; u64 hitch; double since, even;
                            double asked, came, glass_was, glass, base, longer;
-                           double waited, waited_before, jam_was, jam, shorter; u64 rest_was, rest; };
+                           double waited, waited_before, jam_was, jam, shorter; u64 rest_was, rest;
+                           double grid_was, grid; u64 fine_was, fine; };
 static NTSTATUS fg_pace_test(void *p)
 {
     struct fg_pace_test_args *a = p;
@@ -3575,6 +4581,8 @@ static NTSTATUS fg_pace_test(void *p)
     a->jam = fg_jam_next(a->jam_was, a->waited, a->waited_before);
     a->shorter = fg_jam_hold(a->base, a->jam);
     a->rest = (u64)fg_jam_rest(a->rest_was != 0, a->base, a->jam);
+    a->grid = fg_grid_next(a->grid_was, a->step, a->base, a->came);
+    a->fine = (u64)fg_grid_fine(a->grid, a->fine_was != 0);
     return 0;
 }
 // VICTORY_FRAMEGEN=mvfg. The generator is vodka-macos's (mathiash98/vodka-macos e64c6ae, GPL-3.0-or-later,
@@ -4245,6 +5253,7 @@ static id<MTLTexture> fg_tex(id<MTLTexture> have, MTLPixelFormat f, NSUInteger w
     id<MTLTexture> t = [device newTextureWithDescriptor:td];
     lg_mark();
     lg_add(LG_FG, t);
+    own_resident(t);
     return t;
 }
 static id<MTLBuffer> fg_buf(id<MTLBuffer> have, NSUInteger bytes)
@@ -4322,6 +5331,35 @@ static void fg_timed(id<MTLCommandBuffer> commands)
         }
     });
 }
+// What the generator sent, by the queue, Metal 3's or 4's (tests): copies of the title's frames, frames made, pictures shown.
+static _Atomic u64 fg_ways[6];
+// The title's frame (and its interface) into slot `w`. Under submit_lock.
+static void fg_copy(int w, id<MTLTexture> cur, id<MTLTexture> ov)
+{
+    // (On Metal 4 with VICTORY_METAL4_CMD=1; again on Metal 3 where it cannot be sent.)
+    id<MTLCommandBuffer> commands;
+    id m4c;
+    for (;;) {
+        m4c = m4_own_commands(M4_FELL_GENERATOR);
+        commands = m4c ? (id<MTLCommandBuffer>)m4c : [queue commandBuffer];
+        if (!m4c) m4_to_m3(commands);
+        id<MTLBlitCommandEncoder> b = [commands blitCommandEncoder];
+        [b waitForFence:fence];
+        CQA_WAIT(b);
+        CQA_UNNUMBERED();
+        [b copyFromTexture:cur toTexture:fg_ring[w]];
+        if (ov) [b copyFromTexture:ov toTexture:fg_oring[w]];
+        [b updateFence:fence];
+        if (rr_frag_level() >= 3) [b updateFence:gfence];
+        [b endEncoding];
+        if (!m4c || m4_good(m4c)) break;
+        m4_drop(m4c, 1);
+    }
+    fg_grouped(commands);
+    if (!m4c) m4_from_m3(commands, M4_FELL_GENERATOR, "the frame's copy for the frame generator (VICTORY_METAL4_FG=0)");
+    atomic_fetch_add(&fg_ways[m4c != nil], 1);
+    [commands commit];
+}
 // Records the frame half-way between slots a (the older) and b into fg_gen[b]; NO where it cannot be.
 static uint32_t fg_test_flags; // (tests, under submit_lock: rules off besides VICTORY_FRAMEGEN_OFF's)
 static _Atomic u64 fg_n_grain; // frames whose making was begun with VICTORY_FRAMEGEN_GRAIN's rule (log only)
@@ -4348,9 +5386,15 @@ static BOOL fg_generate(int a, int b)
     if (!fg_gen[b] || !fg_dil || !fg_lvl || !fg_keys) return NO;
     struct fg_k k = { { ib->rsz[0], ib->rsz[1] }, { ia->rsz[0], ia->rsz[1] }, { (uint32_t)pb.width, (uint32_t)pb.height },
                       { ib->vscale[0], ib->vscale[1] }, { ia->vscale[0], ia->vscale[1] }, 0.5f, 0, flags, ib->planes[0], ib->planes[1], 0 };
-    id<MTLCommandBuffer> commands = [queue commandBuffer];
+    // (As fg_copy's.)
+    id<MTLCommandBuffer> commands;
+    id m4c;
+    for (;;) {
+    m4c = m4_own_commands(M4_FELL_GENERATOR);
+    commands = m4c ? (id<MTLCommandBuffer>)m4c : [queue commandBuffer];
+    if (!m4c) m4_to_m3(commands);
     id<MTLComputeCommandEncoder> c = [commands computeCommandEncoder];
-    [c waitForFence:fence];
+    [c waitForFence:fence]; // (behind the copy into the ring, which waited for both chains)
     [c setBytes:&k length:sizeof k atIndex:0];
     [c setBuffer:fg_keys offset:0 atIndex:1];
     [c setTexture:pa atIndex:0]; [c setTexture:pb atIndex:1];
@@ -4375,7 +5419,12 @@ static BOOL fg_generate(int a, int b)
     [c updateFence:fence];
     if (rr_frag_level() >= 3) [c updateFence:gfence];
     [c endEncoding];
+    if (!m4c || m4_good(m4c)) break;
+    m4_drop(m4c, 1);
+    }
     fg_timed(commands);
+    if (!m4c) m4_from_m3(commands, M4_FELL_GENERATOR, "the generated frame's passes (VICTORY_METAL4_FG=0)");
+    atomic_fetch_add(&fg_ways[2 + (m4c != nil)], 1);
     [commands commit];
     return YES;
 }
@@ -4385,8 +5434,43 @@ static BOOL fg_generate(int a, int b)
 // cannot be. The title's vertical field of view is taken as radians where it is under pi.
 // The interpolator is in the SDK since macOS 26's: with an older one (macOS 15 with its own Xcode) the rest of the
 // bridge builds, and this says so once.
+// On Metal 4 (VICTORY_METAL4_FG) it is that one's kind, MTL4FXFrameInterpolator, made and given the same; another kind is another
+// interpolator, so with Metal 4 left Metal 3's is made.
 static id fg_mfx;
-static u64 fg_mfx_made[6], fg_mfx_token;
+// What MetalFX makes is made one at a time in the whole process, a new upscaler's first run with it. Metal keeps the MPSGraph classes
+// it has looked up by name in one table (`_MTLMPSGraphInterface::getMPSGraphClassByName`), found in and added to with no lock (macOS 27.3,
+// read in the code): Metal 4's upscaler goes there when it is made and when it is first encoded. Three made at once broke the heap on
+// 30 December 2026: one's thread ended in `free` under that table and never came back. Once one was made and has run the names are all
+// there, and the frames' own encoding only finds them. Metal 3's upscaler and the frame interpolator do not come to that table; they take their turn all the same, but
+// after FX_BESIDE_S they are made beside what has not ended, and say so: a making that never ends must not take them away too.
+// `fx_turn`: waits for it, for ever or `s` seconds; 0: it did not come, and `fx_done` is not to be called.
+enum { FX_BESIDE_S = 5 };
+static _Atomic int fx_in, fx_most; // being made now; the most at once
+static dispatch_semaphore_t fx_one(void)
+{
+    static dispatch_semaphore_t one;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ one = dispatch_semaphore_create(1); });
+    return one;
+}
+static void fx_count(void)
+{
+    const int n = atomic_fetch_add(&fx_in, 1) + 1;
+    int most = atomic_load(&fx_most);
+    while (most < n && !atomic_compare_exchange_weak(&fx_most, &most, n)) {}
+}
+static int fx_turn(int s)
+{
+    if (dispatch_semaphore_wait(fx_one(), s ? dispatch_time(DISPATCH_TIME_NOW, s * (int64_t)NSEC_PER_SEC) : DISPATCH_TIME_FOREVER)) return 0;
+    fx_count();
+    return 1;
+}
+static void fx_done(void)
+{
+    atomic_fetch_sub(&fx_in, 1);
+    dispatch_semaphore_signal(fx_one());
+}
+static u64 fg_mfx_made[7], fg_mfx_token;
 static int fg_mfx_last = -1; // the slot of the frame it was last given
 static BOOL fg_interpolate(int a, int b, BOOL reset)
 {
@@ -4394,7 +5478,8 @@ static BOOL fg_interpolate(int a, int b, BOOL reset)
     if (@available(macOS 26.0, *)) {
         id<MTLTexture> pb = fg_ring[b], pa = a >= 0 && !reset ? fg_ring[a] : pb;
         const struct fg_inputs *ib = &fg_in[b];
-        u64 want[6] = { pb.width, pb.height, pb.pixelFormat, ib->rsz[0], ib->rsz[1], fg_motion[b].pixelFormat };
+        const int four = m4_fi_on();
+        u64 want[7] = { pb.width, pb.height, pb.pixelFormat, ib->rsz[0], ib->rsz[1], fg_motion[b].pixelFormat, (u64)four };
         if (!fg_mfx_made[0] || memcmp(want, fg_mfx_made, sizeof want)) {
             memcpy(fg_mfx_made, want, sizeof want);
             retire(fg_mfx);
@@ -4412,10 +5497,20 @@ static BOOL fg_interpolate(int a, int b, BOOL reset)
                 // until it is there, and its history starts with the first frame it is given.
                 on_queue(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                     if (@available(macOS 26.0, *)) {
+                        const int turn = fx_turn(FX_BESIDE_S);
+                        if (!turn) fprintf(stderr, "victory_metal: framegen: metalfx, what MetalFX was making did not end within %d s; the interpolator is made beside it\n", FX_BESIDE_S);
                         u64 start = now_ns();
-                        id made = [d newFrameInterpolatorWithDevice:device];
-                        fprintf(stderr, "victory_metal: framegen: metalfx, interpolator %s for a %lux%lu picture of format %lu from %lux%lu inputs, %.0f ms on another thread\n",
-                                made ? "made" : "NOT made", (unsigned long)d.outputWidth, (unsigned long)d.outputHeight, (unsigned long)d.colorTextureFormat,
+                        id made = four ? m4_fi_made(d) : [d newFrameInterpolatorWithDevice:device];
+                        if (turn) fx_done();
+                        if (four && !made) {
+                            char why[200];
+                            snprintf(why, sizeof why, "MetalFX made no frame interpolator of Metal 4's for a %lux%lu picture of format %lu from %lux%lu inputs, motion vectors of format %lu",
+                                     (unsigned long)d.outputWidth, (unsigned long)d.outputHeight, (unsigned long)d.colorTextureFormat, (unsigned long)d.inputWidth, (unsigned long)d.inputHeight,
+                                     (unsigned long)d.motionTextureFormat);
+                            m4_fi_refused(why); // (the next frame asks for Metal 3's)
+                        }
+                        fprintf(stderr, "victory_metal: framegen: metalfx, interpolator%s %s for a %lux%lu picture of format %lu from %lux%lu inputs, %.0f ms on another thread\n",
+                                four ? " of Metal 4's" : "", made ? "made" : "NOT made", (unsigned long)d.outputWidth, (unsigned long)d.outputHeight, (unsigned long)d.colorTextureFormat,
                                 (unsigned long)d.inputWidth, (unsigned long)d.inputHeight, (double)(now_ns() - start) * 1e-6);
                         pthread_mutex_lock(&submit_lock);
                         if (token == fg_mfx_token) fg_mfx = made;
@@ -4425,7 +5520,7 @@ static BOOL fg_interpolate(int a, int b, BOOL reset)
             } else
                 fprintf(stderr, "victory_metal: framegen: metalfx, frame interpolation is not supported on this device; the title's frames are shown as they are\n");
         }
-        id<MTLFXFrameInterpolator> fi = fg_mfx;
+        id<MTLFXFrameInterpolatorBase> fi = fg_mfx;
         if (!fi) return NO;
         fg_gen[b] = fg_tex(fg_gen[b], pb.pixelFormat, pb.width, pb.height, MTLTextureUsageShaderRead | fi.outputTextureUsage);
         if (!fg_gen[b]) return NO;
@@ -4445,10 +5540,26 @@ static BOOL fg_interpolate(int a, int b, BOOL reset)
         fi.jitterOffsetY = ib->jitter[1];
         fi.depthReversed = ib->inverted != 0;
         fi.shouldResetHistory = reset;
-        fi.fence = fence;
-        id<MTLCommandBuffer> commands = [queue commandBuffer];
-        [fi encodeToCommandBuffer:commands];
+        id<MTLCommandBuffer> commands;
+        if (four) {
+            const id m4c = m4_own_commands(M4_FELL_GENERATOR);
+            if (!m4c) return NO; // (Metal 4 was left just now)
+            commands = (id<MTLCommandBuffer>)m4c;
+            m4_fi_encode(fi, fence);
+            if (!m4_good(m4c)) {
+                m4_drop(m4c, 1);
+                fg_mfx_made[0] = 0; // (one encoded into what was not sent is not to be used again)
+                return NO;
+            }
+        } else {
+            fi.fence = fence;
+            commands = [queue commandBuffer];
+            m4_to_m3(commands);
+            [(id<MTLFXFrameInterpolator>)fi encodeToCommandBuffer:commands];
+        }
         fg_timed(commands);
+        if (!four) m4_from_m3(commands, M4_FELL_GENERATOR, m4_fi_reason());
+        atomic_fetch_add(&fg_ways[2 + (four != 0)], 1);
         [commands commit];
         return YES;
     }
@@ -4458,6 +5569,7 @@ static BOOL fg_interpolate(int a, int b, BOOL reset)
     return NO;
 #else
     (void)a; (void)b; (void)reset; (void)fg_mfx; (void)fg_mfx_made; (void)fg_mfx_token;
+    (void)m4_fi_on; (void)m4_fi_made; (void)m4_fi_refused; (void)m4_fi_reason; (void)m4_fi_encode;
     static atomic_int said;
     if (!atomic_exchange(&said, 1))
         fprintf(stderr, "victory_metal: framegen: metalfx is not in this bridge: it was built with an SDK older than macOS 26's; the title's frames are shown as they are\n");
@@ -4592,8 +5704,8 @@ static void fg_report(void)
         fg_glass_sum = 0.0; fg_glass_n = 0;
         os_unfair_lock_unlock(&fg_pace_lock);
         fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_GLASS: since the line before %llu held frames came %+.1f ms sooner than asked on average; now taken as %.1f ms, the hold %.1f ms in place of %.1f\n",
-                of, of ? sum * 1e3 / (double)of : 0.0, (sooner > 0.0 ? sooner : 0.0) * 1e3, fg_glass_of(fg_hold(fg_dt_pace, fg_refresh(), fg_pace()), fg_dt_pace) * 1e3,
-                fg_hold(fg_dt_pace, fg_refresh(), fg_pace()) * 1e3);
+                of, of ? sum * 1e3 / (double)of : 0.0, (sooner > 0.0 ? sooner : 0.0) * 1e3, fg_glass_of(fg_hold(fg_dt_pace, fg_step(), fg_pace()), fg_dt_pace) * 1e3,
+                fg_hold(fg_dt_pace, fg_step(), fg_pace()) * 1e3);
     }
     if (fg_jam_on())
         fprintf(stderr, "victory_metal: framegen: VICTORY_FRAMEGEN_JAM: since the start %llu pairs with the hold made shorter for want of a drawable, by %.1f ms at most; %llu frames with nothing generated to them\n",
@@ -4609,7 +5721,7 @@ static void fg_report(void)
             "on average, %.1f at worst (VICTORY_FRAMEGEN_PACE %.2f)", pairs, pair * 1e3, off * 1e3, worst * 1e3, fg_pace());
     if (fg_pace() > 0.0)
         fprintf(stderr, "; a generated picture held %llu refreshes of %.2f ms (the title's frame taken as %.1f ms), %llu generated ones not shown "
-                "since the start (the title's next frame was there first)", fg_hold_steps(fg_dt_pace, fg_refresh(), fg_pace()), fg_refresh() * 1e3,
+                "since the start (the title's next frame was there first)", fg_hold_steps(fg_dt_pace, fg_step(), fg_pace()), fg_step() * 1e3,
                 fg_dt_pace * 1e3, atomic_load(&fg_n_dropped));
     // The waits for a drawable (fg_show): the layer has three, and the fourth asking waits for one to come back.
     const u64 dw_n = atomic_exchange(&fg_dw_n, 0), dw_ns = atomic_exchange(&fg_dw_ns, 0), dw_long = atomic_exchange(&fg_dw_long, 0), dw_worst = atomic_exchange(&fg_dw_worst, 0);
@@ -4661,6 +5773,7 @@ static void fg_draw(id<MTLRenderCommandEncoder> e, id<MTLTexture> target, const 
 static double fg_shown_at; // when the last picture was sent (the one thread that shows; fg_even)
 static void fg_show(int p, int l, double hold)
 {
+    if (!fg_on()) return; // (turned off meanwhile: the title's thread shows its frames itself, and this one is older)
     @autoreleasepool {
         const int ready = fg_ready_on();
         const u64 asked = now_ns();
@@ -4671,7 +5784,9 @@ static void fg_show(int p, int l, double hold)
         if (waited > atomic_load(&fg_dw_worst)) atomic_store(&fg_dw_worst, waited); // (one thread shows)
         fg_waited += (double)waited * 1e-9; // (VICTORY_FRAMEGEN_JAM)
         if (!drawable) return;
-        if (ready && (!fg_queue || atomic_load(&fg_queue_dead))) {
+        // (VICTORY_METAL4_PRESENT: on a queue of Metal 4's of this thread's own; else on Metal 3's, below.)
+        id m4p = ready ? m4_picture_commands() : nil;
+        if (ready && !m4p && (!fg_queue || atomic_load(&fg_queue_dead))) {
             // (After an error, one every two seconds at most.)
             static u64 made_at;
             if (!made_at || asked - made_at > 2000000000ull) {
@@ -4689,14 +5804,17 @@ static void fg_show(int p, int l, double hold)
         if (!ready) {
             pthread_mutex_lock(&submit_lock);
             recover_queue_locked();
+            m4p = m4_own_commands(M4_FELL_PRESENT);
         }
-        id<MTLCommandBuffer> commands = [ready ? fg_queue : queue commandBuffer];
+        id<MTLCommandBuffer> commands = m4p ? (id<MTLCommandBuffer>)m4p : [ready ? fg_queue : queue commandBuffer];
         if (ready && !commands) { atomic_store(&fg_queue_dead, 1); return; } // (before anything is counted)
+        if (!ready && !m4p) m4_to_m3(commands);
         // (By the title's own picture, whichever is shown: the made one goes to the very same place.)
         const struct picture_fit fit = present_fit(target, ready ? fg_held.own : fg_ring[l]);
         fit_pass(pass, &fit);
         id<MTLRenderCommandEncoder> e = [commands renderCommandEncoderWithDescriptor:pass];
-        if (!ready) [e waitForFence:fence beforeStages:MTLRenderStageFragment];
+        // (Behind the copies into the ring, which waited for both chains.)
+        if (!ready) { [e waitForFence:fence beforeStages:MTLRenderStageFragment]; CQA_UNNUMBERED(); }
         fit_draws(e, &fit);
         if (ready) fg_draw(e, target, &fg_held, p);
         else {
@@ -4712,14 +5830,21 @@ static void fg_show(int p, int l, double hold)
             [e setFragmentBytes:&hud length:sizeof(hud) atIndex:0];
             [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
         }
+        menu_over(e, fit.w, fit.h);
         if (!ready) [e updateFence:fence afterStages:MTLRenderStageFragment];
         [e endEncoding];
+        if (m4p && !(ready ? m4_picture_good(m4p) : m4_good(m4p))) { // (this one picture is not shown; the log names the call)
+            if (ready) m4_picture_drop(m4p);
+            else { m4_drop(m4p, 1); pthread_mutex_unlock(&submit_lock); }
+            return;
+        }
+        atomic_fetch_add(&fg_ways[4 + (m4p != nil)], 1);
         pg_watch(drawable, p == -2 ? 1 : p >= 0 ? 2 : 0);
         if (fg_mvfg()) {
             int generated = p == -2;
             // (The display takes a picture away at the first refresh past its hold: half a refresh later, fg_hold.)
-            const double asked_for = p == -1 && hold > 0.0 ? hold + fg_refresh() * 0.5 : 0.0;
-            on_shown(drawable, ^(id<MTLDrawable> shown) { fg_presented(generated, shown.presentedTime, asked_for); });
+            const double asked_for = p == -1 && hold > 0.0 ? hold + fg_step() * 0.5 : 0.0, held_for = p == -1 ? hold : 0.0;
+            on_shown(drawable, ^(id<MTLDrawable> shown) { fg_presented(generated, shown.presentedTime, asked_for, held_for); });
         }
         if (ready) {
             const int slot = fg_held.slot, before_slot = fg_held.before_slot;
@@ -4741,6 +5866,7 @@ static void fg_show(int p, int l, double hold)
         fg_way(commands, drawable, p != -1);
         if (hold > 0.0) [commands presentDrawable:drawable afterMinimumDuration:hold];
         else [commands presentDrawable:drawable];
+        if (!ready && !m4p) m4_from_m3(commands, M4_FELL_PRESENT, "a present of the frame generator's (VICTORY_METAL4_PRESENT=0, or the layer has no residency set)");
         [commands commit];
         fg_shown_at = CACurrentMediaTime();
         if (!ready) pthread_mutex_unlock(&submit_lock);
@@ -4771,6 +5897,7 @@ static void *fg_thread(void *unused)
         seen = fg_seq; int l = fg_latest, p = fg_prevslot, g = fg_latest_gen; double dt = fg_dt, dt_pace = fg_dt_pace; int hitch = fg_latest_hitch;
         if (fg_ready_on()) { fg_take(); dt = fg_held.dt; dt_pace = fg_held.dt_pace; hitch = fg_held.hitch; l = 0; p = fg_held.before ? 0 : -1; g = fg_held.made != nil; } // (fg_show looks at fg_held)
         pthread_mutex_unlock(&fg_mu);
+        if (!fg_on()) { behind = 0; continue; } // (a frame the GPU was still at when it was turned off)
         const double pace = fg_mvfg() ? fg_pace() : 0.0;
         if (fg_jam_on()) fg_jam_frame(dt_pace);
         // VICTORY_FRAMEGEN_PACE: the picture generated to a frame that came before the pair before it was shown is
@@ -4791,7 +5918,7 @@ static void *fg_thread(void *unused)
             // (VICTORY_FRAMEGEN_READY with a hold: as long as the hold alone. Drawn at once, a frame sent after half its
             // time is at the refresh meant or just past it, by turns; half a refresh sooner it waits there for the hold.)
             // (VICTORY_FRAMEGEN_GLASS: made longer by what the display cuts it short.)
-            double hold = pace > 0.0 ? fg_glass_of(fg_hold(dt_pace, fg_refresh(), pace), dt_pace) : 0.0;
+            double hold = pace > 0.0 ? fg_glass_of(fg_hold(dt_pace, fg_step(), pace), dt_pace) : 0.0;
             // (VICTORY_FRAMEGEN_JAM: and shorter while no drawable is free; with nothing left of it the frame follows at once.)
             if (hold > 0.0 && fg_jam_on() && fg_jam_cut > 0.0) {
                 atomic_fetch_add(&fg_n_jam_cut, 1);
@@ -4817,6 +5944,8 @@ static void fg_start(void) { pthread_t th; own_thread(&th, NULL, fg_thread, NULL
 static BOOL fg_submit(struct present_args *a)
 {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
+    static pthread_once_t watched = PTHREAD_ONCE_INIT;
+    pthread_once(&watched, fg_screen_watch);
     pthread_once(&once, fg_start);
     fg_tick();
     id<MTLTexture> cur = TOBJ(a->texture), ov = a->overlay ? TOBJ(a->overlay) : nil;
@@ -4872,20 +6001,11 @@ static BOOL fg_submit(struct present_args *a)
         memset(&fg_pin, 0, sizeof fg_pin);
     }
     recover_queue_locked();
-    id<MTLCommandBuffer> commands = [queue commandBuffer];
-    id<MTLBlitCommandEncoder> b = [commands blitCommandEncoder];
-    [b waitForFence:fence];
-    [b copyFromTexture:cur toTexture:fg_ring[w]];
-    if (ov) [b copyFromTexture:ov toTexture:fg_oring[w]];
-    [b updateFence:fence];
-    if (rr_frag_level() >= 3) [b updateFence:gfence];
-    [b endEncoding];
     struct fg_sent *const sent = calloc(1, sizeof *sent);
     atomic_store(&sent->left, 1);
     sent->at = CACurrentMediaTime();
     fg_sending = sent;
-    fg_grouped(commands);
-    [commands commit];
+    fg_copy(w, cur, ov);
     if (fg_mvfg()) {
         atomic_fetch_add(&fg_n_real, 1);
         BOOL reset = fg_in[w].reset || l < 0 || fresh || !fg_in[l].valid;
@@ -4917,11 +6037,13 @@ static BOOL fg_submit(struct present_args *a)
                 id<MTLTexture> ts[5] = { fg_ring[l], fg_gen[w], fg_ring[w], fg_depth[w], fg_motion[w] };
                 static const char *tn[5] = { "fg-older", "fg-generated", "fg-newer", "fg-depth", "fg-motion" };
                 shot_commands = [queue commandBuffer];
+                m4_to_m3(shot_commands);
                 id<MTLBlitCommandEncoder> sb = [shot_commands blitCommandEncoder];
                 [sb waitForFence:fence];
                 for (int i = 0; i < 5; i++) { snprintf(shots[nshots].name, 64, "%s", tn[i]); if (shot_copy(sb, ts[i], &shots[nshots])) nshots++; }
                 [sb updateFence:fence];
                 [sb endEncoding];
+                m4_from_m3(shot_commands, M4_FELL_OTHER, "a shot's copies (VICTORY_METAL_SHOT)");
                 [shot_commands commit];
             }
         }
@@ -4963,6 +6085,7 @@ static NTSTATUS present(void *p)
             for (unsigned k = 0; k < 3; k++) tl_slow_before[k] = tl_phead > k + 1 ? tl_pres[(tl_phead - 1 - k) % 32] - tl_pres[(tl_phead - 2 - k) % 32] : 0; }
         tl_pres[tl_phead++ % 32] = nowt; os_unfair_lock_unlock(&tl_lock); }
     struct present_args *a = p;
+    m4_frame();
     atomic_fetch_add(&present_no, 1);
     pg_report();
     @autoreleasepool {
@@ -4979,6 +6102,7 @@ static NTSTATUS present(void *p)
         }
         u64 start = now_ns();
         if (a->refit) fit_layer();
+        if (__builtin_expect(atomic_load_explicit(&present_next_there, memory_order_relaxed), 0)) present_next();
         if (fg_on() && a->texture && make_present_pipeline(a->pq != 0) && blend_pipeline && fg_submit(a)) {
             a->waited_ns = 0;
             a->cpu_ns = now_ns() - start;
@@ -4996,7 +6120,7 @@ static NTSTATUS present(void *p)
         pass.colorAttachments[0].texture = target;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderPipelineState> pipeline = a->texture ? make_present_pipeline(a->pq != 0) : nil;
-        if (!pipeline && fps_overlay_enabled()) make_present_pipeline(0);
+        if (!pipeline && (fps_overlay_enabled() || atomic_load(&menu_on))) make_present_pipeline(0);
         if (pipeline) {
             pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
         } else {
@@ -5019,7 +6143,11 @@ static NTSTATUS present(void *p)
         atomic_fetch_add(&pa_presents, 1);
         present_half();
         atomic_fetch_add(&bp_presents, 1);
-        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        // (VICTORY_METAL4_PRESENT: on Metal 4's queue, as the title's work. A shot's copies are made on Metal 3's.)
+        const int shot_now = shot_dir() && atomic_load(&shot_state) == 1;
+        const id m4p = shot_now ? nil : m4_own_commands(M4_FELL_PRESENT);
+        id<MTLCommandBuffer> commands = m4p ? (id<MTLCommandBuffer>)m4p : [queue commandBuffer];
+        if (!m4p) m4_to_m3(commands);
         // VICTORY_METAL_SHOT: arm on <folder>/go (record the next frame's passes), dump at the present after it.
         struct shot_item shots[40]; int nshots = 0; BOOL shooting = NO;
         if (shot_dir()) {
@@ -5032,6 +6160,7 @@ static NTSTATUS present(void *p)
                 shooting = YES; shot_frame = a->frame;
                 id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
                 [blit waitForFence:fence];
+                CQA_WAIT(blit);
                 os_unfair_lock_lock(&shot_lock); NSArray<id<MTLTexture>> *rts = [shot_rts copy]; atomic_store(&shot_state, 2); os_unfair_lock_unlock(&shot_lock);
                 for (NSUInteger i = 0; i < rts.count && nshots < 36; i++) { snprintf(shots[nshots].name, 64, "rt%02lu", (unsigned long)i); if (shot_copy(blit, rts[i], &shots[nshots])) nshots++; }
                 if (a->texture) { snprintf(shots[nshots].name, 64, "plane"); if (shot_copy(blit, TOBJ(a->texture), &shots[nshots])) nshots++; }
@@ -5050,6 +6179,8 @@ static NTSTATUS present(void *p)
         // After every encoder submitted before it, and before the next frame
         // overwrites the presented texture (all untracked).
         [encoder waitForFence:fence beforeStages:MTLRenderStageFragment];
+        CQA_WAIT_FRAGMENT(encoder);
+        CQA_UNNUMBERED();
         fit_draws(encoder, &fit);
         if (pipeline) {
             // VICTORY_METAL_PRESENT_ONE_PASS=1: the overlay in the picture's own pass.
@@ -5072,6 +6203,7 @@ static NTSTATUS present(void *p)
             [encoder setFragmentBytes:&hud length:sizeof(hud) atIndex:0];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
         }
+        menu_over(encoder, fit.w, fit.h);
         [encoder updateFence:fence afterStages:MTLRenderStageFragment];
         [encoder endEncoding];
         // (`gap_note`: the call, the drawable, and the commit.)
@@ -5103,7 +6235,9 @@ static NTSTATUS present(void *p)
         }
         pg_watch(drawable, 0);
         [commands presentDrawable:drawable];
-        [commands commit];
+        if (!m4p) m4_from_m3(commands, M4_FELL_PRESENT, shot_now ? "a present with a shot's copies (VICTORY_METAL_SHOT)" : "a present (VICTORY_METAL4_PRESENT=0, or the layer has no residency set)");
+        if (m4p && !m4_good(m4p)) m4_drop(m4p, 1); // (this one picture is not shown)
+        else [commands commit];
         pthread_mutex_unlock(&submit_lock);
         static struct shot_item kept[40]; static int nkept; static u64 kept_frame;
         if (shooting && shot_pair) {
@@ -5346,12 +6480,22 @@ static char copy_place_key; // (its address is the key)
 static _Atomic u64 copy_far; // copies that met one before them under another buffer alone
 static _Atomic u64 copy_far_all, copy_far_barred; // those of the whole run, and the barriers for them (order_test)
 // Where the title has the memory a buffer begins at (0: not known).
-static u64 copy_place(u64 handle)
+static u64 buffer_place(id<MTLBuffer> b)
 {
-    __unsafe_unretained id<MTLBuffer> b = OBJ(handle);
     NSNumber *at = objc_getAssociatedObject(b, &copy_place_key);
     if (at) return at.unsignedLongLongValue;
     return b.storageMode == MTLStorageModeShared ? (u64)(uintptr_t)b.contents : 0;
+}
+static u64 copy_place(u64 handle) { return buffer_place(OBJ(handle)); }
+// Whether a wrap is to keep that: for VICTORY_METAL_COPY_OVERLAP, and for Metal 4's copies (metal-bridge-m4.sh).
+static int copy_places(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *four = getenv("VICTORY_METAL4_CMD");
+        on = copy_overlap() || (four && *four && strcmp(four, "0"));
+    }
+    return on;
 }
 // Whether two stretches of memory (buffer, offset, bytes) share a byte: 1 in one buffer, 2 under two.
 static int copy_spans_meet(u64 b1, u64 o1, u64 n1, u64 b2, u64 o2, u64 n2)
@@ -5425,7 +6569,7 @@ static NTSTATUS wrap(void *p)
             return 0;
         }
         b.label = @"w";
-        if (copy_overlap()) objc_setAssociatedObject(b, &copy_place_key, @(a->va), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (copy_places()) objc_setAssociatedObject(b, &copy_place_key, @(a->va), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         atomic_fetch_add(&mem_wrap, (long long)a->len);
         if (!deferred) make_resident(b);
         a->handle = hand_out(b);
@@ -5500,7 +6644,12 @@ static void release_held_in_pool(void)
     // Each handed over at +1, as a handle is, so it is freed inside release_now as before.
     while (ready.count) {
         void *raw;
-        @autoreleasepool { raw = (__bridge_retained void *)ready.lastObject; [ready removeLastObject]; }
+        @autoreleasepool {
+            id last = ready.lastObject;
+            if ([last isKindOfClass:[NSArray class]]) own_left([(NSArray *)last firstObject]); // (`retire`'s)
+            raw = (__bridge_retained void *)last;
+            [ready removeLastObject];
+        }
         release_now(raw);
     }
 }
@@ -5514,6 +6663,7 @@ static void release_held_in_pool(void)
 static void retire(id object)
 {
     if (!object) return;
+    m4_let_go(object);
     os_unfair_lock_lock(&held_lock);
     u64 after = __atomic_load_n(&last_serial, __ATOMIC_ACQUIRE) + 1;
     if (!held_objects) { held_objects = [NSMutableArray new]; held_serials = [NSMutableArray new]; }
@@ -5555,6 +6705,7 @@ static NTSTATUS release_handle(void *p)
                 peek = nil;
             }
             id object = (__bridge_transfer id)(void *)(uintptr_t)a->handle;
+            m4_let_go(object);
             os_unfair_lock_lock(&held_lock);
             // A command buffer being encoded now commits as last_serial + 1. (Read under the lock, so the serials of
             // the list never go down: the review of f9dd9049.)
@@ -5888,6 +7039,82 @@ static long number(NSString *json, const char *name, long otherwise)
     return at && sscanf(at + strlen(key), "%ld", &value) == 1 ? value : otherwise;
 }
 
+// shaders in their files: begin
+// VICTORY_METAL_IR_MAPPED=1 (off by default): where Metal gets the bytes of a converted shader from (convert_as). After
+// HybridMac 1c0692c (tools/metal/bridge/shader-file.h, bobaknabe, GPL-3.0-or-later), changed: off unless asked for, only on
+// a disk inside the Mac, and the line counts every library.
+// Each converted shader is a file of its own in the cache. It is read whole and copied once more for Metal, and that copy
+// stays for as long as Metal holds it: the program's own memory, which macOS can only compress or write to the disk. With
+// the switch the file is mapped and Metal is given the place in it; macOS drops such pages when it needs room and reads
+// them again. If Metal makes a copy of its own it lets go of ours at once: then the line says that it holds about none,
+// and the switch saves nothing.
+//
+// A mapped file must not get shorter while somebody reads it, or the program ends. A file of the cache is written under
+// another name and renamed over the old one (convert_as), nothing writes into one, and what is mapped stays as it was when
+// the file is replaced or deleted. A disk that is unplugged takes the pages with it: so a cache on one is copied as before.
+// tools/macos/tests/shader-files.sh checks it without a GPU.
+static _Atomic int sf_mapped;                           // the switch is on, the disk will do, and Metal has refused none
+static _Atomic u64 sf_given, sf_given_bytes, sf_told_at; // given without a copy so far; when the log last said so
+static _Atomic long long sf_held, sf_held_bytes;        // of those, what Metal still has
+
+// `dir`: the cache's folder
+static void sf_start(NSString *dir)
+{
+    const char *e = getenv("VICTORY_METAL_IR_MAPPED");
+    if (!e || strcmp(e, "1")) return;
+    NSNumber *local = nil, *internal = nil;
+    NSURL *url = [NSURL fileURLWithPath:dir isDirectory:YES];
+    [url getResourceValue:&local forKey:NSURLVolumeIsLocalKey error:NULL];
+    [url getResourceValue:&internal forKey:NSURLVolumeIsInternalKey error:NULL];
+    const int will_do = local.boolValue && internal.boolValue;
+    atomic_store(&sf_mapped, will_do);
+    fprintf(stderr, "victory_metal: VICTORY_METAL_IR_MAPPED=1: %s\n", will_do ? "converted shaders are used in their files, without a copy in memory"
+                                                                              : "the shader cache is not on a disk inside this Mac: copied, as without it");
+}
+
+// A file of the cache, nil if there is none
+static NSData *sf_read(NSString *path)
+{
+    return atomic_load(&sf_mapped) ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedAlways error:NULL] : [NSData dataWithContentsOfFile:path];
+}
+
+// `len` bytes of `whole` from `at` on, for Metal. Without a copy `whole` stays until Metal lets go of them, and nobody may
+// change it from here on.
+static dispatch_data_t sf_bytes(NSData *whole, size_t at, size_t len, int copy)
+{
+    const char *from = (const char *)whole.bytes + at;
+    if (copy) return dispatch_data_create(from, len, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    atomic_fetch_add(&sf_held, 1);
+    atomic_fetch_add(&sf_held_bytes, (long long)len);
+    __block NSData *held = whole;
+    return dispatch_data_create(from, len, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        held = nil;
+        atomic_fetch_sub(&sf_held, 1);
+        atomic_fetch_sub(&sf_held_bytes, (long long)len);
+    });
+}
+
+// The library in them, made by `make` (newLibraryWithData). Should Metal refuse it and take a copy, all are copied from then on.
+static id sf_library(NSData *whole, size_t at, size_t len, id (^make)(dispatch_data_t data))
+{
+    if (!atomic_load(&sf_mapped)) return make(sf_bytes(whole, at, len, 1));
+    id library = make(sf_bytes(whole, at, len, 0));
+    if (!library) {
+        library = make(sf_bytes(whole, at, len, 1));
+        if (library && atomic_exchange(&sf_mapped, 0))
+            fprintf(stderr, "victory_metal: VICTORY_METAL_IR_MAPPED: Metal takes a converted shader only as a copy: all are copied from here on\n");
+        return library;
+    }
+    const u64 given = atomic_fetch_add(&sf_given, 1) + 1, bytes = atomic_fetch_add(&sf_given_bytes, len) + len;
+    const u64 now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    u64 told = atomic_load(&sf_told_at);
+    if ((!told || now - told >= 60000000000ull) && atomic_compare_exchange_strong(&sf_told_at, &told, now))
+        fprintf(stderr, "victory_metal: VICTORY_METAL_IR_MAPPED: %llu converted shaders (%.0f MB) given to Metal without a copy so far, and it still holds %lld (%.0f MB)\n",
+                given, bytes / 1e6, atomic_load(&sf_held), atomic_load(&sf_held_bytes) / 1e6);
+    return library;
+}
+// shaders in their files: end
+
 static NSString *ir_cache_key(u64 dxil, u64 len, int mode, int dual, int nobounds)
 {
     CC_SHA256_CTX ctx;
@@ -5965,7 +7192,7 @@ static id<MTLFunction> convert_as(u64 dxil, u64 len, int mode, long *vertex_outp
     // 2. On-disk IR cache lookup.
     NSString *file_path = (!library && ir_cache_dir) ? [ir_cache_dir stringByAppendingPathComponent:[key stringByAppendingString:@".ir"]] : nil;
     if (!library && file_path) {
-        NSData *blob = [NSData dataWithContentsOfFile:file_path];
+        NSData *blob = sf_read(file_path);
         if (blob.length >= 16) {
             const uint8_t *p = (const uint8_t *)blob.bytes;
             uint32_t h[4];
@@ -5973,9 +7200,7 @@ static id<MTLFunction> convert_as(u64 dxil, u64 len, int mode, long *vertex_outp
             if (h[0] == IR_MAGIC && (size_t)16 + h[1] + h[2] + h[3] == blob.length && h[1] > 0 && h[3] > 0) {
                 NSString *e_str = [[NSString alloc] initWithBytes:p + 16 length:h[1] encoding:NSUTF8StringEncoding];
                 NSString *j_str = h[2] ? [[NSString alloc] initWithBytes:p + 16 + h[1] length:h[2] encoding:NSUTF8StringEncoding] : nil;
-                dispatch_data_t data = dispatch_data_create(p + 16 + h[1] + h[2], h[3], NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-                NSError *lib_err = nil;
-                id<MTLLibrary> lib = [device newLibraryWithData:data error:&lib_err];
+                id<MTLLibrary> lib = sf_library(blob, (size_t)16 + h[1] + h[2], h[3], ^id(dispatch_data_t data) { return [device newLibraryWithData:data error:NULL]; });
                 if (lib && e_str) {
                     library = lib;
                     entry = e_str;
@@ -6057,9 +7282,8 @@ static id<MTLFunction> convert_as(u64 dxil, u64 len, int mode, long *vertex_outp
             snprintf(err, errlen, "no metallib for stage %d", stage);
             return nil;
         }
-        NSError *lib_err = nil;
-        dispatch_data_t data = dispatch_data_create(bytes.bytes, bytes.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
-        library = [device newLibraryWithData:data error:&lib_err];
+        __block NSError *lib_err = nil;
+        library = sf_library(bytes, 0, bytes.length, ^id(dispatch_data_t data) { return [device newLibraryWithData:data error:&lib_err]; });
         if (!library) {
             snprintf(err, errlen, "newLibraryWithData: %s", lib_err.localizedDescription.UTF8String ?: "?");
             return nil;
@@ -6153,6 +7377,7 @@ static int arc_with(id<MTLFunction> fragment)
 {
     if (!use_binary_archive()) return 0;
     if (!fragment) atomic_fetch_add(&arc_n[6], 1);
+    if (!fragment && arc_batch) arc_mine[4]++;
     return fragment != nil;
 }
 static int use_binary_archive(void)
@@ -6830,7 +8055,7 @@ static NTSTATUS hdr_test(void *p)
     a->ok = 0;
     pthread_mutex_lock(&present_tests);
     @autoreleasepool {
-        id<MTLRenderPipelineState> kept[4] = { present_pipeline, one_pipeline, one_exact_pipeline, sharp_exact_pipeline }, overlay_kept = overlay_pipeline, hud_kept = fps_hud_pipeline;
+        id<MTLRenderPipelineState> kept[4] = { present_pipeline, one_pipeline, one_exact_pipeline, sharp_exact_pipeline }, overlay_kept = overlay_pipeline, hud_kept = fps_hud_pipeline, menu_kept = menu_pipeline;
         const int layer_kept = hdr_layer;
         present_test_pipes = 1;
         hdr_layer = 1;
@@ -6895,7 +8120,7 @@ static NTSTATUS hdr_test(void *p)
         hdr_layer = layer_kept;
         for (int i = 0; i < 2; i++) for (int k = 0; k < 4; k++) hdr_passes[i][k] = nil;
         present_pipeline = kept[0]; one_pipeline = kept[1]; one_exact_pipeline = kept[2]; sharp_exact_pipeline = kept[3];
-        overlay_pipeline = overlay_kept; fps_hud_pipeline = hud_kept;
+        overlay_pipeline = overlay_kept; fps_hud_pipeline = hud_kept; menu_pipeline = menu_kept;
     }
     pthread_mutex_unlock(&present_tests);
     return 0;
@@ -6906,18 +8131,32 @@ static NTSTATUS hdr_test(void *p)
 // `ui` over them (`shown`, `shown_own`; blue in the low bits). `flags`: rules off. All pictures a word a texel. `ok` 2: as asked;
 // 1: the passes were there and nothing was generated. `tw` x `th`, if given: a window of that size, as with
 // VICTORY_PRESENT_FIT=1, with the counter over the picture if `hud`.
-struct fg_frame_test_args { u64 ok, w, h, pq, flags, a, b, ui, out, shown, shown_own; float mx, my; u64 scale, tw, th, hud; };
+// `frames` (even; else as above): instead, so many pictures in a row at `a`, each with its depth (`depth`, floats of `rw` x `rh`), its
+// motion vectors (`motion`, two half floats a word) and its jitter (`jitter`, two floats), go the generator's way: the copy, then the
+// frame between it and the one before by fg_generate, or with `mfx` by fg_interpolate (waited for till it is made). `out` and the two
+// shown are the last one's. `ways`: what went by which queue (fg_ways).
+struct fg_frame_test_args { u64 ok, w, h, pq, flags, a, b, ui, out, shown, shown_own; float mx, my; u64 scale, tw, th, hud, frames, rw, rh, depth, motion, jitter, mfx, ways[6]; };
+static NSMutableArray *fgt_ours; // (under present_tests: what Metal 4 is to find resident, till the test's end)
+static id<MTLTexture> fgt_own(id<MTLTexture> t)
+{
+    if (!fgt_ours) fgt_ours = [NSMutableArray new];
+    if (t) [fgt_ours addObject:t];
+    own_resident(t);
+    return t;
+}
 static void fgt_read(id<MTLTexture> from, u64 to)
 {
     id<MTLBuffer> at = [device newBufferWithLength:from.width * from.height * 4 options:MTLResourceStorageModeShared];
     pthread_mutex_lock(&submit_lock);
     id<MTLCommandBuffer> commands = [queue commandBuffer];
+    m4_to_m3(commands);
     id<MTLBlitCommandEncoder> e = [commands blitCommandEncoder];
     [e waitForFence:fence];
     [e copyFromTexture:from sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(from.width, from.height, 1)
               toBuffer:at destinationOffset:0 destinationBytesPerRow:from.width * 4 destinationBytesPerImage:0];
     [e updateFence:fence];
     [e endEncoding];
+    m4_from_m3(commands, M4_FELL_OTHER, "a test's reading back");
     [commands commit];
     pthread_mutex_unlock(&submit_lock);
     [commands waitUntilCompleted];
@@ -6927,7 +8166,42 @@ static id<MTLTexture> fgt_filled(NSUInteger w, NSUInteger h, MTLPixelFormat form
 {
     id<MTLTexture> t = pt_texture(w, h, format, NULL, 0);
     [t replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:px bytesPerRow:w * (format == MTLPixelFormatRG32Float ? 8 : 4)];
-    return t;
+    return fgt_own(t);
+}
+// `frames` pictures the generator's way; the last is in slot 1. Whether each was made.
+static BOOL fgt_row(const struct fg_frame_test_args *a, MTLPixelFormat pf)
+{
+    const NSUInteger w = a->w, h = a->h, rw = a->rw, rh = a->rh;
+    const double dt_kept = fg_dt;
+    BOOL made = YES;
+    fg_dt = 0.04;
+    for (u64 n = 0; n < a->frames && made; n++) {
+        @autoreleasepool {
+            const int s = (int)(n & 1);
+            const float *const jitter = (const float *)a->jitter + 2 * n;
+            id<MTLTexture> cur = fgt_filled(w, h, pf, (const uint32_t *)a->a + n * w * h);
+            fg_depth[s] = fgt_filled(rw, rh, MTLPixelFormatR32Float, (const uint32_t *)a->depth + n * rw * rh);
+            fg_motion[s] = fgt_filled(rw, rh, MTLPixelFormatRG16Float, (const uint32_t *)a->motion + n * rw * rh);
+            fg_in[s] = (struct fg_inputs){ .valid = 1, .rsz = { (uint32_t)rw, (uint32_t)rh }, .inverted = 1, .vscale = { 1, 1 }, .planes = { 10000.0f, 0.15f },
+                                           .jitter = { jitter[0], jitter[1] }, .fov = 0.865f };
+            pthread_mutex_lock(&submit_lock);
+            fg_ring[s] = fg_fit(fg_ring[s], cur);
+            fg_pq[s] = a->pq != 0;
+            fg_copy(s, cur, nil);
+            pthread_mutex_unlock(&submit_lock);
+            for (int tries = 0;; tries++) {
+                pthread_mutex_lock(&submit_lock);
+                fg_test_flags = (uint32_t)a->flags;
+                made = a->mfx ? fg_interpolate(n ? !s : -1, s, n == 0) : n ? fg_generate(!s, s) : YES;
+                fg_test_flags = 0;
+                pthread_mutex_unlock(&submit_lock);
+                if (made || n || tries >= 1800) break;
+                usleep(50000);
+            }
+        }
+    }
+    fg_dt = dt_kept;
+    return made;
 }
 static NTSTATUS fg_frame_test(void *p)
 {
@@ -6935,7 +8209,7 @@ static NTSTATUS fg_frame_test(void *p)
     a->ok = 0;
     pthread_mutex_lock(&present_tests);
     @autoreleasepool {
-        id<MTLRenderPipelineState> kept[4] = { present_pipeline, one_pipeline, one_exact_pipeline, sharp_exact_pipeline }, overlay_kept = overlay_pipeline, hud_kept = fps_hud_pipeline, blend_kept = blend_pipeline;
+        id<MTLRenderPipelineState> kept[4] = { present_pipeline, one_pipeline, one_exact_pipeline, sharp_exact_pipeline }, overlay_kept = overlay_pipeline, hud_kept = fps_hud_pipeline, blend_kept = blend_pipeline, menu_kept = menu_pipeline;
         const int layer_kept = hdr_layer;
         for (int i = 0; i < 6000 && !fg_pipelines() && atomic_load(&fg_pipe_state) != 3; i++) usleep(10000);
         hdr_layer = a->pq != 0;
@@ -6946,6 +8220,11 @@ static NTSTATUS fg_frame_test(void *p)
             make_present_pipeline(0);
             a->ok = 1;
             const MTLPixelFormat pf = a->pq ? MTLPixelFormatRGB10A2Unorm : MTLPixelFormatRGBA8Unorm;
+            u64 ways[6];
+            for (int i = 0; i < 6; i++) ways[i] = atomic_load(&fg_ways[i]);
+            BOOL made;
+            if (a->frames) made = fgt_row(a, pf);
+            else {
             float *one = malloc(w * h * 8);
             for (NSUInteger i = 0; i < w * h; i++) one[i] = 0.01f;
             id<MTLTexture> depth = fgt_filled(w, h, MTLPixelFormatR32Float, one);
@@ -6959,14 +8238,15 @@ static NTSTATUS fg_frame_test(void *p)
                 fg_pq[i] = a->pq != 0; fg_in[i] = in; fg_depth[i] = depth; fg_motion[i] = motion;
             }
             fg_test_flags = (uint32_t)a->flags;
-            const BOOL made = fg_generate(0, 1);
+            made = fg_generate(0, 1);
             fg_test_flags = 0;
             pthread_mutex_unlock(&submit_lock);
+            }
             if (made) {
                 fgt_read(fg_gen[1], a->out);
                 const struct fg_pics x = { fg_ring[1], nil, fg_gen[1], a->ui ? fgt_filled(w, h, MTLPixelFormatRGBA8Unorm, (const void *)a->ui) : nil, present_four_for(fg_pq[1]), 1, -1, 0.0, 0.0, 0 };
                 for (int i = 0; i < 2; i++) {
-                    id<MTLTexture> target = pt_texture(a->tw ? a->tw : w * scale, a->th ? a->th : h * scale, hdr_layer ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm, NULL, 1);
+                    id<MTLTexture> target = fgt_own(pt_texture(a->tw ? a->tw : w * scale, a->th ? a->th : h * scale, hdr_layer ? MTLPixelFormatBGR10A2Unorm : MTLPixelFormatBGRA8Unorm, NULL, 1));
                     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
                     pass.colorAttachments[0].texture = target;
                     pass.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -6974,10 +8254,14 @@ static NTSTATUS fg_frame_test(void *p)
                     const struct picture_fit fit = present_fit(target, fg_ring[1]);
                     present_fit_test = 0;
                     fit_pass(pass, &fit);
+                    // (With Metal 4 the made one as with VICTORY_FRAMEGEN_READY, the title's own as without it.)
+                    const id m4r = i ? nil : m4_picture_commands();
                     pthread_mutex_lock(&submit_lock);
-                    id<MTLCommandBuffer> commands = [queue commandBuffer];
+                    const id m4p = m4r ?: m4_own_commands(M4_FELL_PRESENT);
+                    id<MTLCommandBuffer> commands = m4p ? (id<MTLCommandBuffer>)m4p : [queue commandBuffer];
+                    if (!m4p) m4_to_m3(commands);
                     id<MTLRenderCommandEncoder> e = [commands renderCommandEncoderWithDescriptor:pass];
-                    [e waitForFence:fence beforeStages:MTLRenderStageFragment];
+                    if (!m4r) [e waitForFence:fence beforeStages:MTLRenderStageFragment];
                     fit_draws(e, &fit);
                     fg_draw(e, target, &x, i ? -1 : -2);
                     if (a->hud && fps_hud_pipeline) {
@@ -6988,20 +8272,35 @@ static NTSTATUS fg_frame_test(void *p)
                         [e setFragmentBytes:&hud length:sizeof(hud) atIndex:0];
                         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6];
                     }
-                    [e updateFence:fence afterStages:MTLRenderStageFragment];
+                    if (!m4r) [e updateFence:fence afterStages:MTLRenderStageFragment];
                     [e endEncoding];
-                    [commands commit];
+                    dispatch_semaphore_t over = dispatch_semaphore_create(0);
+                    const int sent = !m4p || (m4r ? m4_picture_good(m4r) : m4_good(m4p));
+                    if (sent) {
+                        on_done(commands, ^(id<MTLCommandBuffer> done) { (void)done; dispatch_semaphore_signal(over); });
+                        if (!m4p) m4_from_m3(commands, M4_FELL_OTHER, "a test's present");
+                        atomic_fetch_add(&fg_ways[4 + (m4p != nil)], 1);
+                        [commands commit];
+                    } else if (m4r) m4_picture_drop(m4r);
+                    else m4_drop(m4p, 1);
                     pthread_mutex_unlock(&submit_lock);
+                    if (!sent) continue; // (`ways` says so)
+                    dispatch_semaphore_wait(over, dispatch_time(DISPATCH_TIME_NOW, 20 * (int64_t)NSEC_PER_SEC));
                     fgt_read(target, i ? a->shown_own : a->shown);
                 }
                 a->ok = 2;
             }
+            for (int i = 0; i < 6; i++) a->ways[i] = atomic_load(&fg_ways[i]) - ways[i];
+            // (All that was sent has ended, but for what was not read back.)
+            for (int i = 0; i < 2; i++) { own_replaced(fg_gen[i]); if (a->frames) own_replaced(fg_ring[i]); }
+            for (id<MTLTexture> t in fgt_ours) own_replaced(t);
+            [fgt_ours removeAllObjects];
             for (int i = 0; i < 2; i++) { fg_ring[i] = nil; fg_pq[i] = 0; memset(&fg_in[i], 0, sizeof fg_in[i]); fg_depth[i] = fg_motion[i] = fg_gen[i] = nil; }
         }
         hdr_layer = layer_kept;
         for (int i = 0; i < 2; i++) for (int k = 0; k < 4; k++) hdr_passes[i][k] = nil;
         present_pipeline = kept[0]; one_pipeline = kept[1]; one_exact_pipeline = kept[2]; sharp_exact_pipeline = kept[3];
-        overlay_pipeline = overlay_kept; fps_hud_pipeline = hud_kept; blend_pipeline = blend_kept;
+        overlay_pipeline = overlay_kept; fps_hud_pipeline = hud_kept; blend_pipeline = blend_kept; menu_pipeline = menu_kept;
     }
     pthread_mutex_unlock(&present_tests);
     return 0;
@@ -7719,10 +9018,10 @@ static NTSTATUS make_pipeline(void *p)
             if (!pipeline) {
                 cd.binaryArchives = nil;
                 pipeline = [device newComputePipelineStateWithDescriptor:cd options:MTLPipelineOptionNone reflection:nil error:&error];
-                if (pipeline) {
+                if (pipeline && arc_batch != 2) {
                     NSError *ae = nil;
                     pthread_rwlock_wrlock(&archive_lock);
-                    BOOL added = [binary_archive addComputePipelineFunctionsWithDescriptor:cd error:&ae];
+                    BOOL added = arc_put(cd, &ae);
                     arc_added(added, ae, cd);
                     pthread_rwlock_unlock(&archive_lock);
                 }
@@ -7755,6 +9054,7 @@ static NTSTATUS make_pipeline(void *p)
                 three(json, "tg_size", nb[at].tg);
                 nb_enter(at);
                 atomic_store(&nb_n, at + 1);
+                pw_name((u64)(uintptr_t)(__bridge void *)pipeline, plain);
             }
             os_unfair_lock_unlock(&nb_lock);
             if (at >= NB_MAX) { SAY(a->err, "more than %d second pipelines", NB_MAX); return 0; }
@@ -7766,6 +9066,7 @@ static NTSTATUS make_pipeline(void *p)
             return 0;
         }
         a->handle = hand_out(pipeline);
+        pw_name(a->handle, a->handle);
         if (so_on()) {
             const u64 fnv = so_fnv(a->dxil, a->len);
             const int listed = so_listed(0, fnv);
@@ -8290,6 +9591,7 @@ static NTSTATUS make_graphics(void *p)
             a->convert_us = (now_ns() - t) / 1000;
             if (!wire_pipeline) return 0;
             a->handle = hand_out(wire_pipeline);
+            pw_name(a->handle, a->handle);
             a->ok = 1;
             return 0;
         }
@@ -8377,10 +9679,10 @@ static NTSTATUS make_graphics(void *p)
                     if (!pipeline) {
                         d.binaryArchives = nil;
                         pipeline = [device newRenderPipelineStateWithDescriptor:d error:&error];
-                        if (pipeline) {
+                        if (pipeline && arc_batch != 2) {
                             NSError *ae = nil;
                             pthread_rwlock_wrlock(&archive_lock);
-                            BOOL added = [binary_archive addRenderPipelineFunctionsWithDescriptor:d error:&ae];
+                            BOOL added = arc_put(d, &ae);
                             arc_added(added, ae, d);
                             pthread_rwlock_unlock(&archive_lock);
                         }
@@ -8409,10 +9711,10 @@ static NTSTATUS make_graphics(void *p)
                     if (!pipeline) {
                         d.binaryArchives = nil;
                         pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&error];
-                        if (pipeline) {
+                        if (pipeline && arc_batch != 2) {
                             NSError *ae = nil;
                             pthread_rwlock_wrlock(&archive_lock);
-                            BOOL added = [binary_archive addMeshRenderPipelineFunctionsWithDescriptor:d error:&ae];
+                            BOOL added = arc_put(d, &ae);
                             arc_added(added, ae, d);
                             pthread_rwlock_unlock(&archive_lock);
                         }
@@ -8445,10 +9747,10 @@ static NTSTATUS make_graphics(void *p)
                     if (!pipeline) {
                         d.binaryArchives = nil;
                         pipeline = [device newRenderPipelineStateWithMeshDescriptor:d options:MTLPipelineOptionNone reflection:nil error:&error];
-                        if (pipeline) {
+                        if (pipeline && arc_batch != 2) {
                             NSError *ae = nil;
                             pthread_rwlock_wrlock(&archive_lock);
-                            BOOL added = [binary_archive addMeshRenderPipelineFunctionsWithDescriptor:d error:&ae];
+                            BOOL added = arc_put(d, &ae);
                             arc_added(added, ae, d);
                             pthread_rwlock_unlock(&archive_lock);
                         }
@@ -8481,11 +9783,13 @@ static NTSTATUS make_graphics(void *p)
                 // Never the checked one again, from whatever cache: that would measure nothing.
                 if ((u64)(uintptr_t)(__bridge void *)pipeline == rb_of) { SAY(a->err, "the first pipeline came back"); return 0; }
                 if (!rb_add(rb_of, pipeline, rb_program)) { SAY(a->err, "more than %d second render pipelines", RB_CAP / 4 * 3); return 0; }
+                pw_name((u64)(uintptr_t)(__bridge void *)pipeline, rb_of);
                 a->handle = 0;
                 a->ok = 1;
                 return 0;
             }
             a->handle = hand_out(pipeline);
+            pw_name(a->handle, a->handle);
             if (so_on()) {
                 const int listed = a->fragment && so_listed(1, so_fnv(a->fragment, a->fragment_len));
                 if (a->fragment) atomic_fetch_add(&so_made[2], 1);
@@ -8598,7 +9902,7 @@ enum {
                      // depth, the output, width | height << 32, gain | depth bias, red | green, blue | reversed (1), the
                      // jitter x y in output pixels, scale x y (float bits), the scene depth's resource id, dark | 0
     K_SMALL_PASS = 31, // VICTORY_METAL_SMALL_PASSES (ABI 55), a full-target pass of the title's as
-                     // a kernel (SMALL_PASS_SOURCE): which (0 along x, 1 along y), resource heap, the pixel stage's static
+                     // a kernel (SMALL_PASS_SOURCE): which (0 along x, 1 along y; ABI 66: 2 SMALL_DOWN_SOURCE's), resource heap, the pixel stage's static
                      // samplers (a GPU address), the program's user data word, target view (2D, one level),
                      // width | height << 32; or 2 alone: the pass just drawn is one of them, left a pass (`sps_note`)
     K_VISIBILITY = 32, // VICTORY_METAL_OCCLUSION_QUERIES (ABI 58; from WinMac #313, GPL-3.0-or-later), in a render pass:
@@ -8608,6 +9912,9 @@ enum {
     K_RAIN_RESOLVE = 33, // VICTORY_RAIN_LAYER (ABI 61; `rain_resolve` below), behind an upscale: the raindrops' layer (0: none
                      // yet), the output, width | height << 32, jitter x y, scale x y, near plane | edge (float bits), the scene
                      // depth's resource id, the look (brighter, darker)
+    K_CHAIN = 34,    // VICTORY_METAL_COMPUTE_APART (ABI 64): whose work comes next: chain mask (1, 2, 3: `cfence`), whether its
+                     // next encoder waits for the other chain too. Mask 4: what follows, to a mask 5, is ours (as 3), then the list's
+                     // chain again. Mask 0: one chain again (tests)
 };
 
 // Hints in a K_BARRIER header (victory-gpu `Stream::BARRIER_*_BIT`; none: the barrier
@@ -8617,6 +9924,9 @@ static const u64 K_BARRIER_TEXTURES = 1ull << 33, K_BARRIER_BUFFERS = 1ull << 34
                  K_BARRIER_NO_RENDER = 1ull << 36, K_BARRIER_FRAGMENT = 1ull << 37;
 // And two of VICTORY_METAL_GEOMETRY_WAIT (`Stream::BARRIER_GEOMETRY_*_BIT`): geometry after it reads what a pass before
 // wrote, as the title names it, or as it is within a wider side.
+// In any command's word, VICTORY_METAL_FENCE_DEPS=causes alone: the first of a list's part that the title has wait for a
+// value (victory-gpu `Stream::BEHIND_BIT`); counted, nothing else.
+static const u64 K_BEHIND = 1ull << 63;
 static const u64 K_BARRIER_GEOMETRY_NAMED = 1ull << 43, K_BARRIER_GEOMETRY_WITHIN = 1ull << 44;
 
 // VICTORY_METAL_MERGE_PASSES=1 (from macbox-gdk c6b97b8, MACBOX_METAL_MERGE_PASSES there; off unless it is 1 or 2): a
@@ -8864,6 +10174,59 @@ static int mp_continues(const u64 *w, u64 words, u64 at, const u64 *cur, int vp_
     if (barrier) atomic_fetch_add(&mp_over_barrier, 1);
     return 1;
 }
+// VICTORY_METAL_VERTEX_EARLY=1 (off by default): a pass behind compute work or a copy waits for `fence` with all its stages (after another pass VICTORY_METAL_RR_FRAG_WAIT has only its fragment stage wait). One with no
+// draw, the clears that found no pass to go with, has nothing for its geometry to read: with this its fragment stage
+// alone waits, and its vertex stage goes by while the work before it still runs. What comes behind is ordered as before: at
+// level 3 the next pass's geometry waits for `gfence`, which that compute or blit work has updated itself.
+// Not one that is first in its command buffer or behind a change of chain (`last_enc` 0): the work before may be a pass, which
+// did not update `gfence`, and the geometry of the pass behind this one may be behind that pass only through this one's
+// vertex stage. Those are counted apart.
+// `count` changes nothing; it counts besides the passes there whose draws take no vertex, index or argument buffer (what
+// their vertex programs read is not known here).
+static int vertex_early(void) // 0 off, 1 on, 2 count
+{
+    static _Atomic int how = -1;
+    int now = atomic_load_explicit(&how, memory_order_relaxed);
+    if (now < 0) {
+        const char *v = getenv("VICTORY_METAL_VERTEX_EARLY");
+        now = !v ? 0 : !strcmp(v, "1") ? 1 : !strcmp(v, "count") ? 2 : 0;
+        int unsaid = -1;
+        if (atomic_compare_exchange_strong(&how, &unsaid, now) && now)
+            fprintf(stderr, "victory_metal: VICTORY_METAL_VERTEX_EARLY=%s: passes with no draw behind compute work or a copy %s\n",
+                    now == 1 ? "1" : "count", now == 1 ? "wait for it with their fragment stage alone" : "are counted (log only)");
+    }
+    return now;
+}
+enum { VE_EMPTY, VE_PLAIN, VE_REST, VE_KINDS };
+// The passes by what they draw (VE_PLAIN and VE_REST with `count` alone): behind compute work or a copy, and [1] with nothing
+// known before them (`last_enc` 0).
+static _Atomic u64 ve_n[2][VE_KINDS];
+// Whether the pass whose K_PASS (operands `cur`) ends before word `at` is ended at once, and no pass after it goes on in
+// its encoder (VICTORY_METAL_MERGE_PASSES: the draws of that one would run here).
+static int ve_empty(const u64 *w, u64 words, u64 at, const u64 *cur)
+{
+    if (at >= words || (w[at] & 0xffff) != K_END_PASS || !(w[at] >> 16 & 0xffff)) return 0;
+    at += w[at] >> 16 & 0xffff;
+    while (at < words && (w[at] & 0xffff) == K_BARRIER && (w[at] >> 16 & 0xffff)) at += w[at] >> 16 & 0xffff;
+    if (at >= words || (w[at] & 0xffff) != K_PASS) return 1;
+    if ((w[at] >> 16 & 0xffff) != 53 || at + 53 > words) return 0;
+    int clear;
+    return !bpx_same_targets(w + at + 1, cur, &clear);
+}
+// (`count`.) Whether all the pass's draws are plain ones, one at least.
+static int ve_plain(const u64 *w, u64 words, u64 at)
+{
+    int drawn = 0;
+    while (at < words) {
+        const u64 k = w[at] & 0xffff, l = w[at] >> 16 & 0xffff;
+        if (!l || at + l > words) return 0;
+        if (k == K_END_PASS || k == K_PASS) break;
+        if (k == K_VERTEX_BUFFERS || k == K_DRAW_INDEXED || k == K_DRAW_MESH || k == K_DRAW_GEOMETRY || k == K_INDIRECT) return 0;
+        drawn |= k == K_DRAW;
+        at += l;
+    }
+    return drawn;
+}
 // VICTORY_METAL_PASS_HOIST (series 3's C3; the plan of series 3, the rules agreed on 17 December): written
 // 18 December as `ph_group` and its test entry alone, which the encoding does not call yet (it is to be put into
 // K_PASS step by step, each step built and tested). A pass that continues the open one but for the work of ours it
@@ -9063,16 +10426,56 @@ static void mp_say(void)
 // the count run empty too. The clamped records go to the command buffer's
 // scratch, 20 bytes each (a budget word first); indirect draws are clamped
 // before their render pass, so that nothing comes between its draws.
+// VICTORY_METAL_WHOLE_PRIMITIVES=1 (off by default): a draw with fewer vertices than its primitive has runs nothing. After
+// HybridMac bad93e5 (tools/metal/bridge/draw-told.h, bobaknabe, GPL-3.0-or-later), changed: off unless asked for, and only
+// such draws are counted.
+// One or two vertices of a triangle list make no triangle, but a GPU goes through their instances all the same: another
+// project saw an M4 hang after 25 to 35 ms with 2 vertices and 6 million instances, where 3 vertices and 8 million were
+// fine. The clamp lets 2 vertices with 33 million instances through, and a draw it leaves out for the budget loses its
+// vertices and keeps its instances. With the switch both get 0 of either, and a direct one is not given to Metal.
+static _Atomic u64 wp_direct, wp_told, wp_most; // such draws with instances: direct, told by memory; the most instances of one
+static int wp_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("VICTORY_METAL_WHOLE_PRIMITIVES");
+        on = v && strcmp(v, "1") == 0;
+        if (on) fprintf(stderr, "victory_metal: VICTORY_METAL_WHOLE_PRIMITIVES=1: a draw without a whole primitive runs nothing\n");
+    }
+    return on;
+}
+// The fewest vertices that make one (MTLPrimitiveType). 0: whatever comes is handed over.
+static uint32_t wp_least(u64 primitive)
+{
+    return !wp_on() ? 0 : primitive == MTLPrimitiveTypePoint ? 1 : primitive <= MTLPrimitiveTypeLineStrip ? 2 : 3;
+}
+// For an indirect draw `c` (K_INDIRECT's operands). An emulated geometry stage takes triangles; a mesh draw has no vertices.
+static uint32_t wp_least_of(const u64 *c) { return c[0] <= 1 ? wp_least(c[8]) : c[0] >= 4 ? wp_least(MTLPrimitiveTypeTriangle) : 0; }
+static void wp_note(_Atomic u64 *n, u64 draws, u64 instances)
+{
+    atomic_fetch_add(n, draws);
+    u64 most = atomic_load(&wp_most);
+    while (instances > most && !atomic_compare_exchange_weak(&wp_most, &most, instances)) { }
+}
+// Whether a direct draw is left out.
+static int wp_leaves(u64 primitive, u64 vertices, u64 instances)
+{
+    if (vertices >= wp_least(primitive)) return 0;
+    if (instances) wp_note(&wp_direct, 1, instances);
+    return 1;
+}
 static const char *CLAMP_SOURCE =
     "#include <metal_stdlib>\n"
     "using namespace metal;\n"
-    "static uint clamped(device const uint *a, device uint *d, uint kind, uint widest, uint vertices) {\n"
+    "static uint clamped(device const uint *a, device uint *d, uint kind, uint widest, uint vertices, uint least) {\n"
     "    if (kind <= 1 || kind >= 4) {\n"
     "        uint indexed = (kind == 1 || kind == 5) ? 1u : 0u;\n"
     "        uint count = min(a[0], 1u << 24);\n"
     // (Rectangles for a vertex program that makes six vertices of three: VICTORY_METAL_RECT_VERTEX.)
     "        if (kind == 0 && vertices == 1u) count = count / 3u * 6u;\n"
     "        uint instances = min(a[1], (1u << 26) / max(count, 1u));\n"
+    // (VICTORY_METAL_WHOLE_PRIMITIVES: a draw without a whole primitive runs nothing.)
+    "        if (least && (count < least || !instances)) { count = 0; instances = 0; }\n"
     "        d[0] = count; d[1] = instances; d[2] = a[2]; d[3] = a[3]; d[4] = indexed ? a[4] : 0;\n"
     "        if (kind >= 4) {\n"
     "            uint gx = (count && instances && vertices) ? (count + vertices - 1u) / vertices : 0u;\n"
@@ -9097,8 +10500,15 @@ static const char *CLAMP_SOURCE =
     "struct ClampJob {\n"
     "    ulong in_gpu;\n"
     "    ulong count_gpu;\n"
-    "    uint out_off, kind, stride, records, counted, widest, vertices, _pad;\n"
+    "    uint out_off, kind, stride, records, counted, widest, vertices, least;\n"
     "};\n"
+    // VICTORY_METAL_WHOLE_PRIMITIVES, in the budget's own 16 bytes: the draws that had instances and no whole primitive,
+    // and the most instances of one. Nothing is written without the switch (`least` 0).
+    "static void lesser(device const uint *a, uint least, device atomic_uint *budget) {\n"
+    "    if (least == 0u || a[0] >= least || a[1] == 0u) return;\n"
+    "    atomic_fetch_add_explicit(budget + 1, 1u, memory_order_relaxed);\n"
+    "    atomic_fetch_max_explicit(budget + 2, a[1], memory_order_relaxed);\n"
+    "}\n"
     "kernel void clamp_batch(device const ClampJob *jobs [[buffer(0)]], device atomic_uint *budget [[buffer(1)]],\n"
     "                        device uchar *dest_base [[buffer(2)]], uint tg [[threadgroup_position_in_grid]],\n"
     "                        uint lane [[thread_index_in_threadgroup]]) {\n"
@@ -9113,7 +10523,11 @@ static const char *CLAMP_SOURCE =
     "        uint record = tile * 64 + lane;\n"
     "        device uint *d = dest + record * words;\n"
     "        uint cost = 0;\n"
-    "        if (record < walked) cost = clamped((device const uint *)(args + record * r.stride), d, r.kind, r.widest, r.vertices);\n"
+    "        if (record < walked) {\n"
+    "            device const uint *a = (device const uint *)(args + record * r.stride);\n"
+    "            cost = clamped(a, d, r.kind, r.widest, r.vertices, r.least);\n"
+    "            lesser(a, r.least, budget);\n"
+    "        }\n"
     "        else if (record < r.records) {\n"
     "            for (uint j = 0; j < words; j++) d[j] = 0;\n"
     "        }\n"
@@ -9131,6 +10545,7 @@ static const char *CLAMP_SOURCE =
     "        threadgroup_barrier(mem_flags::mem_threadgroup);\n"
     "        if (costs[lane] == 0xffffffffu) {\n"
     "            d[0] = 0;\n"
+    "            if (r.least) d[1] = 0;\n"
     "            if (r.kind >= 4) { d[5] = 0; d[6] = 0; d[7] = 0; }\n"
     "        }\n"
     "    }\n"
@@ -9282,15 +10697,16 @@ static id<MTLComputePipelineState> clear_uav_pipeline(u64 mode)
 // converter's fragment program: the sampler's bias added to the level, 0 for a read past a view, each multiply and add of
 // the sum fused, nothing reordered (the safe math mode). The coordinate is the texel's middle, which a pass interpolates.
 // A store rounds to the target's format as a pass's colour does (the test of the two compares every texel).
-static const char *SMALL_PASS_SOURCE =
-    "#include <metal_stdlib>\n"
-    "using namespace metal;\n"
-    "struct View { device const uint *p; texture2d<float> t; ulong meta; };\n"
-    "struct Static { sampler s; ulong none; ulong bias; };\n"
-    "struct SmallPass { constant Static *samplers; uint user; uint which; uint w; uint h; };\n"
-    "static constant View &view(constant View *heap, uint at) { return heap[min(at >> 5, 2097151u)]; }\n"
-    "static uint word(constant View &v, uint i) { return i < uint(v.meta) >> 2 ? v.p[i] : 0u; }\n"
+#define SMALL_PASS_HEAD \
+    "#include <metal_stdlib>\n" \
+    "using namespace metal;\n" \
+    "struct View { device const uint *p; texture2d<float> t; ulong meta; };\n" \
+    "struct Static { sampler s; ulong none; ulong bias; };\n" \
+    "struct SmallPass { constant Static *samplers; uint user; uint which; uint w; uint h; };\n" \
+    "static constant View &view(constant View *heap, uint at) { return heap[min(at >> 5, 2097151u)]; }\n" \
+    "static uint word(constant View &v, uint i) { return i < uint(v.meta) >> 2 ? v.p[i] : 0u; }\n" \
     "static float number(constant View &v, uint i) { return as_type<float>(word(v, i)); }\n"
+static const char *SMALL_PASS_SOURCE = SMALL_PASS_HEAD
     "kernel void small_pass(constant View *heap [[buffer(0)]], constant SmallPass &a [[buffer(1)]],\n"
     "                       texture2d<float, access::write> to [[texture(0)]], uint2 p [[thread_position_in_grid]]) {\n"
     "    if (p.x >= a.w || p.y >= a.h) return;\n"
@@ -9312,22 +10728,69 @@ static const char *SMALL_PASS_SOURCE =
     "    to.write(float4(sum, 1), p);\n"
     "}\n";
 
-// (As `struct SmallPass` of SMALL_PASS_SOURCE.)
+// VICTORY_METAL_SMALL_PASSES_DOWN=1 (K_SMALL_PASS of kind 2): the title's pixel program 98bd9f9ae5f9c7e3, the steps down of its bloom: 13
+// samples of the texture around the texel, two steps apart at most, each weighted by one over 1 and its brightness (times constant 7), in five boxes
+// of four, times a colour (constants 0 to 2; 4 and 5 the step). In the order of our translation's sums and with its multiplies and adds
+// fused; run beside it on numbers, 400 cases, infinities, no numbers and denormals among them, the two gave the same bits. What is no number, or
+// infinite, becomes 0. The slots as above, from another word of the user data. The level is the one a pass's sample would have.
+static const char *SMALL_DOWN_SOURCE = SMALL_PASS_HEAD
+    "static float3 finite_part(float3 v) { return select(clamp(v, float3(0.0f), float3(65535.0f)), float3(0), (as_type<uint3>(v) & 0x7f800000u) == 0x7f800000u); }\n"
+    "constant float2 AT[13] = {{0, 0}, {-.5, -.5}, {-.5, .5}, {.5, -.5}, {.5, .5}, {-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}};\n"
+    "struct Taken { float3 v[13]; float w[13];\n"
+    "    float3 sum(int a, int b, int d, int e) const { return fma(float3(w[e]), v[e], fma(float3(w[d]), v[d], fma(float3(w[b]), v[b], v[a] * w[a]))); }\n"
+    "    float3 over(int a, int b, int d, int e) const { return float3(1.0f / (((w[a] + w[b]) + w[d]) + w[e])); } };\n"
+    "kernel void small_down(constant View *heap [[buffer(0)]], constant SmallPass &a [[buffer(1)]],\n"
+    "                       texture2d<float, access::write> to [[texture(0)]], uint2 p [[thread_position_in_grid]]) {\n"
+    "    if (p.x >= a.w || p.y >= a.h) return;\n"
+    "    constant View &from = view(heap, a.user + 32), &c = view(heap, a.user + 64);\n"
+    "    constant Static &sampled = a.samplers[0];\n"
+    "    const float2 size = float2(a.w, a.h), uv = (float2(p) + 0.5f) / size;\n"
+    "    const float2 px = exp2(as_type<float>(uint(sampled.bias))) / size;\n"
+    "    const float2 step = float2(number(c, 4) + number(c, 4), number(c, 5) + number(c, 5));\n"
+    "    const float bright = number(c, 7);\n"
+    "    Taken t;\n"
+    "    for (int i = 0; i < 13; i++) {\n"
+    "        const float3 v = from.t.sample(sampled.s, fma(AT[i], step, uv), gradient2d(float2(px.x, 0), float2(0, px.y))).rgb;\n"
+    "        t.v[i] = v;\n"
+    "        t.w[i] = 1.0f / fma(bright, fma(as_type<float>(1033087274u), v.z, fma(as_type<float>(1046059418u), v.x, as_type<float>(1060578420u) * v.y)), 1.0f);\n"
+    "    }\n"
+    "    float3 inner = t.sum(1, 2, 3, 4) * t.over(2, 1, 3, 4) * 0.5f;\n"
+    "    inner = select(inner, float3(0), (as_type<uint3>(inner) & 0x7f800000u) == 0u);\n"
+    "    float3 outer = t.sum(6, 5, 8, 0) * t.over(6, 5, 8, 0);\n"
+    "    outer = fma(t.sum(6, 7, 0, 9), t.over(7, 6, 0, 9), outer);\n"
+    "    outer = fma(t.sum(0, 8, 10, 11), t.over(0, 8, 10, 11), outer);\n"
+    "    outer = fma(t.sum(0, 9, 11, 12), t.over(9, 0, 11, 12), outer);\n"
+    "    const float3 colour = float3(number(c, 0), number(c, 1), number(c, 2)) * fma(float3(0.125f), outer, inner);\n"
+    "    to.write(float4(finite_part(colour), finite_part(float3(number(c, 3))).x), p);\n"
+    "}\n";
+
+// (As `struct SmallPass` of SMALL_PASS_HEAD.)
 struct small_pass_args { u64 samplers; uint32_t user, which, w, h; };
 
+static id<MTLComputePipelineState> small_kernel(const char *source, NSString *name)
+{
+        id<MTLComputePipelineState> made = nil;
+        NSError *e = nil;
+        MTLCompileOptions *co = [MTLCompileOptions new];
+        co.mathMode = MTLMathModeSafe;
+        id<MTLLibrary> l = [device newLibraryWithSource:[NSString stringWithUTF8String:source] options:co error:&e];
+        id<MTLFunction> f = [l newFunctionWithName:name];
+        made = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
+        if (!made) fprintf(stderr, "victory_metal: VICTORY_METAL_SMALL_PASSES: the kernel failed, its passes stay passes: %s\n", e.localizedDescription.UTF8String ?: "?");
+        return made;
+}
 static id<MTLComputePipelineState> small_pass_pipeline(void)
 {
     static id<MTLComputePipelineState> made;
     static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        NSError *e = nil;
-        MTLCompileOptions *co = [MTLCompileOptions new];
-        co.mathMode = MTLMathModeSafe;
-        id<MTLLibrary> l = [device newLibraryWithSource:[NSString stringWithUTF8String:SMALL_PASS_SOURCE] options:co error:&e];
-        id<MTLFunction> f = [l newFunctionWithName:@"small_pass"];
-        made = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
-        if (!made) fprintf(stderr, "victory_metal: VICTORY_METAL_SMALL_PASSES: the kernel failed, its passes stay passes: %s\n", e.localizedDescription.UTF8String ?: "?");
-    });
+    dispatch_once(&once, ^{ made = small_kernel(SMALL_PASS_SOURCE, @"small_pass"); });
+    return made;
+}
+static id<MTLComputePipelineState> small_down_pipeline(void)
+{
+    static id<MTLComputePipelineState> made;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ made = small_kernel(SMALL_DOWN_SOURCE, @"small_down"); });
     return made;
 }
 
@@ -10398,10 +11861,28 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
 static id<MTLFXTemporalScaler> up_scaler;
 static id<MTLTexture> up_scratch;
 static u64 up_ledger; // what the ledger counts for up_scaler and up_scratch (under up_lock)
-static u64 up_made[10], up_context;
+static u64 up_made[11], up_context; // (the last of them: whether it is Metal 4's, VICTORY_METAL4_FX)
 static int up_content, up_state;
 static void *up_last;
+static _Atomic u64 up_ways[4]; // the upscalings: only enlarged; MetalFX on Metal 3; handed over to that queue from Metal 4; in Metal 4's command buffer
+static int up_in4; // Metal 4's upscaler is in the command buffer being encoded (under submit_lock)
 static os_unfair_lock up_lock = OS_UNFAIR_LOCK_INIT;
+// Of the upscalers made for the sizes and formats asked for last the first that comes is put in place, and no other after it. (Sizes changed
+// there and back within the making had two of them put, the second in place of one in use, let go at once.) And a making
+// may never end: in 2 of some 20 runs of the GPU tests on Metal 4 (30 December 2026) one said nothing more for minutes, and the picture would
+// have been only enlarged for the rest of the run (several made at once, most likely: `fx_turn`). So one that is not there after UP_LATE_MS is
+// asked for once more, but not while MetalFX is making something: never a second beside it, it is waited for as long again. Where that is late
+// too (the first may still come, and is as good), on Metal 4 Metal 3's is asked for (`m4_fx_refused`, said loud: it is to be looked for and mended), and on Metal 3 no more.
+// `up_step`: where each of the last stands, for the line that says it is late.
+enum { UP_LATE_MS = 10000, UP_TRIES = 2, UP_STEPS = 16 };
+enum { UP_AT_QUEUE, UP_AT_PASSES, UP_AT_TURN, UP_AT_MAKING, UP_AT_PICTURE, UP_AT_RUN, UP_AT_END };
+static const char *const UP_STEP_NAMES[] = { "its thread has not begun", "the passes of ours are being built", "it waits for its turn, MetalFX is making another", "MetalFX is making it", "its picture is being made", "its first run", "being put in place" };
+static u64 up_seq;       // (under up_lock, as the next two) the last request's number
+static double up_asked;  // when it was made (tl_now)
+static int up_tries;     // which it is for these sizes and formats
+static _Atomic int up_step[UP_STEPS];
+static _Atomic u64 up_counts[3];                      // requests; upscalers put in place; left out (made, or no longer wanted when their turn came)
+static _Atomic int up_late_ms = UP_LATE_MS, up_hold_ms, up_hold_n; // (tests: the wait; how long the thread of each of the next up_hold_n requests sleeps first)
 
 static const char *UPSCALE_SOURCE =
     "#include <metal_stdlib>\n"
@@ -10591,17 +12072,51 @@ static int upscale_wait(void)
     return on;
 }
 static _Atomic u64 up_waited, up_waited_said; // those barriers; and of them since the last line
+// VICTORY_METAL4_FX (metal-bridge-m4.sh): whether MetalFX is encoded into Metal 4's own command buffer; its upscaler, or nil (said); its
+// first run on textures of ours, nil or why it did not go well; that it is not to be had for the rest of the run, and why; its encoding.
+static int m4_fx_on(void);
+static id m4_fx_scaler(MTLFXTemporalScalerDescriptor *d);
+static NSString *m4_fx_first_run(id scaler, id<MTLTexture> colour, id<MTLTexture> depth, id<MTLTexture> motion, id<MTLTexture> picture);
+static void m4_fx_refused(const char *why);
+static void m4_fx_encode(id scaler, id<MTLFence> f);
 // The upscaler for these textures and constants (c: K_UPSCALE's) and the picture it writes (*scratch), or nil while
 // it is being made or after MetalFX refused it. A size or a format that changes asks for a new one, made on another
-// thread; what it was made for, or that it was not, is said once for each.
+// thread; what it was made for, or that it was not, is said once for each. `metal4`: it is to be encoded into a Metal 4
+// command buffer (`m4_fx_encode`: such a one is an id<MTL4FXTemporalScaler>, of the same properties; it has no encoding for Metal 3).
 static id<MTLFXTemporalScaler> upscale_scaler(id<MTLTexture> color, id<MTLTexture> depth, id<MTLTexture> motion,
-                                              id<MTLTexture> out, const uint32_t *c, id<MTLTexture> __strong *scratch)
+                                              id<MTLTexture> out, const uint32_t *c, int metal4, id<MTLTexture> __strong *scratch)
 {
     if (c[0] != color.width || c[1] != color.height) up_content = 1;
-    struct { u64 v[10]; } want = {{ color.width, color.height, c[2], c[3], color.pixelFormat, depth.pixelFormat,
-                                    motion.pixelFormat, out.pixelFormat, (c[8] & 4) != 0, (u64)up_content }};
+    struct { u64 v[11]; } want = {{ color.width, color.height, c[2], c[3], color.pixelFormat, depth.pixelFormat,
+                                    motion.pixelFormat, out.pixelFormat, (c[8] & 4) != 0, (u64)up_content, (u64)metal4 }};
+    const double now = tl_now();
     os_unfair_lock_lock(&up_lock);
-    if (!memcmp(want.v, up_made, sizeof up_made)) {
+    const int same = !memcmp(want.v, up_made, sizeof up_made);
+    const int late = same && up_state == 1 && up_tries <= UP_TRIES && (now - up_asked) * 1e3 > atomic_load(&up_late_ms);
+    if (late) {
+        char why[420];
+        const int tries = up_tries;
+        snprintf(why, sizeof why, "MetalFX's upscaler from %llux%llu to %llux%llu (request %llu, try %d) IS NOT THERE after %.1f s: %s", want.v[0], want.v[1], want.v[2], want.v[3],
+                 up_seq, tries, now - up_asked, UP_STEP_NAMES[atomic_load(&up_step[up_seq % UP_STEPS])]);
+        if (tries == UP_TRIES) {
+            up_tries++;
+            if (metal4) up_state = 3; // (the next upscaling asks for Metal 3's)
+            os_unfair_lock_unlock(&up_lock);
+            fprintf(stderr, "victory_metal: %s; %s\n", why, metal4 ? "FALLBACK: Metal 3's is asked for" : "not asked for again: the title's picture is only enlarged until it comes");
+            if (metal4) m4_fx_refused(why);
+            *scratch = nil;
+            return nil;
+        }
+        if (atomic_load(&fx_in)) {
+            up_tries++;
+            up_asked = now;
+            os_unfair_lock_unlock(&up_lock);
+            fprintf(stderr, "victory_metal: %s; MetalFX is at work, so no second is asked for beside it: waited for as long again\n", why);
+            *scratch = nil;
+            return nil;
+        }
+        fprintf(stderr, "victory_metal: %s; asked for once more\n", why);
+    } else if (same) {
         id<MTLFXTemporalScaler> s = up_state == 2 ? up_scaler : nil;
         *scratch = s ? up_scratch : nil;
         os_unfair_lock_unlock(&up_lock);
@@ -10615,18 +12130,44 @@ static id<MTLFXTemporalScaler> upscale_scaler(id<MTLTexture> color, id<MTLTextur
     up_scaler = nil;
     up_scratch = nil;
     up_state = 1;
+    up_tries = late ? up_tries + 1 : 1;
+    up_asked = now;
+    const u64 seq = ++up_seq;
+    atomic_store(&up_step[seq % UP_STEPS], UP_AT_QUEUE);
     os_unfair_lock_unlock(&up_lock);
+    atomic_fetch_add(&up_counts[0], 1);
+    const int hold = atomic_load(&up_hold_n) > 0 && atomic_fetch_sub(&up_hold_n, 1) > 0 ? atomic_load(&up_hold_ms) : 0; // (tests alone; requests come one at a time, under submit_lock)
+#define UP_AT(step_) atomic_store(&up_step[seq % UP_STEPS], step_)
+    fprintf(stderr, "victory_metal: MetalFX temporal upscaler%s asked for (request %llu): %llux%llu to %llux%llu\n", metal4 ? " (Metal 4's)" : "", seq, want.v[0], want.v[1], want.v[2], want.v[3]);
     unsigned long mw = motion.width, mh = motion.height, ow = out.width, oh = out.height;
     unsigned long usages[4] = { color.usage, depth.usage, motion.usage, out.usage };
     unsigned long u0 = usages[0], u1 = usages[1], u2 = usages[2], u3 = usages[3];
     uint32_t rw = c[0], rh = c[1];
     int content = up_content;
     on_queue(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (hold) usleep((useconds_t)hold * 1000);
+        UP_AT(UP_AT_PASSES);
         if (up_clamp_on() || up_clamp_counts()) up_clamp_pipeline(0); // (built here, not in the first upscaled frame)
         if (up_calm_wanted()) up_calm_pipeline(0);
+        UP_AT(UP_AT_TURN);
+        // (Metal 3's is what is left where Metal 4's never ends, and does not come to that table.)
+        const int turn = fx_turn(metal4 ? 0 : FX_BESIDE_S);
+        if (!turn) fprintf(stderr, "victory_metal: MetalFX temporal upscaler (request %llu): what MetalFX was making did not end within %d s; Metal 3's upscaler is made beside it\n", seq, FX_BESIDE_S);
+        os_unfair_lock_lock(&up_lock);
+        const int wanted = !memcmp(want.v, up_made, sizeof up_made) && up_state != 2;
+        os_unfair_lock_unlock(&up_lock);
+        if (!wanted) {
+            if (turn) fx_done();
+            UP_AT(UP_AT_END);
+            atomic_fetch_add(&up_counts[2], 1);
+            fprintf(stderr, "victory_metal: MetalFX temporal upscaler%s (request %llu) is not made: when its turn came another size was asked for, or one was in place\n", metal4 ? " (Metal 4's)" : "", seq);
+            return;
+        }
+        UP_AT(UP_AT_MAKING);
         uint64_t t0 = mach_absolute_time();
         id<MTLFXTemporalScaler> s = nil;
         id<MTLTexture> picture = nil;
+        NSString *refused = @"MetalFX gave none, without a word"; // (for `m4_fx_refused`)
         if (![MTLFXTemporalScalerDescriptor supportsDevice:device]) {
             fprintf(stderr, "victory_metal: MetalFX's temporal upscaler is not supported on this device\n");
         } else {
@@ -10648,16 +12189,20 @@ static id<MTLFXTemporalScaler> upscale_scaler(id<MTLTexture> color, id<MTLTextur
             lg_up_seq = atomic_load(&lg_seq);
             lg_up_dev = lg_on() ? device.currentAllocatedSize : 0;
             @try {
-                s = [d newTemporalScalerWithDevice:device];
+                s = metal4 ? (id<MTLFXTemporalScaler>)m4_fx_scaler(d) : [d newTemporalScalerWithDevice:device];
             } @catch (NSException *x) {
                 fprintf(stderr, "victory_metal: MetalFX refused the upscaler: %s\n", x.reason.UTF8String ?: "?");
+                refused = x.reason;
             }
             if (s) {
+                refused = nil;
+                UP_AT(UP_AT_PICTURE);
                 MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                                               width:want.v[2] height:want.v[3] mipmapped:NO];
                 td.usage = s.outputTextureUsage | MTLTextureUsageShaderRead;
                 td.storageMode = MTLStorageModePrivate;
                 picture = [device newTextureWithDescriptor:td];
+                own_resident(picture);
             }
         }
         mach_timebase_info_data_t tb;
@@ -10669,6 +12214,7 @@ static id<MTLFXTemporalScaler> upscale_scaler(id<MTLTexture> color, id<MTLTextur
         // picture and in the upscaler's history is dropped: a new upscaler's first real use resets it.
         double warm_ms = 0;
         if (s && picture) {
+            UP_AT(UP_AT_RUN);
             uint64_t w0 = mach_absolute_time();
             @try {
                 MTLTextureDescriptor *wd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:(MTLPixelFormat)want.v[4]
@@ -10689,11 +12235,16 @@ static id<MTLFXTemporalScaler> upscale_scaler(id<MTLTexture> color, id<MTLTextur
                     s.motionVectorScaleX = 1.0f;
                     s.motionVectorScaleY = 1.0f;
                     s.reset = YES;
+                    if (metal4) {
+                        refused = m4_fx_first_run(s, wc, wz, wm, picture);
+                        if (refused) s = nil;
+                    } else {
                     id<MTLCommandBuffer> wb = [queue commandBuffer];
                     [s encodeToCommandBuffer:wb];
                     [wb commit];
                     [wb waitUntilCompleted];
                     if (wb.error) fprintf(stderr, "victory_metal: the upscaler's first run on textures of our own failed: %s\n", wb.error.localizedDescription.UTF8String ?: "?");
+                    }
                     s.colorTexture = nil;
                     s.depthTexture = nil;
                     s.motionTexture = nil;
@@ -10701,10 +12252,24 @@ static id<MTLFXTemporalScaler> upscale_scaler(id<MTLTexture> color, id<MTLTextur
                 }
             } @catch (NSException *x) {
                 fprintf(stderr, "victory_metal: the upscaler's first run on textures of our own was refused: %s\n", x.reason.UTF8String ?: "?");
+                if (metal4) { refused = x.reason; s = nil; }
             }
             warm_ms = (double)(mach_absolute_time() - w0) * tb.numer / tb.denom / 1e6;
         }
+        if (turn) fx_done();
         int made = s && picture;
+        UP_AT(UP_AT_END);
+        os_unfair_lock_lock(&up_lock);
+        const int last = seq == up_seq && up_state != 2; // (2: the one asked for before it came after all)
+        os_unfair_lock_unlock(&up_lock);
+        // (Refused, or it does not run: the next upscaling asks for Metal 3's, and hands over to that queue. Not where it was asked for
+        // again since, for that one is to say, or where one is in place.)
+        if (metal4 && !made && last) {
+            char why[320];
+            snprintf(why, sizeof why, "no upscaler of Metal 4's from %llux%llu to %llux%llu, formats %llu, %llu, %llu: %s", want.v[0], want.v[1], want.v[2], want.v[3],
+                     want.v[4], want.v[5], want.v[6], refused.UTF8String ?: "its picture could not be made");
+            m4_fx_refused(why);
+        }
         // VICTORY_MEMORY_LEDGER: the device's growth from the upscaler's making to the end of its first run (its picture,
         // what MetalFX made for itself, the run's textures gone again), if nothing of ours was made or let go meanwhile;
         // the picture alone otherwise; taken off again when the upscaler is replaced (`up_ledger`).
@@ -10718,28 +12283,34 @@ static id<MTLFXTemporalScaler> upscale_scaler(id<MTLTexture> color, id<MTLTextur
             if (clean) atomic_fetch_add(&lg_v[LG_UPSCALE_CLEAN], 1);
         }
         os_unfair_lock_lock(&up_lock);
-        int current = !memcmp(want.v, up_made, sizeof up_made);
+        // (Late, but made: as good as the one asked for after it. One that failed says nothing while another is to come.)
+        int current = !memcmp(want.v, up_made, sizeof up_made) && up_state != 2 && (made || seq == up_seq);
         if (current) {
             up_scaler = made ? s : nil;
             up_scratch = made ? picture : nil;
             up_state = made ? 2 : 3;
             up_ledger = counted;
-        } else if (counted) {
+        }
+        // (A late one after the wait was given up on Metal 4: Metal 3's is asked for next, and lets this one go as any other.)
+        if (!current && counted) {
             // Another was asked for meanwhile: this one goes here, never used by the title's work.
             atomic_fetch_sub(&lg_v[LG_UPSCALE], counted);
         }
         os_unfair_lock_unlock(&up_lock);
-        fprintf(stderr, "victory_metal: MetalFX temporal upscaler %s in %.0f ms and first run in %.0f ms%s: colour %llux%llu format %llu, depth format %llu, "
+        if (!current || !made) own_left(picture); // (out of the residency set again)
+        if (made) atomic_fetch_add(&up_counts[current ? 1 : 2], 1);
+        fprintf(stderr, "victory_metal: MetalFX temporal upscaler%s (request %llu) %s in %.0f ms and first run in %.0f ms%s: colour %llux%llu format %llu, depth format %llu, "
                         "motion vectors %lux%lu format %llu, its picture %llux%llu RGBA16Float for the title's output of format %llu "
                         "(%lux%lu), render %ux%u, exposure %s, input content sizes %s, usages colour %#lx depth %#lx motion %#lx "
                         "output %#lx (the textures' %#lx %#lx %#lx %#lx)\n",
-                made ? "made" : "NOT made (the title's picture is enlarged by a plain bilinear pass instead)", ms, warm_ms,
-                current ? "" : " (for sizes or formats that changed meanwhile: not used)",
+                metal4 ? " (Metal 4's)" : "", seq, made ? "made" : "NOT made (the title's picture is enlarged by a plain bilinear pass instead)", ms, warm_ms,
+                current ? "" : " (for sizes or formats that changed meanwhile, or another is in place or to come: not used)",
                 want.v[0], want.v[1], want.v[4], want.v[5], mw, mh, want.v[6], want.v[2], want.v[3], want.v[7], ow, oh, rw, rh,
                 want.v[8] ? "found by the upscaler" : "the title's texture", content ? "on" : "off",
                 (unsigned long)(s ? s.colorTextureUsage : 0), (unsigned long)(s ? s.depthTextureUsage : 0),
                 (unsigned long)(s ? s.motionTextureUsage : 0), (unsigned long)(s ? s.outputTextureUsage : 0), u0, u1, u2, u3);
     });
+#undef UP_AT
     *scratch = nil;
     return nil;
 }
@@ -10815,6 +12386,7 @@ static id<MTLTexture> up_clamped(id<MTLComputeCommandEncoder> e, id<MTLTexture> 
         retire(up_clamp_picture);
         if (up_clamp_ledger) { atomic_fetch_sub(&lg_v[LG_UPSCALE], up_clamp_ledger); up_clamp_ledger = 0; }
         up_clamp_picture = [device newTextureWithDescriptor:d];
+        own_resident(up_clamp_picture);
         if (!up_clamp_picture) return nil;
         up_clamp_made++;
         if (lg_on()) { up_clamp_ledger = up_clamp_picture.allocatedSize; atomic_fetch_add(&lg_v[LG_UPSCALE], up_clamp_ledger); }
@@ -10841,6 +12413,7 @@ static id<MTLBuffer> up_clamp_counter(id<MTLTexture> color, id<MTLTexture> out)
     if (!up_clamp_counts()) return nil;
     if (!counts) {
         counts = [device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+        own_resident(counts);
         if (counts) memset(counts.contents, 0, 16);
         said_at = now_ns();
         return counts;
@@ -11122,12 +12695,13 @@ static int up_calm_textures(NSUInteger w, NSUInteger h, struct up_calm_tex *t, i
             d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
             d.storageMode = MTLStorageModePrivate;
             tex[i] = [device newTextureWithDescriptor:d];
+            own_resident(tex[i]);
             if (tex[i]) { have++; bytes += tex[i].allocatedSize; }
         }
         if (lg_on()) { up_calm_ledger = bytes; atomic_fetch_add(&lg_v[LG_UPSCALE], bytes); }
         if (have != n) {
             no_w = w; no_h = h;
-            for (int i = 0; i < 8; i++) tex[i] = nil; // (none was used yet)
+            for (int i = 0; i < 8; i++) { own_left(tex[i]); tex[i] = nil; } // (none was used yet)
             if (up_calm_ledger) { atomic_fetch_sub(&lg_v[LG_UPSCALE], up_calm_ledger); up_calm_ledger = 0; }
             fprintf(stderr, "victory_metal: VICTORY_METAL_CALM: no memory for its textures; the step is left out\n");
             return 0;
@@ -11263,7 +12837,10 @@ static const char *LEAN_CLAMP_SOURCE =
     "    ClampJob r = jobs[job];\n"
     "    device uint *d = (device uint *)(dest_base + r.out_off);\n"
     "    uint cost = 0u;\n"
-    "    if (r.counted == 0u || *(device const uint *)r.count_gpu != 0u) cost = clamped((device const uint *)r.in_gpu, d, r.kind, r.widest, r.vertices);\n"
+    "    if (r.counted == 0u || *(device const uint *)r.count_gpu != 0u) {\n"
+    "        cost = clamped((device const uint *)r.in_gpu, d, r.kind, r.widest, r.vertices, r.least);\n"
+    "        lesser((device const uint *)r.in_gpu, r.least, budget);\n"
+    "    }\n"
     "    else {\n"
     "        uint words = r.kind >= 4 ? 8u : 5u;\n"
     "        for (uint j = 0; j < words; j++) d[j] = 0;\n"
@@ -11281,6 +12858,7 @@ static const char *LEAN_CLAMP_SOURCE =
     "        if (is_over != 0u && over_before == 0u) {\n"
     "            cost = 0u;\n"
     "            d[0] = 0;\n"
+    "            if (r.least) d[1] = 0;\n"
     "            if (r.kind >= 4) { d[5] = 0; d[6] = 0; d[7] = 0; }\n"
     "        }\n"
     "    }\n"
@@ -11322,7 +12900,7 @@ static _Atomic u64 clamp_spent_n, clamp_spent_most, clamp_spent_half; // buffers
 struct clamp_job {
     u64 in_gpu;
     u64 count_gpu;
-    uint32_t out_off, kind, stride, records, counted, widest, vertices, _pad;
+    uint32_t out_off, kind, stride, records, counted, widest, vertices, least;
 };
 _Static_assert(sizeof(struct clamp_job) == 48, "clamp_job must match MSL ClampJob (48 bytes)");
 
@@ -11471,7 +13049,7 @@ static int ab_by_frames(void)
 {
     static int on = -1;
     if (on < 0) {
-        static const char *const names[] = {"barrier_late", "nofence", "slots", "slots_all", "light2", "one_enc", "copies", "bounds_all", "sort", "skip", "barrier_free", "bounds_ps", "hoist", "cull", "clean", "pairs", "pull_scan32", "lean_clamp", "args_reuse", "ambient_groups"};
+        static const char *const names[] = {"apart", "barrier_late", "nofence", "slots", "slots_all", "light2", "one_enc", "copies", "bounds_all", "sort", "skip", "barrier_free", "bounds_ps", "hoist", "cull", "clean", "pairs", "pull_scan32", "lean_clamp", "args_reuse", "ambient_groups", "vertex_early", "wake"};
         const char *v = ab_name();
         on = 0;
         for (size_t i = 0; v && i < sizeof names / sizeof *names; i++) on |= strcmp(v, names[i]) == 0;
@@ -12810,8 +14388,8 @@ static void recover_queue_locked(void)
     made++;
     @autoreleasepool {
         id<MTLCommandQueue> nq = [device newCommandQueueWithMaxCommandBufferCount:256];
-        id<MTLFence> nf = [device newFence], ng = [device newFence];
-        if (!nq || !nf || !ng) {
+        id<MTLFence> nf = [device newFence], ng = [device newFence], nc = [device newFence];
+        if (!nq || !nf || !ng || !nc) {
             fprintf(stderr, "victory_metal: the command queue takes no submissions, and no new queue or fence could be made (try %d of 3)\n", made);
             return;
         }
@@ -12822,9 +14400,12 @@ static void recover_queue_locked(void)
         [dead_queues addObject:queue];
         [dead_queues addObject:fence];
         if (gfence) [dead_queues addObject:gfence];
+        if (cfence) [dead_queues addObject:cfence];
         queue = nq;
         fence = nf;
         gfence = ng;
+        cfence = nc;
+        cqa_last[0] = cqa_last[1] = 0; // (nor is any work of either chain left)
         // (The dead queue runs nothing more: no vertex stage of its passes is left to wait for.)
         for (int s = 0; s < 2; s++) {
             if (pfence[s]) { [dead_queues addObject:pfence[s]]; pfence[s] = [device newFence]; }
@@ -12837,6 +14418,7 @@ static void recover_queue_locked(void)
         id<MTLBlitCommandEncoder> b = [first blitCommandEncoder];
         [b updateFence:nf];
         [b updateFence:ng];
+        [b updateFence:nc];
         [b endEncoding];
         on_done(first, ^(id<MTLCommandBuffer> done) {
             if (done.status == MTLCommandBufferStatusError) {
@@ -12931,8 +14513,9 @@ static id<MTLCounterSet> gt_set;
 // `prep`: a render pass's jobs in the compute encoder just before it (indirect clamps, merged runs, rectangle
 // expansions); `first`: its first draw command (DK_*); `mesh_first`: its mesh draw commands before its first
 // vertex one; `vtx`: whether it has a vertex one.
-struct gt_rec { uint32_t kind, calls, w, h, gx, gy, gz, tx, ty, tz, cause, loads, stores, chain, how, ind, prep, first, mesh_first, vtx, cont, dcmds, pull, kern, kern_next, pchg, told, steps, start, rules, picks, small, small_n, so, tv; u64 pipe, ipipe, groups, root, lastp, tv_kind; double took; };
+struct gt_rec { uint32_t cq, behind, kind, calls, w, h, gx, gy, gz, tx, ty, tz, cause, loads, stores, chain, how, ind, prep, first, mesh_first, vtx, cont, dcmds, pull, kern, kern_next, pchg, told, steps, start, rules, picks, small, small_n, so, tv, queues; u64 pipe, ipipe, groups, root, lastp, tv_kind; double took; };
 // `so`: a compute encoder that VICTORY_METAL_SHADOW_OVERLAP=check would have let go.
+// `cq` (VICTORY_METAL_COMPUTE_APART; 0 without it): the chain its work is of (1, 2, 3), + 4 in half B of VICTORY_METAL_AB=apart.
 // `small`, `small_n` (VICTORY_METAL_SMALL_PASSES): 1 a small pass left a pass, 2 an encoder with kernels in place of some; how many.
 // `took`: its GPU time in ms, which `gt_account` writes (0: not known).
 // `tv`, `tv_kind` (VICTORY_METAL_TILE_SURVEY): a render pass's tile size (`tv_side`; 0 not in the survey) and its kind.
@@ -12941,6 +14524,8 @@ struct gt_rec { uint32_t kind, calls, w, h, gx, gy, gz, tx, ty, tz, cause, loads
 // `told`, `steps`, `start` (VICTORY_METAL_FENCE_DEPS=causes, `fd_told`): a compute encoder's title dispatches: 1 all of
 // them say in their word what stands before them, 2 one does not (4: besides, one came right after a pass of clears put
 // off alone); the steps at which every one of them is let go; those at which one's series reaches its list's start.
+// `queues` (=causes too): 1 a dispatch of a graphics queue's list is in it, 2 one of a compute queue's.
+// `behind` (=causes too): work of a list's part that the title has wait for a value begins in it (K_BEHIND).
 // `rules`: the rules of the "barrier journal" by which every one of them is let go (FD_RULE); `picks`: those of the
 // "picking" line (FD_PICK).
 // `pchg`, `lastp`: the pipelines an encoder sets one after another (a change counts, the first too) and the last one:
@@ -13098,6 +14683,12 @@ static struct {
     // anything here is what VICTORY_METAL_RR_FRAG_WAIT lets through.
     double cause_ms[ENC_CAUSES], beside_ms[4];
     u64 cause_n[ENC_CAUSES];
+    // The title's of these by the queues of the lists in them (`gt_rec.queues`; 0: no dispatch says, 3: both), with
+    // their dispatches (the indirect ones by their records).
+    double queue_ms[4]; u64 queue_n[4], queue_calls[4];
+    // How far that is off: those of a queue with work in them that no word tells of (ours too), and the title's
+    // encoders left out for our mesh pull kernels in them (none with VICTORY_METAL_PULL_IN_TITLE=0).
+    double queue_mixed_ms, queue_kern_ms;
     // The gaps before render passes again: by the encoder before (compute by cause, ENC_CAUSES render,
     // + 1 blit, + 2 after encoders without timestamps); by the pass's loaded attachments x area; and,
     // after a render pass, by that pass's stored and this pass's loaded attachments x area.
@@ -13346,6 +14937,7 @@ static void ap_circle(void);
 static void present_half(void)
 {
     atomic_fetch_add(&br_presents, 1);
+    atomic_fetch_add(&cqa_frames[ab_for("apart") != 0], 1);
     if (ab2_on()) {
         static u64 presents;
         const int b = atomic_load(&ab2_b), in = atomic_load(&ab2_in);
@@ -13568,7 +15160,7 @@ static int fd_on(void)
 // Under gt_lock. `s0`, `d1`: a compute or blit encoder's start and duration, a pass's geometry's; `s2`, `d2`: a
 // pass's shading's; ms from the command buffer's first sample. `cs`, `ce`: where the walk at hand put a compute
 // encoder, or a pass's shading.
-static struct fd_enc { int kind, title, prep, there, let; uint32_t told, steps, start, rules, picks; double s0, d1, s2, d2, lag1, lag2, cs, ce; } fd_e[GT_MAX];
+static struct fd_enc { int apart, both, behind, kind, title, prep, there, let; uint32_t told, steps, start, rules, picks; double s0, d1, s2, d2, lag1, lag2, cs, ce; } fd_e[GT_MAX];
 static struct { u64 cbs, used, over, absent, rel_n, d2_n, early_n, edge; double ms, used_ms, span[4], rel_ms, under[2], early_ms; } fd;
 static int fd_last_kind = -1;
 static u64 fd_presents_seen;
@@ -13695,6 +15287,7 @@ static void fd_told(struct gt_rec *r, u64 header)
     const uint32_t rules = (uint32_t)(header >> 46) & ((1u << FD_RULES) - 1), picks = (uint32_t)(header >> 56) & ((1u << FD_PICKS) - 1);
     r->told &= ~(uint32_t)FD_TOLD_COPY; // (Its word has the copies before it.)
     if (!(header >> 32 & 1)) { r->steps = r->rules = r->picks = 0; r->told = (r->told & ~1u) | FD_TOLD_NOT; return; }
+    r->queues |= header >> 59 & 1 ? 2 : 1;
     if (!(r->told & (FD_TOLD_ALL | FD_TOLD_NOT))) { r->told |= FD_TOLD_ALL; r->steps = steps; r->rules = rules; r->picks = picks; }
     else { r->steps &= steps; r->rules &= rules; r->picks &= picks; }
     r->start |= start;
@@ -13837,6 +15430,94 @@ static void fd_causes_say(double f)
             (double)fc.absent[0] / f, (double)fc.absent[1] / f, (double)fc.absent[2] / f, fc.cbs, fc.bad);
     memset(&fc, 0, sizeof fc);
 }
+// "queue schedule" (=causes, log only; the rule is Lada's): the compute encoders with nothing in them but dispatches of
+// the title's compute queues' lists (`apart`) taken out of the order they were submitted in: a chain of their own that
+// the graphics queue's work does not wait for. Schedules: as now (the check); one queue, such an encoder waits for all
+// compute and blit work before it and not for shading, all compute and blit work after it waits for it, and passes do not
+// but behind a wait of the title's; two queues, low: such an encoder waits for those before it alone, but behind a wait of
+// the title's (K_BEHIND) for all of the other queue's before it, and the graphics queue likewise, as which part wrote the
+// value waited for is not known here; two, middle: the graphics queue's waits alone; two, high: no wait of the title's.
+// `both`: an encoder with work of the two queues, or of a compute queue's and what is not known: it stands in both chains.
+enum { FQ_NOW, FQ_ONE, FQ_LOW, FQ_MIDDLE, FQ_HIGH, FQ_ALL };
+static struct { double span[FQ_ALL], ms, alone_ms, both_ms; u64 n, alone_n, alone_cbs, both_n, behind[2], cbs, bad; } fq;
+static double fd_queue_walk(int n, int how)
+{
+    // (F, G as in `fd_walk`, of all but `apart`; C: the end of the compute queues' chain; W, P: until when a wait of the
+    // title's holds the graphics queue, that chain.)
+    double F = FD_NONE, G = FD_NONE, C = FD_NONE, W = FD_NONE, P = FD_NONE, lo = FD_NONE, hi = FD_NONE;
+    int prev_kind = -1, prev_gonly = 0;
+    for (int i = 0; i < n; i++) {
+        const struct fd_enc *e = &fd_e[i];
+        const int apart = how != FQ_NOW && e->apart, both = how != FQ_NOW && e->both;
+        if (e->behind && apart && how == FQ_LOW) P = fd_max(P, fd_max(F, G));
+        if (e->behind && !apart && (how == FQ_ONE || how == FQ_LOW || how == FQ_MIDDLE)) W = fd_max(W, C);
+        if (!e->there) { if (!apart) { prev_kind = e->kind; prev_gonly = 0; } continue; }
+        double start, end;
+        if (apart) {
+            start = fd_max(0, fd_max(fd_max(C, P), how == FQ_ONE ? G : FD_NONE)) + e->lag1;
+            end = start + e->d1;
+            C = fd_max(C, end);
+        } else if (e->kind == 1) {
+            double r = fd_max(prev_kind == 1 || prev_gonly ? G : F, W);
+            if (r < 0 && C >= 0) r = 0; // (what was before it has gone to the other chain)
+            start = r < 0 ? e->s0 : r + e->lag1;
+            end = fd_max(F, start + e->d1) + e->lag2 + e->d2;
+            F = fd_max(F, end);
+            prev_kind = 1; prev_gonly = 0;
+        } else {
+            const int gonly = e->kind == 0 && e->prep && prev_kind == 1;
+            double r = fd_max(gonly ? G : F, W);
+            if (how == FQ_ONE || both) r = fd_max(r, C);
+            if (r < 0 && C >= 0) r = 0;
+            start = r < 0 ? e->s0 : r + e->lag1;
+            end = start + e->d1;
+            G = fd_max(G, end);
+            if (!gonly) F = fd_max(F, end);
+            if (both) C = fd_max(C, end);
+            prev_kind = e->kind; prev_gonly = gonly;
+        }
+        if (lo < 0 || start < lo) lo = start;
+        if (end > hi) hi = end;
+    }
+    return lo < 0 ? 0 : hi - lo;
+}
+// After `fd_note`'s walks (the lags are kept): `now` is what mode 0 gave.
+static void fd_queues(int n, double now)
+{
+    int others = 0; u64 apart = 0; double ms = 0;
+    for (int i = 0; i < n; i++) {
+        const struct fd_enc *e = &fd_e[i];
+        others |= !e->apart;
+        if (e->behind) fq.behind[e->apart]++;
+        if (!e->there) continue;
+        if (e->apart) { apart++; ms += e->d1; }
+        if (e->both) { fq.both_n++; fq.both_ms += e->d1; }
+    }
+    fq.cbs++; fq.n += apart; fq.ms += ms;
+    if (!others) { fq.alone_cbs++; fq.alone_n += apart; fq.alone_ms += ms; } // (nothing beside them here to run with)
+    for (int how = 0; how < FQ_ALL; how++) {
+        const double span = fd_queue_walk(n, how);
+        if (how == FQ_NOW && fabs(span - now) > 1e-9) fq.bad++;
+        fq.span[how] += span;
+    }
+}
+static void fd_queues_say(double f)
+{
+    #define FQ_GAIN(how_) ((fq.span[FQ_NOW] - fq.span[how_]) / f)
+    fprintf(stderr, "victory_metal: queue schedule (VICTORY_METAL_FENCE_DEPS=causes, 5 s; log only, nothing is let go; by the model of \"fence deps\"): ms a frame "
+            "the command buffers' spans (as now %.3f) would be shorter if the encoders of the title's compute queues' lists were let go: on one queue "
+            "(they wait for the compute and copies before them, not for shading; passes do not wait for them but behind a wait of the title's) %.3f; "
+            "on two queues, low (a part behind a wait of the title's waits for all of the other queue's before it) %.3f, middle (the graphics queue's "
+            "waits alone; the one to hold against one queue) %.3f, high (no wait of the title's) %.3f; such encoders %.1f, %.3f ms of their own time, "
+            "%.1f of them behind a wait; the graphics queue's encoders behind one %.1f; of the first, in command buffers with nothing else, where the model "
+            "sees no gain though two queues could give some: %.1f, %.3f ms (command buffers %.1f); encoders with a compute queue's dispatches and other work, or work not told, "
+            "taken as the graphics queue's: %.1f, %.3f ms. The model takes work beside other work to run as fast as alone: upper bounds, low "
+            "too; the waits across command buffers are in none; command buffers %llu, of them with a self-check that failed %llu (as now by this walk; it must be 0)\n",
+            fq.span[FQ_NOW] / f, FQ_GAIN(FQ_ONE), FQ_GAIN(FQ_LOW), FQ_GAIN(FQ_MIDDLE), FQ_GAIN(FQ_HIGH), (double)fq.n / f, fq.ms / f, (double)fq.behind[1] / f,
+            (double)fq.behind[0] / f, (double)fq.alone_n / f, fq.alone_ms / f, (double)fq.alone_cbs / f, (double)fq.both_n / f, fq.both_ms / f, fq.cbs, fq.bad);
+    #undef FQ_GAIN
+    memset(&fq, 0, sizeof fq);
+}
 // After a walk: the shading that ran while a title compute encoder did, ms (the passes' shadings come one after
 // another in every schedule, so the passes next to the encoder on either side are all there is to look at).
 static double fd_under(int n)
@@ -13883,6 +15564,9 @@ static void fd_note(const uint64_t *t, const struct gt_rec *rec, int n, int gt_q
         e->kind = (int)rec[i].kind;
         e->title = rec[i].kind == 0 && rec[i].cause == ENC_TITLE;
         e->prep = rec[i].kind == 0 && (rec[i].cause == ENC_PASS_PREP || rec[i].cause == ENC_MESH_PULL);
+        e->behind = rec[i].behind != 0;
+        e->apart = e->title && rec[i].queues == 2 && !(rec[i].told & (FD_TOLD_NOT | FD_TOLD_COPY)) && !rec[i].kern;
+        e->both = (rec[i].queues & 2) && !e->apart; // (one opened for a clear or a depth twin's sync too)
         e->told = rec[i].told; e->steps = rec[i].steps; e->start = rec[i].start; e->rules = rec[i].rules; e->picks = rec[i].picks;
         const int whole = FD_OK(a) && FD_OK(b) && b >= a;
         if (e->kind != 1) {
@@ -13910,7 +15594,7 @@ static void fd_note(const uint64_t *t, const struct gt_rec *rec, int n, int gt_q
     fd.under[0] += fd_under(n);
     fd.span[3] += fd_walk(n, 2, 0);
     fd.under[1] += fd_under(n);
-    if (fd_on() == 2) { fd_causes(n, now, all); fd_rules(n, now); fd_picks(n, now); }
+    if (fd_on() == 2) { fd_causes(n, now, all); fd_rules(n, now); fd_picks(n, now); fd_queues(n, now); }
 }
 // The line, every 5 s (before `bp_say`, which takes the window's presents when VICTORY_METAL_GPU_BY_PASS is on).
 static void fd_say(void)
@@ -13932,7 +15616,7 @@ static void fd_say(void)
             (double)fd.rel_n / f, fd.rel_ms / f, (double)fd.d2_n / f, fd.under[0] / f, fd.under[1] / f, fd.early_n, fd.early_ms / f,
             (double)fd.edge / f);
     memset(&fd, 0, sizeof fd);
-    if (fd_on() == 2) { fd_causes_say(f); fd_rules_say(f); fd_picks_say(f); }
+    if (fd_on() == 2) { fd_causes_say(f); fd_rules_say(f); fd_picks_say(f); fd_queues_say(f); }
 }
 // VICTORY_METAL_PULL_IN_TITLE: the title's encoders with mesh pull kernels in them, by their first program: their time is
 // the title's and the kernels' together (nothing tells them apart inside an encoder), so it is in none of the lines by
@@ -14001,6 +15685,59 @@ static void sps_say(void)
     memset(sps, 0, sizeof sps);
     sps_cut = sps_mixed = 0;
 }
+// VICTORY_METAL_COMPUTE_APART with timestamps: the time in which an encoder of the title's compute queues ran beside one
+// that is not (the union of those), by half; a span is looked at when three command buffers more have finished, for what
+// ran beside it may be in them. Under gt_lock.
+enum { CQA_KEEP = 4096 };
+static struct cqa_span { uint64_t a, b; u64 cb; int half; } cqa_spans[2][CQA_KEEP];
+static int cqa_span_n[2];
+static double cqa_beside[2], cqa_ran[2];
+static u64 cqa_span_lost;
+static void cqa_note(const uint64_t *t, const struct gt_rec *rec, int n, int gt_q, double ns_per_tick)
+{
+    static u64 cb;
+    static uint64_t met[CQA_KEEP][2];
+    cb++;
+    for (int i = 0; i < n; i++) {
+        if (!rec[i].cq) continue;
+        const int apart = (rec[i].cq & 3) == 2, half = rec[i].cq >> 2 & 1;
+        const uint64_t a = t[GT_AT(i)], b = t[GT_AT(i) + 1];
+        const uint64_t ve = rec[i].kind == 1 && gt_q == 4 ? t[GT_AT(i) + 2] : 0, fs = rec[i].kind == 1 && gt_q == 4 ? t[GT_AT(i) + 3] : 0;
+        const int two = a && a != ~0ull && ve && ve != ~0ull && fs && fs != ~0ull && ve >= a && fs >= a && fs <= b;
+        const uint64_t span[2][2] = {{two ? a : a && a != ~0ull ? a : fs, two ? ve : b}, {fs, b}};
+        for (int k = 0; k <= two; k++) {
+            if (!span[k][0] || span[k][0] == ~0ull || span[k][1] == ~0ull || span[k][1] <= span[k][0]) continue;
+            if (cqa_span_n[apart] == CQA_KEEP) { cqa_span_lost++; continue; }
+            cqa_spans[apart][cqa_span_n[apart]++] = (struct cqa_span){ span[k][0], span[k][1], cb, half };
+        }
+    }
+    uint64_t from = ~0ull;
+    int left = 0;
+    for (int i = 0; i < cqa_span_n[1]; i++) {
+        const struct cqa_span c = cqa_spans[1][i];
+        if (c.cb + 3 > cb) { cqa_spans[1][left++] = c; if (c.a < from) from = c.a; continue; }
+        int m = 0;
+        for (int j = 0; j < cqa_span_n[0]; j++) {
+            const struct cqa_span g = cqa_spans[0][j];
+            if (g.a >= c.b || g.b <= c.a) continue;
+            met[m][0] = g.a > c.a ? g.a : c.a;
+            met[m++][1] = g.b < c.b ? g.b : c.b;
+        }
+        qsort(met, (size_t)m, sizeof met[0], ap_span_by);
+        uint64_t upto = 0, both = 0;
+        for (int j = 0; j < m; j++) {
+            const uint64_t at = met[j][0] > upto ? met[j][0] : upto;
+            if (met[j][1] > at) { both += met[j][1] - at; upto = met[j][1]; }
+        }
+        cqa_beside[c.half] += (double)both * ns_per_tick / 1e6;
+        cqa_ran[c.half] += (double)(c.b - c.a) * ns_per_tick / 1e6;
+    }
+    cqa_span_n[1] = left;
+    left = 0;
+    for (int j = 0; j < cqa_span_n[0]; j++)
+        if (cqa_spans[0][j].cb + 4 > cb || cqa_spans[0][j].b > from) cqa_spans[0][left++] = cqa_spans[0][j];
+    cqa_span_n[0] = left;
+}
 static void gt_account(id<MTLCounterSampleBuffer> sb, struct gt_rec *rec, int n, int untimed, int gt_q, double cb_ms, int nb_half, int cp_of, int ap_of)
 {
     const u64 own0 = now_ns();
@@ -14028,6 +15765,7 @@ static void gt_account(id<MTLCounterSampleBuffer> sb, struct gt_rec *rec, int n,
     }
     if (gt.ns_per_tick > 0) {
         sps_note(t, rec, n, gt_q, gt.ns_per_tick);
+        cqa_note(t, rec, n, gt_q, gt.ns_per_tick);
         for (int i = 0; i < n; i++) {
             uint64_t a = t[GT_AT(i)], b = t[GT_AT(i) + 1];
             if (a == ~0ull || b == ~0ull || b < a || (a == 0 && b != 0)) continue;
@@ -14039,6 +15777,8 @@ static void gt_account(id<MTLCounterSampleBuffer> sb, struct gt_rec *rec, int n,
             if (k == 0) {
                 const int cz = rec[i].cause < ENC_CAUSES ? (int)rec[i].cause : ENC_TITLE;
                 if (rec[i].kern) gk_add(&rec[i], ms); else { gt.cause_ms[cz] += ms; gt.cause_n[cz]++; }
+                if (cz == ENC_TITLE && !rec[i].kern) { const int cq = rec[i].queues & 3; gt.queue_ms[cq] += ms; gt.queue_n[cq]++; gt.queue_calls[cq] += rec[i].calls + rec[i].ind; if (cq && (rec[i].told & FD_TOLD_NOT)) gt.queue_mixed_ms += ms; }
+                if (cz == ENC_TITLE && rec[i].kern) gt.queue_kern_ms += ms;
                 if (half && (cz == ENC_PASS_PREP || cz == ENC_MESH_PULL)) half->prep += ms;
             }
             // A render pass's stages: vertex start `a`, vertex end, fragment start, fragment end `b`.
@@ -14272,6 +16012,13 @@ static void gt_account(id<MTLCounterSampleBuffer> sb, struct gt_rec *rec, int n,
                     gt.cause_ms[ENC_INDIRECT_SPLIT], gt.cause_n[ENC_INDIRECT_SPLIT], gt.cause_ms[ENC_DEPTH_SYNC], gt.cause_n[ENC_DEPTH_SYNC],
                     gt.cause_ms[ENC_CLEAR_UAV], gt.cause_n[ENC_CLEAR_UAV], gt.cause_ms[ENC_MESH_PULL], gt.cause_n[ENC_MESH_PULL],
                     gt.beside_ms[0], gt.beside_ms[1], gt.beside_ms[2], gt.beside_ms[3]);
+            if (fd_on() == 2)
+                fprintf(stderr, "victory_metal: gpu compute of the title by queue (5 s; ms/encoders/dispatches): graphics %.1f/%llu/%llu, compute %.1f/%llu/%llu, "
+                        "lists of both in one encoder %.1f/%llu/%llu, not told %.1f/%llu/%llu; of the first three, with other work in the encoder %.1f ms; "
+                        "left out, with our mesh pull in it %.1f ms\n",
+                        gt.queue_ms[1], gt.queue_n[1], gt.queue_calls[1], gt.queue_ms[2], gt.queue_n[2], gt.queue_calls[2],
+                        gt.queue_ms[3], gt.queue_n[3], gt.queue_calls[3], gt.queue_ms[0], gt.queue_n[0], gt.queue_calls[0],
+                        gt.queue_mixed_ms, gt.queue_kern_ms);
             {
                 // Attachments x pass area in pixels: loaded (load action Load) by this pass; after a render
                 // pass, stored (store action Store) by it, against this pass's loaded, nonzero cells only.
@@ -14487,6 +16234,8 @@ static void gt_account(id<MTLCounterSampleBuffer> sb, struct gt_rec *rec, int n,
         memset(gt.top_ms, 0, sizeof gt.top_ms); gt.submits = 0; gt.last_ns = now;
         memset(gt.gap_ms, 0, sizeof gt.gap_ms); memset(gt.gap_n, 0, sizeof gt.gap_n);
         memset(gt.cause_ms, 0, sizeof gt.cause_ms); memset(gt.cause_n, 0, sizeof gt.cause_n); memset(gt.beside_ms, 0, sizeof gt.beside_ms);
+        gt.queue_mixed_ms = gt.queue_kern_ms = 0;
+        memset(gt.queue_ms, 0, sizeof gt.queue_ms); memset(gt.queue_n, 0, sizeof gt.queue_n); memset(gt.queue_calls, 0, sizeof gt.queue_calls);
         gt.gap_none = 0; gt.gap_unsampled = 0; gt.gap_wild = 0; gt.max_n = 0; gt.full_cbs = 0; gt.untimed = 0;
         memset(gt.rg_prev_ms, 0, sizeof gt.rg_prev_ms); memset(gt.rg_prev_n, 0, sizeof gt.rg_prev_n);
         memset(gt.rg_load_ms, 0, sizeof gt.rg_load_ms); memset(gt.rg_load_n, 0, sizeof gt.rg_load_n);
@@ -14655,12 +16404,40 @@ static void work_say(void)
         const u64 ones = atomic_exchange(&lean_clamp_n[0], 0), more = atomic_exchange(&lean_clamp_n[1], 0);
         fprintf(stderr, "victory_metal: VICTORY_METAL_LEAN_CLAMP (5 s): commands of one record %llu, of more (the stock clamp) %llu\n", ones, more);
     }
+    // VICTORY_METAL_WHOLE_PRIMITIVES: once a minute, and at once when there are more than the line before said.
+    if (wp_on()) {
+        static u64 wp_said, wp_said_at; // (one thread at a time comes here, 5 s apart)
+        const u64 direct = atomic_load(&wp_direct), told = atomic_load(&wp_told);
+        if (direct + told != wp_said || now - wp_said_at >= 60000000000ull) {
+            wp_said = direct + told; wp_said_at = now;
+            fprintf(stderr, "victory_metal: VICTORY_METAL_WHOLE_PRIMITIVES: draws with instances and without a whole primitive so far: %llu direct, %llu told by memory; the most instances of one %llu\n",
+                    direct, told, atomic_load(&wp_most));
+        }
+    }
     const u64 waited = atomic_exchange(&up_waited_said, 0);
     if (waited) fprintf(stderr, "victory_metal: VICTORY_METAL_UPSCALE_WAIT (5 s): barriers before a plain enlargement %llu\n", waited);
     if (copy_overlap())
         fprintf(stderr, "victory_metal: VICTORY_METAL_COPY_OVERLAP (5 s): copies that met one before them under another buffer alone %llu%s\n",
                 atomic_exchange(&copy_far, 0), copy_overlap() == 2 ? " (counted, no barrier)" : "");
     order_say();
+    if (vertex_early()) {
+        static _Atomic u64 at_present;
+        const u64 shown = atomic_load(&present_no), frames = shown - atomic_exchange(&at_present, shown);
+        u64 n[VE_KINDS], first[VE_KINDS];
+        for (int i = 0; i < VE_KINDS; i++) n[i] = atomic_exchange(&ve_n[0][i], 0), first[i] = atomic_exchange(&ve_n[1][i], 0);
+        const double per = frames ? 1.0 / (double)frames : 0.0;
+        if (vertex_early() == 1)
+            fprintf(stderr, "victory_metal: VICTORY_METAL_VERTEX_EARLY (5 s): %llu frames, passes with no draw that waited with their fragment stage alone %llu (%.2f a frame%s); "
+                    "first in a command buffer or a chain, left as they were %llu (%.2f)\n",
+                    frames, n[VE_EMPTY], per * (double)n[VE_EMPTY], ab_name() && !strcmp(ab_name(), "vertex_early") ? ", those of half A in none" : "",
+                    first[VE_EMPTY], per * (double)first[VE_EMPTY]);
+        else
+            fprintf(stderr, "victory_metal: VICTORY_METAL_VERTEX_EARLY=count (5 s): %llu frames, passes behind compute work or a copy: with no draw %llu (%.2f a frame), "
+                    "with plain draws alone and no vertex buffer %llu (%.2f), others %llu (%.2f); first in a command buffer or a chain (`=1` leaves them): "
+                    "%llu (%.2f), %llu (%.2f), %llu (%.2f)\n",
+                    frames, n[VE_EMPTY], per * (double)n[VE_EMPTY], n[VE_PLAIN], per * (double)n[VE_PLAIN], n[VE_REST], per * (double)n[VE_REST],
+                    first[VE_EMPTY], per * (double)first[VE_EMPTY], first[VE_PLAIN], per * (double)first[VE_PLAIN], first[VE_REST], per * (double)first[VE_REST]);
+    }
     if (clamp_budget()) {
         const u64 n = atomic_exchange(&clamp_spent_n, 0), most = atomic_exchange(&clamp_spent_most, 0), half = atomic_exchange(&clamp_spent_half, 0);
         fprintf(stderr, "victory_metal: VICTORY_METAL_CLAMP_BUDGET (5 s): command buffers %llu, the most one spent %llu of %llu (%.2f %%), over a half %llu%s\n",
@@ -14818,7 +16595,63 @@ static void pull_say(void)
     fprintf(stderr, "%s\n", line);
 }
 static void release_held(void);
-static NTSTATUS submit(void *p)
+// VICTORY_METAL_COMPUTE_APART's line, every 5 s (with the submit lock held).
+static void cqa_say(void)
+{
+    static u64 said_at;
+    const u64 now = now_ns();
+    if (!said_at) {
+        said_at = now;
+        memset(cqa_n, 0, sizeof cqa_n);
+        atomic_store(&cqa_frames[0], 0);
+        atomic_store(&cqa_frames[1], 0);
+        return;
+    }
+    if (now - said_at < 5000000000ull) return;
+    const u64 fa = atomic_exchange(&cqa_frames[0], 0), fb = atomic_exchange(&cqa_frames[1], 0), early = atomic_load(&cqa_early);
+    const double per = fb ? 1.0 / (double)fb : 0;
+    fprintf(stderr, "victory_metal: compute apart, a frame of half B (%llu frames; all without halves): our own work joins the chains in %.1f places; encoders %.1f of the title's compute queues, %.1f of the others, %.1f of ours "
+            "behind and before both; joins %.1f compute behind graphics, %.1f graphics behind compute; changes of chain %.1f; "
+            "command buffers %.1f, with both chains %.1f, ended by a wait for work left over %.1f\n",
+            fb, per * (double)cqa_n[CQA_OURS], per * (double)cqa_n[CQA_ENC_C], per * (double)cqa_n[CQA_ENC_G], per * (double)cqa_n[CQA_ENC_BOTH],
+            per * (double)cqa_n[CQA_JOIN_C], per * (double)cqa_n[CQA_JOIN_G], per * (double)cqa_n[CQA_TURNS],
+            per * (double)cqa_n[CQA_CB], per * (double)cqa_n[CQA_CB_BOTH], per * (double)cqa_n[CQA_CLOSE]);
+    os_unfair_lock_lock(&gt_lock);
+    const double both[2] = {cqa_beside[0], cqa_beside[1]}, ran[2] = {cqa_ran[0], cqa_ran[1]};
+    const u64 lost = cqa_span_lost;
+    memset(cqa_beside, 0, sizeof cqa_beside);
+    memset(cqa_ran, 0, sizeof cqa_ran);
+    cqa_span_lost = 0;
+    os_unfair_lock_unlock(&gt_lock);
+    fprintf(stderr, "victory_metal: compute apart, by half (ms a frame, with VICTORY_METAL_GPU_TIMES): A %llu frames, the compute queues' encoders %.2f, beside "
+            "others %.3f; B %llu frames, %.2f, beside others %.3f; spans lost %llu; since the start, serials finished before one below them %llu%s\n",
+            fa, fa ? ran[0] / (double)fa : 0, fa ? both[0] / (double)fa : 0, fb, fb ? ran[1] / (double)fb : 0, fb ? both[1] / (double)fb : 0, lost,
+            early, early ? " (NOT AS IT SHOULD BE)" : "");
+    memset(cqa_n, 0, sizeof cqa_n);
+    said_at = now;
+}
+OBJC
+sh "$here/metal-bridge-m4.sh"
+cat <<'OBJC'
+// The residency set before a part of a command buffer goes (VICTORY_METAL4_EARLY), as `submit` has it before the last.
+static void residency_for_part(void)
+{
+    os_unfair_lock_lock(&residency_lock);
+    if (residency_dirty) {
+        const u64 rc0 = now_ns();
+        [residency commit];
+        if (res_batch()) { keep_resident(); residency_unrequested = 0; }
+        residency_dirty = 0;
+        atomic_fetch_add(&res_commits, 1);
+        atomic_fetch_add(&res_commit_ns, now_ns() - rc0);
+    } else if (ask_after_commit() && residency_unrequested) {
+        keep_resident();
+        residency_unrequested = 0;
+    }
+    os_unfair_lock_unlock(&residency_lock);
+}
+// 1: nothing was sent, and the stream is to be encoded again (VICTORY_METAL4_CMD: Metal 4 was left with this command buffer).
+static NTSTATUS submit_once(void *p)
 {
     fast_cores();
     release_held();
@@ -14835,7 +16668,12 @@ static NTSTATUS submit(void *p)
         // Encoded and committed under the submit lock, in one piece: fence
         // waits are ordered as encoded (see `present`).
         pthread_mutex_lock(&submit_lock);
+        const double fc_from = tl_now();
+        const u64 fc_from_cpu = fc_thread_ns();
+        fc_begun = fc_from;
+        double sent_first = 0; // (VICTORY_METAL4_EARLY: when its first part was sent)
         recover_queue_locked();
+        wk_begin(); // (VICTORY_METAL_WAKE)
         // VICTORY_METAL_ERROR_DETAIL=1: the same buffer (no retained references) with its encoders' execution status
         // kept for `report_error`; `ed_n` numbers its encoders in the order they are opened.
         const int ed = error_detail();
@@ -14844,7 +16682,16 @@ static NTSTATUS submit(void *p)
         const int labs = metal_labels();
         int enc_named = 0;
         id<MTLCommandBuffer> commands;
-        if (ed) {
+        // VICTORY_METAL4_CMD=1: Metal 4's command buffer, which answers the same calls (metal-bridge-m4.sh); nil without it.
+        const id m4c = m4_commands();
+        // VICTORY_METAL4_LEAN: the calls made for thousands of draws and kernels a frame go straight to what the encoder's object of
+        // ours would call (metal-bridge-m4.sh), without the message. On Metal 3, and without the switch, the message as ever.
+        const int m4d = m4c != nil && m4_lean();
+#define M4_OR(call_, ...) do { if (m4d) { call_; } else { __VA_ARGS__; } } while (0)
+        up_in4 = 0;
+        if (m4c) {
+            commands = m4c;
+        } else if (ed) {
             MTLCommandBufferDescriptor *cbd = [MTLCommandBufferDescriptor new];
             cbd.retainedReferences = NO;
             cbd.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
@@ -14852,6 +16699,7 @@ static NTSTATUS submit(void *p)
         } else {
             commands = [queue commandBufferWithUnretainedReferences];
         }
+        if (!m4c) m4_to_m3(commands);
         id<MTLCounterSampleBuffer> gt_sb = nil;
         int gt_q = 4; // samples an encoder in `gt_sb` (GT_AT)
         struct gt_rec gt_rec[GT_MAX];
@@ -14868,6 +16716,7 @@ static NTSTATUS submit(void *p)
         // VICTORY_METAL_SKIP_DISPATCH: whether this command buffer leaves its programs' dispatches out.
         const int skip_now = atomic_load(&skip_n) && AB_ON("skip");
         const int reuse_now = args_reuse() && AB_ON("args_reuse");
+        const int ve = vertex_early(), ve_now = ve == 1 && AB_ON("vertex_early");
         lean_clamp_now = AB_ON("lean_clamp"); // VICTORY_METAL_LEAN_CLAMP (`clamp_ones_pipeline`: nil without it)
         const u64 sp_at = sp_no; // (the frame this command buffer is submitted in: "slow present")
         // VICTORY_METAL_BARRIER_FREE: whether this command buffer leaves its groups' barriers out.
@@ -14883,7 +16732,12 @@ static NTSTATUS submit(void *p)
         int cp_of = ab_by_frames() ? 1 + ab_now : 0;
         int gt_n = 0, gt_untimed = 0;
         struct gt_rec *gt_cur = NULL;
-        if (gt_enabled()) {
+        if (m4c && gt_enabled()) {
+            static _Atomic int told;
+            if (!atomic_exchange(&told, 1))
+                fprintf(stderr, "victory_metal: GPU timestamps: none while command buffers go to Metal 4 (VICTORY_METAL4_CMD=1): its encoders are not timed here\n");
+        }
+        if (!m4c && gt_enabled()) {
             const u64 own0 = now_ns();
             MTLCounterSampleBufferDescriptor *sd = [MTLCounterSampleBufferDescriptor new];
             sd.counterSet = gt_set;
@@ -14917,6 +16771,7 @@ static NTSTATUS submit(void *p)
         const int rb_now = atomic_load(&rb_n) && AB_ON("bounds_ps");
         u64 cur_raster[7] = {0}, cur_blend[2] = {0}, cur_sref[2] = {0};
         int cur_has_raster = 0, cur_has_blend = 0, cur_has_sref = 0;
+        const int raster_few = m4c && m4_lean();
         int compute_dirty = 0, render_dirty = 0, rect_expanded_next = 0;
         int compute_conc = 0, want_conc = 0;
         // VICTORY_METAL_RR_FRAG_WAIT (`rr_frag_level`): the last encoder ended (0 none, 1 compute, 2 blit, 3 render)
@@ -14928,6 +16783,37 @@ static NTSTATUS submit(void *p)
         // fragment stage); `g3` whether compute and blit encoders update `gfence` too.
         const int rr_frag_wait = rr_frag_level(), g3 = rr_frag_wait >= 3;
         int prep_gonly = 0, after_gonly = 0;
+        // VICTORY_METAL_COMPUTE_APART: the chain said last (`cqa_said`: a command buffer begins with work of ours), and the one
+        // the encoders are of: the same, or 1 throughout in half A of VICTORY_METAL_AB=apart (all in one chain, as without the
+        // switch, but with the same encoders as in B). Which chains an encoder of this buffer waited for, and is of.
+        const int cqa_half = AB_ON("apart");
+        static int cqa_half_was = -1;
+        if (cqa_half != cqa_half_was) {
+            // (What the half before left in the other chain is waited for once.)
+            if (cqa_on) cqa_need[0] = cqa_need[1] = 1;
+            cqa_half_was = cqa_half;
+        }
+        cqa_counts = cqa_half;
+        // `cqa_list`: the chain of the list whose words come; `cqa_ours`: 1 one of our own commands, which the title knows nothing
+        // of, 2 between K_CHAIN 4 and 5.
+        int cqa_said = cqa_on ? 3 : 1, cqa_list = cqa_said, cqa_ours = 0, cqa_waited = 0, cqa_of_mask = 0;
+#define CQA_MASK (cqa_half ? cqa_said : 1)
+#define CQA_REC (cqa_on ? (uint32_t)(cqa_said | cqa_half << 2) : 0)
+// The chain of what comes next, if it is another: the encoders end (in both halves), and it is as at a command buffer's
+// beginning: the next pass waits with all its stages.
+#define CQA_TURN(cut_) do { const int to_ = cqa_ours ? 3 : cqa_list; \
+            if (to_ != cqa_said || (cut_)) { \
+                END_COMPUTE END_BLIT END_RENDER \
+                if (to_ != cqa_said) CQA_N(CQA_TURNS); \
+                last_enc = 0; after_gonly = 0; bar_since_render = 1; mp_split = 0; sw_chain = 0; pull_run_broken = 1; \
+                cqa_said = to_; \
+            } } while (0)
+#define CQA_OWN (CQA_MASK == 2 ? cfence : fence)
+#define CQA_OTHER (CQA_MASK == 2 ? fence : cfence)
+#define CQA_WAITS(enc_) do { FC_WAIT(FC_W_FENCE); const int also_ = cqa_open(CQA_MASK); [(enc_) waitForFence:CQA_OWN]; if (also_) [(enc_) waitForFence:CQA_OTHER]; \
+            cqa_waited |= also_ ? 3 : CQA_MASK; } while (0)
+#define CQA_UPDATES(enc_) do { [(enc_) updateFence:CQA_OWN]; if (CQA_MASK == 3 && cqa_on) [(enc_) updateFence:cfence]; \
+            if (g3 && (CQA_MASK & 1)) [(enc_) updateFence:gfence]; cqa_of_mask |= CQA_MASK; } while (0)
         // VICTORY_METAL_GEOMETRY_WAIT (`geometry_level`): the marks of the barriers since the last pass with an encoder of
         // its own began, those that hold a pass, and whether the open pass was held (END_RENDER updates `gfence`).
         const u64 geo_holds = geometry_level() == 3 ? 3ull << 43 : geometry_level() == 2 ? 1ull << 43 : 0;
@@ -14939,6 +16825,8 @@ static NTSTATUS submit(void *p)
         const int so = so_on();
         const u64 *so_pass = NULL;
         int so_pixels = 1, so_geometry = 0, so_next = 0;
+        int behind = 0; // K_BEHIND was read, and no encoder has the work after it yet (VICTORY_METAL_FENCE_DEPS=causes)
+#define BEHIND if (behind && gt_cur) { gt_cur->behind = 1; behind = 0; }
         int compute_opened = ENC_TITLE; // why the open compute encoder was opened (ENC_*)
         int pull_pass = 0; // VICTORY_METAL_MESH_PULL: the open render pass has pulled draws (END_RENDER updates `pfence`)
         u64 vis_buf = 0; // the open render encoder's buffer for K_VISIBILITY's counts (0: none)
@@ -14947,6 +16835,7 @@ static NTSTATUS submit(void *p)
         int pull_slot = 0; // and which of the two fences is that pass's (set with its kernels' encoder)
         // A command buffer that is not committed (a bad stream) leaves these as it found them.
         const u64 pull_seq_0 = pull_seq;
+        const u64 layers_0[5] = { rain_drawn, rain_since, wires_drawn, wires_since, wires_moved }; // (for one encoded again, VICTORY_METAL4_CMD)
         const int pfence_armed_0[2] = { pfence_armed[0], pfence_armed[1] };
         // (Log only: a run of pulled passes ends with its command buffer.)
         pull_run_broken = 1;
@@ -15002,12 +16891,13 @@ static NTSTATUS submit(void *p)
 #define RESET_RENDER_CACHE() do { cur_rpipe = 0; cur_rdstate = ~0ull; memset(cur_rh, 0, sizeof(cur_rh)); memset(cur_rtlab, 0, sizeof(cur_rtlab)); cur_has_raster = 0; cur_has_blend = 0; cur_has_sref = 0; } while (0)
 #define END_COMPUTE if (compute) { last_enc = 1; if (gt_cur && gt_cur->kind == 0 && gt_cur->chain) gt_cur->root = sw_root; \
             if (prep_gonly) { [compute updateFence:gfence]; after_gonly = 1; } \
-            else { [compute updateFence:fence]; if (g3) [compute updateFence:gfence]; after_gonly = 0; } \
+            else { CQA_UPDATES(compute); after_gonly = 0; } \
             prep_gonly = 0; [compute endEncoding]; compute = nil; compute_dirty = 0; compute_conc = 0; RESET_COMPUTE_CACHE(); br_end_encoder(); BF_SENT(); }
-#define END_BLIT if (blit) { last_enc = 2; after_gonly = 0; [blit updateFence:fence]; if (g3) [blit updateFence:gfence]; [blit endEncoding]; blit = nil; }
+#define END_BLIT if (blit) { last_enc = 2; after_gonly = 0; CQA_UPDATES(blit); [blit endEncoding]; blit = nil; }
 #define END_RENDER if (render) { last_enc = 3; after_gonly = 0; if (pull_pass) { [render updateFence:pfence[pull_slot] afterStages:MTLRenderStageVertex]; pfence_armed[pull_slot] = 1; pull_pass = 0; } \
             if (geo_held) { [render updateFence:gfence afterStages:MTLRenderStageVertex | MTLRenderStageObject | MTLRenderStageMesh]; geo_held = 0; } \
-            [render updateFence:fence afterStages:ALL_RENDER]; [render endEncoding]; render = nil; render_dirty = 0; rect_expanded_next = 0; pass_w = 0; pass_h = 0; RESET_RENDER_CACHE(); }
+            [render updateFence:CQA_OWN afterStages:ALL_RENDER]; if (CQA_MASK == 3 && cqa_on) [render updateFence:cfence afterStages:ALL_RENDER]; cqa_of_mask |= CQA_MASK; \
+            [render endEncoding]; render = nil; render_dirty = 0; rect_expanded_next = 0; pass_w = 0; pass_h = 0; RESET_RENDER_CACHE(); }
 #define COMPUTE if (compute && compute_conc != want_conc) { END_COMPUTE } \
         if (!compute) { END_BLIT END_RENDER compute_conc = want_conc; compute_opened = compute_cause; atomic_fetch_add(&enc_compute, 1); enc_named = 0; \
             atomic_fetch_add(&enc_cause[compute_cause], 1); \
@@ -15019,17 +16909,19 @@ static NTSTATUS submit(void *p)
                 cpd.sampleBufferAttachments[0].startOfEncoderSampleIndex = GT_AT(gt_n); \
                 cpd.sampleBufferAttachments[0].endOfEncoderSampleIndex = GT_AT(gt_n) + 1; \
                 compute = [commands computeCommandEncoderWithDescriptor:cpd]; \
-                gt_cur = &gt_rec[gt_n++]; memset(gt_cur, 0, sizeof *gt_cur); gt_cur->cause = (uint32_t)compute_cause; gt_cur->so = (uint32_t)so_next; \
+                gt_cur = &gt_rec[gt_n++]; memset(gt_cur, 0, sizeof *gt_cur); gt_cur->cause = (uint32_t)compute_cause; gt_cur->so = (uint32_t)so_next; gt_cur->cq = CQA_REC; \
             } else { \
                 gt_cur = NULL; if (gt_sb) gt_untimed++; \
                 compute = [commands computeCommandEncoderWithDispatchType:(serial_compute && !want_conc) ? MTLDispatchTypeSerial : MTLDispatchTypeConcurrent]; \
             } \
             if (ed) compute.label = [NSString stringWithFormat:@"compute %u (%s%s)", ed_n++, ED_CAUSE[compute_cause < ENC_CAUSES ? compute_cause : 0], want_conc ? ", concurrent" : ""]; \
             br_begin_encoder(last_enc == 1); \
-            if (g3 && (compute_cause == ENC_PASS_PREP || compute_cause == ENC_MESH_PULL) && last_enc == 3 && !(geo_since & geo_holds)) { prep_gonly = 1; [compute waitForFence:gfence]; } \
-            else [compute waitForFence:fence]; } \
+            if (g3 && (compute_cause == ENC_PASS_PREP || compute_cause == ENC_MESH_PULL) && last_enc == 3 && !(geo_since & geo_holds) \
+                && (!cqa_on || (CQA_MASK == 1 && !cqa_need[0]))) { prep_gonly = 1; FC_WAIT(FC_W_FENCE); [compute waitForFence:gfence]; } \
+            else CQA_WAITS(compute); } \
         /* (VICTORY_METAL_FENCE_DEPS=causes: work that is no title dispatch, in an encoder of the title's too: not let go.) */ \
         if ((compute_cause == ENC_CLEAR_UAV || compute_cause == ENC_DEPTH_SYNC) && gt_cur && gt_cur->kind == 0) fd_told(gt_cur, 0); \
+        BEHIND \
         compute_cause = ENC_TITLE;
 #define BLIT if (!blit) { END_COMPUTE END_RENDER atomic_fetch_add(&enc_blit, 1); sw_chain = 0; pull_run_broken = 1; \
             if (gt_sb && gt_n < GT_MAX) { \
@@ -15038,14 +16930,14 @@ static NTSTATUS submit(void *p)
                 bpd.sampleBufferAttachments[0].startOfEncoderSampleIndex = GT_AT(gt_n); \
                 bpd.sampleBufferAttachments[0].endOfEncoderSampleIndex = GT_AT(gt_n) + 1; \
                 blit = [commands blitCommandEncoderWithDescriptor:bpd]; \
-                gt_cur = &gt_rec[gt_n++]; memset(gt_cur, 0, sizeof *gt_cur); gt_cur->kind = 2; \
+                gt_cur = &gt_rec[gt_n++]; memset(gt_cur, 0, sizeof *gt_cur); gt_cur->kind = 2; gt_cur->cq = CQA_REC; \
             } else { \
                 gt_cur = NULL; if (gt_sb) gt_untimed++; \
                 blit = [commands blitCommandEncoder]; \
             } \
             if (ed) blit.label = [NSString stringWithFormat:@"blit %u", ed_n++]; \
-            [blit waitForFence:fence]; } \
-        if (gt_cur && gt_cur->kind == 2) gt_cur->calls++;
+            CQA_WAITS(blit); } \
+        if (gt_cur && gt_cur->kind == 2) { gt_cur->calls++; BEHIND }
         // Indirect commands + TLAB arguments: pre-size pooled scratch and TLAB
         // shared buffers in one pass so dispatches/draws use `setBufferOffset:`
         // instead of per-call `setBytes:`.
@@ -15132,8 +17024,9 @@ static NTSTATUS submit(void *p)
                 pull_vb = 1; \
             } \
             if (!pull_pass) { pull_pass = 1; atomic_fetch_add(&pull_passes, 1); } \
-            [render drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt32 indexBuffer:pull_ring_buf indexBufferOffset:0 \
-                           indirectBuffer:scratch indirectBufferOffset:(pd)->out_off + 32]; \
+            M4_OR(m4_draw_indexed_at(MTLPrimitiveTypeTriangle, MTLIndexTypeUInt32, pull_ring_buf, 0, scratch, (pd)->out_off + 32), \
+                  [render drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexType:MTLIndexTypeUInt32 indexBuffer:pull_ring_buf indexBufferOffset:0 \
+                                 indirectBuffer:scratch indirectBufferOffset:(pd)->out_off + 32]); \
             render_dirty = 1; atomic_fetch_add(&pull_cmds, 1); \
             if (gt_cur && gt_cur->kind == 1) gt_cur->pull++; \
         } while (0)
@@ -15149,7 +17042,7 @@ static NTSTATUS submit(void *p)
 #define BF_SENT() do { if (bf_run_free && bf_run > atomic_load(&bf_longest)) atomic_store(&bf_longest, bf_run); bf_run = 0; bf_run_free = 0; } while (0)
         // (Every barrier sent in a compute encoder from here on ends that run too.)
 #undef BR_BAR
-#define BR_BAR(who_, ...) do { __VA_ARGS__; br_barrier(who_); BF_SENT(); } while (0)
+#define BR_BAR(who_, ...) do { __VA_ARGS__; FC_WAIT(FC_W_COMPUTE); br_barrier(who_); BF_SENT(); } while (0)
         int bfc_pairs_ok = 0; // the pairs whose second look was encoded
         struct gq_job *gq = NULL; // VICTORY_METAL_SPLIT_FNV: indirect dispatches whose groups are read back
         int gq_n = 0, gq_cap = 0;
@@ -15159,6 +17052,14 @@ static NTSTATUS submit(void *p)
         const u64 *last_args[4] = {NULL, NULL, NULL, NULL}; // the last K_ARGS operands by stage, to restore after a merged draw
         const int direct_runs = dmesh >= 2 && merge_draws_on();
         u64 done_serial = (indirect || direct_runs || tlab_bytes) ? event.signaledValue : 0;
+        // VICTORY_METAL_WHOLE_PRIMITIVES: what the clamps of a buffer that is through left in its scratch's first bytes.
+        static uint8_t wp_left[32];
+        for (int i = 0; wp_on() && done_serial && i < 32; i++) {
+            if (!wp_left[i] || scratch_serial[i] > done_serial) continue;
+            const uint32_t *head = scratch_buf[i].contents;
+            if (head && head[1]) wp_note(&wp_told, head[1], head[2]);
+            wp_left[i] = 0;
+        }
         if (indirect || direct_runs || pargs) {
             int kept = 0; // VICTORY_METAL_PULL_REPEATS: one that would do has records still to be read
             for (int i = 0; i < 32; i++) {
@@ -15177,13 +17078,14 @@ static NTSTATUS submit(void *p)
                     for (int i = 0; i < 32; i++) {
                         if (!scratch_buf[i] || scratch_serial[i] <= done_serial) {
                             lg_sub(LG_SCRATCH, scratch_buf[i]);
+                            own_left(scratch_buf[i]);
                             scratch_buf[i] = scratch;
                             scratch_slot = i;
                             break;
                         }
                     }
                     // No slot free: used by this submission alone and let go with it.
-                    if (scratch_slot < 0) lg_sub(LG_SCRATCH, scratch);
+                    if (scratch_slot < 0) { lg_sub(LG_SCRATCH, scratch); own_once(scratch); }
                 }
             }
             if (scratch) memset(scratch.contents, 0, 16);
@@ -15221,13 +17123,14 @@ static NTSTATUS submit(void *p)
                     for (int i = 0; i < 32; i++) {
                         if (!tlab_buf[i] || tlab_serial[i] <= done_serial) {
                             lg_sub(LG_SCRATCH, tlab_buf[i]);
+                            own_left(tlab_buf[i]);
                             tlab_buf[i] = tlab;
                             tlab_slot = i;
                             break;
                         }
                     }
                     // No slot free: used by this submission alone and let go with it.
-                    if (tlab_slot < 0) lg_sub(LG_SCRATCH, tlab);
+                    if (tlab_slot < 0) { lg_sub(LG_SCRATCH, tlab); own_once(tlab); }
                 }
             }
             if (tlab) {
@@ -15267,6 +17170,12 @@ static NTSTATUS submit(void *p)
             if (len == 0 || at + len > a->words) { ok = 0; break; }
             const u64 *o = w + at + 1;
             if (order_on) order_note(&joints_seen, header, o);
+            if (header & K_BEHIND) behind = 1;
+            // VICTORY_METAL_COMPUTE_APART: a command of ours in a title's list is of both chains, whichever list it is in.
+            if (cqa_on && kind != K_BARRIER && kind != K_CHAIN) {
+                const int ours = kind == K_SYNC_DEPTH || kind == K_AMBIENT || kind == K_UPSCALE || kind == K_WIRE_RESOLVE || kind == K_RAIN_RESOLVE;
+                if (ours != (cqa_ours & 1)) { cqa_ours = (cqa_ours & 2) | ours; CQA_TURN(0); }
+            }
             if (kind != K_PASS && kind != K_END_PASS) { if (adj && kind == K_BARRIER) atomic_fetch_add(&bp_bar, 1); adj = 0; }
             if (!bpx_open && kind != K_PASS && kind != K_END_PASS)
                 bpx_between |= kind == K_BARRIER ? 1u
@@ -15416,7 +17325,7 @@ static NTSTATUS submit(void *p)
                                             .counted = co[5] != 0,
                                             .widest = (uint32_t)co[7],
                                             .vertices = 0,
-                                            ._pad = 0,
+                                            .least = 0,
                                         };
                                         clamped_at[sk] = out_off;
                                     }
@@ -15532,7 +17441,7 @@ static NTSTATUS submit(void *p)
                         memcpy(tlab_ptr + toff, (const void *)(uintptr_t)o[11], o[12]);
                         tlab_used += (o[12] + 15) & ~15ull;
                         if (!cur_ctlab) { [compute setBuffer:tlab offset:toff atIndex:2]; cur_ctlab = 1; }
-                        else [compute setBufferOffset:toff atIndex:2];
+                        else M4_OR(m4_kernel_offset(toff, 2), [compute setBufferOffset:toff atIndex:2]);
                     } else {
                         [compute setBytes:(const void *)(uintptr_t)o[11] length:o[12] atIndex:2];
                         cur_ctlab = 0;
@@ -15541,16 +17450,18 @@ static NTSTATUS submit(void *p)
                         // Each record's first three words are its groups, where the title wrote them.
                         __unsafe_unretained id<MTLBuffer> records_buffer = OBJ(o[1]);
                         for (u64 r = 0; r < records; r++)
-                            [compute dispatchThreadgroupsWithIndirectBuffer:records_buffer indirectBufferOffset:o[2] + o[3] * r
-                                                     threadsPerThreadgroup:MTLSizeMake(tg_[0], tg_[1], tg_[2])];
+                            M4_OR(m4_kernel_at(compute, records_buffer, o[2] + o[3] * r, MTLSizeMake(tg_[0], tg_[1], tg_[2])),
+                                  [compute dispatchThreadgroupsWithIndirectBuffer:records_buffer indirectBufferOffset:o[2] + o[3] * r
+                                                           threadsPerThreadgroup:MTLSizeMake(tg_[0], tg_[1], tg_[2])]);
                         atomic_fetch_add(&ic_n[IC_DIRECT], 1);
                         atomic_fetch_add(&ic_n[IC_DIRECT_RECORDS], records);
                         for (u64 r = 0; r < records; r++) br_dispatch(o[8], 1);
                         bf_run += records;
                     } else {
                         for (u64 r = 0; r < records; r++)
-                            [compute dispatchThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:off + 20 * r
-                                                     threadsPerThreadgroup:MTLSizeMake(tg_[0], tg_[1], tg_[2])];
+                            M4_OR(m4_kernel_at(compute, scratch, off + 20 * r, MTLSizeMake(tg_[0], tg_[1], tg_[2])),
+                                  [compute dispatchThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:off + 20 * r
+                                                           threadsPerThreadgroup:MTLSizeMake(tg_[0], tg_[1], tg_[2])]);
                         atomic_fetch_add(&ic_n[IC_CLAMPED], 1);
                         atomic_fetch_add(&ic_n[IC_CLAMPED_RECORDS], records);
                         for (u64 r = 0; r < records; r++) br_dispatch(o[8], 1);
@@ -15643,10 +17554,11 @@ static NTSTATUS submit(void *p)
                 for (u64 r = 0; r < records; r++) {
                     u64 rec = off + 20 * r;
                     if (o[0] == 0 || (o[0] == 1 && rect_expanded_next))
-                        [render drawPrimitives:(MTLPrimitiveType)o[8] indirectBuffer:scratch indirectBufferOffset:rec];
+                        M4_OR(m4_draw_at((MTLPrimitiveType)o[8], scratch, rec), [render drawPrimitives:(MTLPrimitiveType)o[8] indirectBuffer:scratch indirectBufferOffset:rec]);
                     else if (o[0] == 1)
-                        [render drawIndexedPrimitives:(MTLPrimitiveType)o[8] indexType:o[9] ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
-                                          indexBuffer:OBJ(o[10]) indexBufferOffset:o[11] indirectBuffer:scratch indirectBufferOffset:rec];
+                        M4_OR(m4_draw_indexed_at((MTLPrimitiveType)o[8], o[9] ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16, OBJ(o[10]), o[11], scratch, rec),
+                              [render drawIndexedPrimitives:(MTLPrimitiveType)o[8] indexType:o[9] ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
+                                                indexBuffer:OBJ(o[10]) indexBufferOffset:o[11] indirectBuffer:scratch indirectBufferOffset:rec]);
                     else {
                         [render drawMeshThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:rec
                                            threadsPerObjectThreadgroup:MTLSizeMake(1, 1, 1)
@@ -15712,7 +17624,7 @@ static NTSTATUS submit(void *p)
                     memcpy(tlab_ptr + toff, (const void *)(uintptr_t)o[3], o[4]);
                     tlab_used += (o[4] + 15) & ~15ull;
                     if (!cur_ctlab) { [compute setBuffer:tlab offset:toff atIndex:2]; cur_ctlab = 1; }
-                    else [compute setBufferOffset:toff atIndex:2];
+                    else M4_OR(m4_kernel_offset(toff, 2), [compute setBufferOffset:toff atIndex:2]);
                 } else {
                     [compute setBytes:(const void *)(uintptr_t)o[3] length:o[4] atIndex:2];
                     cur_ctlab = 0;
@@ -15796,7 +17708,7 @@ static NTSTATUS submit(void *p)
                 if (render && render_dirty) {
                     const MTLRenderStages before = (header & K_BARRIER_FRAGMENT) ? MTLRenderStageFragment : ALL_RENDER;
                     if (header & K_BARRIER_NO_RENDER) atomic_fetch_add(&bar_no_render, 1);
-                    else atomic_fetch_add(&bar_in_pass, 1);
+                    else { atomic_fetch_add(&bar_in_pass, 1); FC_WAIT(FC_W_PASS); }
                     if (header & K_BARRIER_NO_RENDER) {
                     } else if (b_res)
                         [render memoryBarrierWithResources:bres count:(NSUInteger)b_res afterStages:barrier_after() beforeStages:before];
@@ -15921,9 +17833,18 @@ static NTSTATUS submit(void *p)
                 // draw, no pulled draw and no rectangle expansion); its runs of direct mesh draws are still found.
                 const int mp_join = mp_next && render != nil;
                 mp_next = 0;
+                if (mp_join) { BEHIND }
                 if (!mp_join) {
                 END_BLIT
                 END_RENDER
+                }
+                // VICTORY_METAL4_EARLY: before anything of this pass is made ready (its prep's kernels go with it), and not in a
+                // group whose prep is made already.
+                if (m4c && !mp_join && !cqa_on && !(ph_end && at <= ph_end) && m4_early_due(m4c, at, a->words)) {
+                    END_COMPUTE
+                    residency_for_part();
+                    if (sent_first <= 0) sent_first = tl_now();
+                    if (!m4_early(m4c)) { ok = 0; break; }
                 }
                 // VICTORY_METAL_PASS_HOIST: a pass of the open group (its prep was made by the group's first pass);
                 // else, at a pass that opens an encoder, the group it begins: the clamp and mesh pull scans below
@@ -16359,7 +18280,7 @@ static NTSTATUS submit(void *p)
                                         .counted = c[5] != 0,
                                         .widest = (uint32_t)c[7],
                                         .vertices = (uint32_t)(c[0] >= 4 ? c[8] : c[0] == 0 ? c[9] : 0),
-                                        ._pad = 0,
+                                        .least = wp_least_of(c),
                                     };
                                     clamped_at[k] = out_off;
                                 }
@@ -16528,6 +18449,7 @@ static NTSTATUS submit(void *p)
                     pull_seq++;
                     if (pfence_armed[pull_slot]) {
                         [compute waitForFence:pfence[pull_slot]];
+                        FC_WAIT(FC_W_FENCE);
                         pfence_armed[pull_slot] = 0;
                         atomic_fetch_add(&pull_waits, 1);
                     }
@@ -16550,10 +18472,11 @@ static NTSTATUS submit(void *p)
                         if (pa[2] && cur_ch0 != pa[2]) { [compute setBuffer:OBJ(pa[2]) offset:0 atIndex:0]; cur_ch0 = pa[2]; } \
                         if (pa[3] && cur_ch1 != pa[3]) { [compute setBuffer:OBJ(pa[3]) offset:0 atIndex:1]; cur_ch1 = pa[3]; } \
                         if (!cur_ctlab) { [compute setBuffer:tlab offset:pd->toff atIndex:2]; cur_ctlab = 1; } \
-                        else [compute setBufferOffset:pd->toff atIndex:2]; \
+                        else M4_OR(m4_kernel_offset(pd->toff, 2), [compute setBufferOffset:pd->toff atIndex:2]); \
                         args_forget(&cargs); \
-                        [compute dispatchThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:(pd->run ? pd->run_off : pd->out_off + 16) \
-                                                 threadsPerThreadgroup:MTLSizeMake(pa[8], pa[9], pa[10])]; \
+                        const u64 at_ = pd->run ? pd->run_off : pd->out_off + 16; \
+                        M4_OR(m4_kernel_at(compute, scratch, at_, MTLSizeMake(pa[8], pa[9], pa[10])), \
+                              [compute dispatchThreadgroupsWithIndirectBuffer:scratch indirectBufferOffset:at_ threadsPerThreadgroup:MTLSizeMake(pa[8], pa[9], pa[10])]); \
                     } while (0)
                     // VICTORY_METAL_MESH_PULL_SORT: the draws by compute pipeline, the pipelines in the order they
                     // first come and a pipeline's draws in theirs (`pull_next` chains them). A dispatch's record,
@@ -16621,7 +18544,9 @@ static NTSTATUS submit(void *p)
                     }
                     break;
                 }
-                MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+                // (On Metal 4 its own kind, which has the same attachments and properties by the same names, but for the samples' buffer.)
+                MTLRenderPassDescriptor *pass = m4c && !gt_sb ? m4_pass_new(o) : nil;
+                if (!pass) pass = [MTLRenderPassDescriptor renderPassDescriptor];
                 static const MTLLoadAction loads[3] = {MTLLoadActionLoad, MTLLoadActionClear, MTLLoadActionDontCare};
                 static const MTLStoreAction stores[2] = {MTLStoreActionStore, MTLStoreActionDontCare};
                 for (int i = 0; i < 8; i++) {
@@ -16719,7 +18644,7 @@ static NTSTATUS submit(void *p)
                         pass.sampleBufferAttachments[0].startOfFragmentSampleIndex = GT_AT(gt_n) + 3;
                     }
                     gt_cur = &gt_rec[gt_n++]; memset(gt_cur, 0, sizeof *gt_cur);
-                    gt_cur->kind = 1; gt_cur->w = (uint32_t)o[48]; gt_cur->h = (uint32_t)o[49];
+                    gt_cur->kind = 1; gt_cur->cq = CQA_REC; gt_cur->w = (uint32_t)o[48]; gt_cur->h = (uint32_t)o[49]; BEHIND
                     gt_cur->tv = tv_s; gt_cur->tv_kind = tv_k;
                     gt_cur->prep = (uint32_t)(prep_jobs < 0xffffffffull ? prep_jobs : 0xffffffffull);
                     gt_cur->cont = bpx_cont ? (prep_jobs ? 2 : 1) : 0;
@@ -16742,7 +18667,9 @@ static NTSTATUS submit(void *p)
                 vis_buf = o[42] & K_PASS_COUNTED ? pass_counts(w, a->words, at + len) : 0;
                 vis_part = NULL;
                 if (vis_buf) pass.visibilityResultBuffer = OBJ(vis_buf);
+                const u64 fc_pass = fc_now();
                 render = [commands renderCommandEncoderWithDescriptor:pass];
+                fc_took(FC_P_PASS, fc_pass);
                 if (!render) { ok = 0; break; }
                 if (ed) render.label = [NSString stringWithFormat:@"render %u (%llux%llu)", ed_n++, (unsigned long long)o[48], (unsigned long long)o[49]];
                 if (shot_dir()) shot_note_pass(pass);
@@ -16751,12 +18678,24 @@ static NTSTATUS submit(void *p)
                 mp_vp = 0; mp_sc = 0;
                 if (order_on) order_pass(&joints_seen, last_enc);
                 geo_held = g3 && geo_holds && (last_enc == 0 || (geo_since & geo_holds));
+                // VICTORY_METAL_COMPUTE_APART: a pass that waits for the other chain does so with all its stages. The passes behind it
+                // begin their geometry behind `gfence` alone: it updates that after its own geometry, so they are behind it too.
+                const int cqa_all = cqa_on && cqa_open(CQA_MASK);
+                if (cqa_all && g3) geo_held = 1;
+                cqa_waited |= cqa_all ? 3 : CQA_MASK;
                 // (After compute or a copy every stage waits below as it is; what is counted is a pass right after another.)
                 if (geo_since && !mp_split && (after_gonly || (rr_frag_wait >= 2 && last_enc == 3)))
                     atomic_fetch_add((geo_since & geo_holds) ? &geo_held_n
                                      : (geo_since & K_BARRIER_GEOMETRY_NAMED) ? &geo_past_named : &geo_past_within, 1);
                 so_geometry = 0;
-                if (mp_split || (geo_since & geo_holds)) {
+                FC_WAIT(FC_W_FENCE);
+                const u64 fc_head = fc_now();
+                if (cqa_all || CQA_MASK == 2) {
+                    if (g3) [render waitForFence:gfence beforeStages:MTLRenderStageVertex | MTLRenderStageObject | MTLRenderStageMesh];
+                    [render waitForFence:CQA_OWN beforeStages:ALL_RENDER];
+                    if (cqa_all) [render waitForFence:CQA_OTHER beforeStages:ALL_RENDER];
+                    so_geometry = 1;
+                } else if (mp_split || (geo_since & geo_holds)) {
                     // VICTORY_METAL_BARRIER_SPLIT: it would have gone on in the pass before behind a barrier of all
                     // stages: its geometry waits for that pass's pixels too, whatever VICTORY_METAL_RR_FRAG_WAIT.
                     // (And VICTORY_METAL_GEOMETRY_WAIT: the title said that its vertices read what they wrote.)
@@ -16775,7 +18714,21 @@ static NTSTATUS submit(void *p)
                     if (g3) [render waitForFence:gfence beforeStages:MTLRenderStageVertex | MTLRenderStageObject | MTLRenderStageMesh];
                     [render waitForFence:fence beforeStages:MTLRenderStageFragment];
                     atomic_fetch_add(&rr_frag_waits, 1);
-                } else { [render waitForFence:fence beforeStages:ALL_RENDER]; so_geometry = 1; }
+                } else if (ve && !geo_held && last_enc != 3 && ve_empty(w, a->words, at + len, o)) {
+                    // VICTORY_METAL_VERTEX_EARLY: no draw, so no geometry that could read what is not written yet.
+                    // (With `last_enc` 0 the pass behind may lean on this one's vertex stage: it waits as it did.)
+                    const int go = ve_now && last_enc != 0;
+                    [render waitForFence:fence beforeStages:go ? MTLRenderStageFragment : ALL_RENDER];
+                    so_geometry = !go;
+                    if (ve_now || ve == 2) atomic_fetch_add(&ve_n[last_enc == 0][VE_EMPTY], 1);
+                    static _Atomic int said;
+                    if (go && !atomic_exchange(&said, 1)) fprintf(stderr, "victory_metal: VICTORY_METAL_VERTEX_EARLY=1: the first pass is let go\n");
+                } else {
+                    [render waitForFence:fence beforeStages:ALL_RENDER];
+                    so_geometry = 1;
+                    if (ve == 2 && last_enc != 3) atomic_fetch_add(&ve_n[last_enc == 0][ve_plain(w, a->words, at + len) ? VE_PLAIN : VE_REST], 1);
+                }
+                fc_took(FC_P_HEAD, fc_head);
                 so_pass = o;
                 so_pixels = 1;
                 after_gonly = 0;
@@ -16837,13 +18790,15 @@ static NTSTATUS submit(void *p)
             case K_RASTER:
                 if (len != 8 || !render) { ok = 0; break; }
                 if (!cur_has_raster || memcmp(cur_raster, o, sizeof(cur_raster)) != 0) {
+                    // (On Metal 4 with VICTORY_METAL4_LEAN only what is not as this encoder has it.)
+                    const int all = !cur_has_raster || !raster_few;
+                    if (all || cur_raster[0] != o[0]) [render setCullMode:(MTLCullMode)o[0]];
+                    if (all || cur_raster[1] != o[1]) [render setFrontFacingWinding:(MTLWinding)o[1]];
+                    if (all || cur_raster[2] != o[2]) [render setTriangleFillMode:(MTLTriangleFillMode)o[2]];
+                    if (all || memcmp(cur_raster + 3, o + 3, 3 * sizeof o[0])) [render setDepthBias:as_float(o[3]) slopeScale:as_float(o[4]) clamp:as_float(o[5])];
+                    if (all || cur_raster[6] != o[6]) [render setDepthClipMode:(MTLDepthClipMode)o[6]];
                     memcpy(cur_raster, o, sizeof(cur_raster));
                     cur_has_raster = 1;
-                    [render setCullMode:(MTLCullMode)o[0]];
-                    [render setFrontFacingWinding:(MTLWinding)o[1]];
-                    [render setTriangleFillMode:(MTLTriangleFillMode)o[2]];
-                    [render setDepthBias:as_float(o[3]) slopeScale:as_float(o[4]) clamp:as_float(o[5])];
-                    [render setDepthClipMode:(MTLDepthClipMode)o[6]];
                 }
                 break;
             case K_VIEWPORTS: {
@@ -16916,7 +18871,7 @@ static NTSTATUS submit(void *p)
                     if (same) {
                     } else if (use_tlab) {
                         if (!cur_rtlab[0]) { [render setVertexBuffer:tlab offset:toff atIndex:2]; cur_rtlab[0] = 1; }
-                        else [render setVertexBufferOffset:toff atIndex:2];
+                        else M4_OR(m4_vertex_offset(toff, 2), [render setVertexBufferOffset:toff atIndex:2]);
                     } else { [render setVertexBytes:bytes length:o[2] atIndex:2]; cur_rtlab[0] = 0; }
                     break;
                 case 1:
@@ -16925,7 +18880,7 @@ static NTSTATUS submit(void *p)
                     if (same) {
                     } else if (use_tlab) {
                         if (!cur_rtlab[1]) { [render setFragmentBuffer:tlab offset:toff atIndex:2]; cur_rtlab[1] = 1; }
-                        else [render setFragmentBufferOffset:toff atIndex:2];
+                        else M4_OR(m4_fragment_offset(toff, 2), [render setFragmentBufferOffset:toff atIndex:2]);
                     } else { [render setFragmentBytes:bytes length:o[2] atIndex:2]; cur_rtlab[1] = 0; }
                     break;
                 case 2:
@@ -16954,15 +18909,19 @@ static NTSTATUS submit(void *p)
             case K_DRAW:
                 if (len != 6 || !render) { ok = 0; break; }
                 render_dirty = 1;
-                [render drawPrimitives:(MTLPrimitiveType)o[0] vertexStart:o[1] vertexCount:o[2] instanceCount:o[3] baseInstance:o[4]];
+                if (wp_leaves(o[0], o[2], o[3])) break;
+                M4_OR(m4_draw((MTLPrimitiveType)o[0], o[1], o[2], o[3], o[4]),
+                      [render drawPrimitives:(MTLPrimitiveType)o[0] vertexStart:o[1] vertexCount:o[2] instanceCount:o[3] baseInstance:o[4]]);
                 break;
             case K_DRAW_INDEXED:
                 if (len != 9 || !render) { ok = 0; break; }
                 render_dirty = 1;
-                [render drawIndexedPrimitives:(MTLPrimitiveType)o[0] indexCount:o[1]
-                                    indexType:o[2] ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
-                                  indexBuffer:OBJ(o[3]) indexBufferOffset:o[4]
-                                instanceCount:o[5] baseVertex:(NSInteger)o[6] baseInstance:o[7]];
+                if (wp_leaves(o[0], o[1], o[5])) break;
+                M4_OR(m4_draw_indexed((MTLPrimitiveType)o[0], o[1], o[2] ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16, OBJ(o[3]), o[4], o[5], (NSInteger)o[6], o[7]),
+                      [render drawIndexedPrimitives:(MTLPrimitiveType)o[0] indexCount:o[1]
+                                          indexType:o[2] ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
+                                        indexBuffer:OBJ(o[3]) indexBufferOffset:o[4]
+                                      instanceCount:o[5] baseVertex:(NSInteger)o[6] baseInstance:o[7]]);
                 break;
             case K_UPLOAD:
                 atomic_fetch_add(&cmd_upload, 1);
@@ -17001,6 +18960,7 @@ static NTSTATUS submit(void *p)
                 uint32_t count = (uint32_t)o[2], instances = (uint32_t)o[3];
                 uint32_t vertices = (uint32_t)o[7], prims = (uint32_t)o[8];
                 if (!count || !instances || !vertices || !prims) break;
+                if (wp_leaves(MTLPrimitiveTypeTriangle, count, instances)) break;
                 // {count, instances, first, base instance} drawn, {count,
                 // instances, first index, base vertex, base instance} indexed.
                 uint32_t args[5] = {count, instances, (uint32_t)o[4], (uint32_t)(o[0] ? o[5] : o[6]), (uint32_t)(o[0] ? o[6] : 0)};
@@ -17100,8 +19060,8 @@ static NTSTATUS submit(void *p)
                     if (gt_cur && gt_cur->kind == 1 && render) { gt_cur->small |= 1; gt_cur->small_n++; }
                     break;
                 }
-                if (len != 7 || o[0] > 1) { ok = 0; break; }
-                __unsafe_unretained id<MTLComputePipelineState> sp = small_pass_pipeline();
+                if (len != 7 || o[0] > 2) { ok = 0; break; }
+                __unsafe_unretained id<MTLComputePipelineState> sp = o[0] == 2 ? small_down_pipeline() : small_pass_pipeline();
                 if (!sp || !o[1] || !o[2] || !o[4]) break;
                 const struct small_pass_args sa = { .samplers = o[2], .user = (uint32_t)o[3], .which = (uint32_t)o[0],
                     .w = (uint32_t)o[5], .h = (uint32_t)(o[5] >> 32) };
@@ -17299,7 +19259,8 @@ static NTSTATUS submit(void *p)
                 id<MTLTexture> ucolor = TOBJ(o[0]), udepth = TOBJ(o[1]), umotion = TOBJ(o[2]), uout = TOBJ(o[4]);
                 id<MTLTexture> uexposure = o[3] ? TOBJ(o[3]) : nil;
                 id<MTLTexture> uscratch = nil;
-                id<MTLFXTemporalScaler> us = upscale_scaler(ucolor, udepth, umotion, uout, uc, &uscratch);
+                const int ufour = m4c && m4_fx_on(); // (VICTORY_METAL4_FX: encoded right into Metal 4's command buffer)
+                id<MTLFXTemporalScaler> us = upscale_scaler(ucolor, udepth, umotion, uout, uc, ufour, &uscratch);
                 // Without an upscaler (being made, or refused): the plain enlargement of the title's picture.
                 id<MTLComputePipelineState> up = upscale_pipeline(uout.pixelFormat, us == nil);
                 if (!up) break;
@@ -17321,6 +19282,8 @@ static NTSTATUS submit(void *p)
                     // MetalFX encodes into the command buffer with encoders of its own: ours end first, and it waits
                     // for and updates the fence they share.
                     END_COMPUTE END_BLIT END_RENDER
+                    // (That one alone: what else is to be waited for, an encoder before it does, VICTORY_METAL_COMPUTE_APART.)
+                    if (cqa_on && (CQA_MASK != 1 || cqa_need[0])) { BLIT [blit fillBuffer:cqa_word range:NSMakeRange(0, 4) value:0]; END_BLIT }
                     us.colorTexture = uread;
                     us.depthTexture = udepth;
                     us.motionTexture = umotion;
@@ -17337,9 +19300,27 @@ static NTSTATUS submit(void *p)
                     us.reset = (uc[8] & 8) != 0 || up_context != uc[11] || up_last != (__bridge void *)us;
                     up_context = uc[11];
                     up_last = (__bridge void *)us;
-                    us.fence = fence;
-                    [us encodeToCommandBuffer:commands];
+                    // (On Metal 4 without VICTORY_METAL4_FX, or where that was refused: in a command buffer of the Metal 3 queue
+                    // between two parts of this one, behind that queue's fence.)
+                    if (!ufour) us.fence = m4c ? fence : CQA_OWN;
+                    atomic_fetch_add(&up_ways[ufour ? 3 : m4c ? 2 : 1], 1);
+                    const u64 fc_fx = fc_now();
+                    if (ufour) {
+                        m4_fx_encode(us, CQA_OWN);
+                        up_in4 = 1;
+                    } else if (m4c) {
+                        id<MTLCommandBuffer> side = m4_side(m4c);
+                        if (side) [us encodeToCommandBuffer:side];
+                        if (!side || !m4_side_over(m4c)) { ok = 0; break; }
+                    } else {
+                        [us encodeToCommandBuffer:commands];
+                    }
+                    fc_took(FC_P_FX, fc_fx);
+                    cqa_waited |= CQA_MASK == 2 ? 2 : 1;
+                    cqa_of_mask |= CQA_MASK == 2 ? 2 : 1;
                     last_enc = 2; after_gonly = 0;
+                    // (It updated the one fence: what waits for the other alone is to be behind it too.)
+                    if (CQA_MASK == 3 && cqa_on) { BLIT [blit fillBuffer:cqa_word range:NSMakeRange(0, 4) value:0]; END_BLIT }
                 }
                 struct { uint32_t w, h; float strength; uint32_t hdr; float sx, sy; } uk = {
                     uc[2], uc[3], uf[10].f, uc[8] & 1,
@@ -17347,6 +19328,7 @@ static NTSTATUS submit(void *p)
                 want_conc = 0;
                 compute_cause = ENC_CLEAR_UAV;
                 COMPUTE
+                if (!us) atomic_fetch_add(&up_ways[0], 1);
                 if (!us && compute_dirty && upscale_wait()) {
                     // (Buffers too: the one behind the kernel is for textures alone, and nothing is noted as written after it.)
                     BR_BAR(BR_BY_UPSCALE, [compute memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures]);
@@ -17471,6 +19453,47 @@ static NTSTATUS submit(void *p)
                 }
                 break;
             }
+            case K_CHAIN:
+                if (len != 3 || o[0] > 5 || !cfence) { ok = 0; break; }
+                if (!o[0]) {
+                    // (Tests: one chain again, behind both.)
+                    if (!cqa_on) break;
+                    END_COMPUTE END_BLIT END_RENDER
+                    cqa_said = cqa_list = 1;
+                    cqa_ours = 0;
+                    cqa_need[0] = 1;
+                    BLIT
+                    [blit fillBuffer:cqa_word range:NSMakeRange(0, 4) value:0];
+                    END_BLIT
+                    cqa_on = 0;
+                    break;
+                }
+                if (o[0] > 3) {
+                    if (!cqa_on) break;
+                    cqa_ours = o[0] == 4 ? cqa_ours | 2 : cqa_ours & ~2;
+                    CQA_TURN(0);
+                    break;
+                }
+                if (!cqa_on) {
+                    // What ran before is all of mask 1, and the word is there for good.
+                    if (!cqa_word) {
+                        // (Untracked: Metal would order by itself what writes it, a closing wait and the next copy, and with them the chains.)
+                        cqa_word = [device newBufferWithLength:16 options:MTLResourceStorageModePrivate | MTLResourceHazardTrackingModeUntracked];
+                        if (!cqa_word) { ok = 0; break; }
+                        os_unfair_lock_lock(&residency_lock);
+                        [residency addAllocation:cqa_word];
+                        residency_dirty = 1;
+                        os_unfair_lock_unlock(&residency_lock);
+                    }
+                    END_COMPUTE END_BLIT END_RENDER
+                    cqa_on = 1;
+                    cqa_last[0] = last_serial + 1;
+                    cqa_need[1] = 1;
+                }
+                cqa_list = (int)o[0];
+                CQA_TURN(o[1] != 0);
+                if (o[1] && cqa_list != 3 && cqa_half) cqa_need[cqa_list == 2] = 1;
+                break;
             default:
                 ok = 0;
             }
@@ -17480,6 +19503,23 @@ static NTSTATUS submit(void *p)
         END_COMPUTE
         END_BLIT
         END_RENDER
+        if (ok && cqa_on) {
+            // (`cqa_close`, above `cfence`.)
+            const u64 over = event.signaledValue;
+            int left = 0;
+            for (int x = 0; x < 2; x++)
+                if (!(cqa_waited >> x & 1) && cqa_last[x] > over) left |= 1 << x;
+            if (left) {
+                id<MTLBlitCommandEncoder> wait = [commands blitCommandEncoder];
+                if (left & 1) [wait waitForFence:fence];
+                if (left & 2) [wait waitForFence:cfence];
+                [wait fillBuffer:cqa_word range:NSMakeRange(4, 4) value:0];
+                [wait endEncoding];
+                CQA_N(CQA_CLOSE);
+            }
+            CQA_N(CQA_CB);
+            if (cqa_of_mask == 3) CQA_N(CQA_CB_BOTH);
+        }
         // VICTORY_METAL_SPLIT_FNV: the clamped arguments of this command buffer's indirect dispatches, copied
         // after all of its work for the completed handler to count their thread groups.
         id<MTLBuffer> gq_buf = nil;
@@ -17487,9 +19527,11 @@ static NTSTATUS submit(void *p)
             u64 bytes = 0;
             for (int q = 0; q < gq_n; q++) bytes += 20ull * gq[q].records;
             gq_buf = bytes ? [device newBufferWithLength:bytes options:MTLResourceStorageModeShared] : nil;
+            own_once(gq_buf);
             if (gq_buf) {
                 id<MTLBlitCommandEncoder> copy = [commands blitCommandEncoder];
                 [copy waitForFence:fence];
+                CQA_WAIT(copy);
                 u64 to = 0;
                 for (int q = 0; q < gq_n; q++) {
                     [copy copyFromBuffer:scratch sourceOffset:gq[q].off toBuffer:gq_buf destinationOffset:to size:20ull * gq[q].records];
@@ -17507,9 +19549,11 @@ static NTSTATUS submit(void *p)
             u64 bytes = 0;
             for (int q = 0; q < bfc_pairs_ok; q++) bytes += 40ull * bfc_pairs[3 * q + 2];
             bfc_buf = bytes ? [device newBufferWithLength:bytes options:MTLResourceStorageModeShared] : nil;
+            own_once(bfc_buf);
             if (bfc_buf) {
                 id<MTLBlitCommandEncoder> copy = [commands blitCommandEncoder];
                 [copy waitForFence:fence];
+                CQA_WAIT(copy);
                 u64 to = 0;
                 for (int q = 0; q < bfc_pairs_ok; q++) {
                     const u64 size = 20ull * bfc_pairs[3 * q + 2];
@@ -17528,9 +19572,11 @@ static NTSTATUS submit(void *p)
             for (int q = 0; q < mq_n; q++) if (mq[q].off + 12 > bytes) bytes = mq[q].off + 12;
             if (bytes > scratch.length) bytes = scratch.length;
             mq_buf = bytes ? [device newBufferWithLength:bytes options:MTLResourceStorageModeShared] : nil;
+            own_once(mq_buf);
             if (mq_buf) {
                 id<MTLBlitCommandEncoder> copy = [commands blitCommandEncoder];
                 [copy waitForFence:fence];
+                CQA_WAIT(copy);
                 [copy copyFromBuffer:scratch sourceOffset:0 toBuffer:mq_buf destinationOffset:0 size:bytes];
                 [copy endEncoding];
             }
@@ -17554,7 +19600,33 @@ static NTSTATUS submit(void *p)
 #undef END_RENDER
 #undef COMPUTE
 #undef BLIT
+#undef CQA_WAITS
+#undef CQA_UPDATES
+#undef CQA_OTHER
+#undef CQA_OWN
+#undef CQA_TURN
+#undef CQA_REC
+#undef CQA_MASK
+#undef M4_OR
+        const int m4_again = m4c && !m4_good(m4c);
+        if (m4_again) ok = 0;
+        if (!ok && m4_early_cuts(m4c)) {
+            // (Parts of it run: no second time on Metal 3, and its serial is to come. What is noted of the rest is taken back as below;
+            // the rings go on, for the parts sent read theirs.)
+            m4_cut_off(m4c, at, a->words);
+            up_last = NULL;
+            if (up_in4) { os_unfair_lock_lock(&up_lock); memset(up_made, 0, sizeof up_made); os_unfair_lock_unlock(&up_lock); }
+            rain_drawn = layers_0[0]; rain_since = layers_0[1];
+            wires_drawn = layers_0[2]; wires_since = layers_0[3]; wires_moved = layers_0[4];
+            ok = 1;
+        }
         if (!ok) {
+            if (m4c) m4_drop(m4c, m4_again);
+            if (m4_again) up_last = NULL; // (the upscaler's history was to be written by what is dropped)
+            // (MacBox's finding: Metal 4's upscaler that was encoded and not sent hangs the GPU at its next use. A new one.)
+            if (up_in4) { os_unfair_lock_lock(&up_lock); memset(up_made, 0, sizeof up_made); os_unfair_lock_unlock(&up_lock); }
+            // (What it had waited for goes with it: the next of either chain waits for both.)
+            if (cqa_on) cqa_need[0] = cqa_need[1] = 1;
             free(bfc_pairs);
             free(gq);
             free(mq);
@@ -17562,6 +19634,13 @@ static NTSTATUS submit(void *p)
             free(pr_args);
             pull_seq = pull_seq_0;
             pfence_armed[0] = pfence_armed_0[0]; pfence_armed[1] = pfence_armed_0[1];
+            if (m4_again) {
+                pfence_armed[0] = pfence_armed[1] = 0; // (what armed them ran on Metal 4: the event has Metal 3 wait for it)
+                rain_drawn = layers_0[0]; rain_since = layers_0[1]; // (its first pass over a layer is to clear it again)
+                wires_drawn = layers_0[2]; wires_since = layers_0[3]; wires_moved = layers_0[4];
+                pthread_mutex_unlock(&submit_lock);
+                return 1;
+            }
             a->bad = at;
             pthread_mutex_unlock(&submit_lock);
             return 0;
@@ -17593,8 +19672,13 @@ static NTSTATUS submit(void *p)
         os_unfair_lock_unlock(&residency_lock);
         if (rs_on() && keep_ms() == 0) residency_say(now_ns());
         u64 serial = ++last_serial;
+        for (int x = 0; cqa_on && x < 2; x++)
+            if (cqa_of_mask >> x & 1) cqa_last[x] = serial;
+        if (cqa_on) cqa_say();
+        const int cqa_was = cqa_on;
         if (order_on) order_ends(&joints_seen, last_enc, serial);
         if (scratch_slot >= 0) scratch_serial[scratch_slot] = serial;
+        if (scratch_slot >= 0) wp_left[scratch_slot] = wp_on() && indirect != 0;
         if (tlab_slot >= 0) tlab_serial[tlab_slot] = serial;
         [commands encodeSignalEvent:event value:serial];
         struct gt_rec *gt_copy = NULL;
@@ -17605,7 +19689,7 @@ static NTSTATUS submit(void *p)
         }
         int gt_count = gt_n, gt_missed = gt_untimed;
         double tl_commit = tl_on() ? tl_now() : 0;
-        const double sent_committed = tl_now();
+        const double sent_committed = sent_first > 0 ? sent_first : tl_now(); // (the pause before it ends with its first part)
         if (sent_hl.of == HL_TITLE) {
             atomic_fetch_add(&hl_sent_n[!sent_hl.segments ? 3 : sent_hl.piece > 0], 1);
             if (sent_hl.joined) atomic_fetch_add(&hl_sent_n[4], sent_hl.joined);
@@ -17726,11 +19810,11 @@ static NTSTATUS submit(void *p)
             }
             if (gpu_word && done.status == MTLCommandBufferStatusCompleted
                 && done.GPUEndTime > done.GPUStartTime && (done.GPUEndTime - done.GPUStartTime) < 60.0) {
-                atomic_fetch_add(gpu_word, (u64)((done.GPUEndTime - done.GPUStartTime) * 1e9));
-                atomic_fetch_add(&ab_gpu_ns, (u64)((done.GPUEndTime - done.GPUStartTime) * 1e9));
+                atomic_fetch_add(gpu_word, (u64)(gpu_seconds(done) * 1e9));
+                atomic_fetch_add(&ab_gpu_ns, (u64)(gpu_seconds(done) * 1e9));
             }
             if (done.status == MTLCommandBufferStatusCompleted && done.GPUEndTime > done.GPUStartTime && (done.GPUEndTime - done.GPUStartTime) < 60.0)
-                sp_done(sp_at, (u64)((done.GPUEndTime - done.GPUStartTime) * 1e9));
+                sp_done(sp_at, (u64)(gpu_seconds(done) * 1e9));
             if (tl_commit > 0 && done.GPUEndTime > done.GPUStartTime) {
                 double hdl = tl_now();
                 os_unfair_lock_lock(&tl_lock);
@@ -17746,16 +19830,25 @@ static NTSTATUS submit(void *p)
             if (rs_on()) gap_note(done, sent_prepared, sent_queued, sent_encoded, 0, sent_committed, cp_of);
             if (hl_on()) hl_note(done, &sent_hl, sent_committed);
             sm_done(sm_of, 0, done);
+            if (cqa_was && done.GPUEndTime > 0) cqa_done(serial, done.GPUEndTime);
             if (!completion_word) return;
             u64 seen = atomic_load(completion_word);
             while (seen < serial && !atomic_compare_exchange_weak(completion_word, &seen, serial)) {}
         });
+        if (!m4c) fc_sending(commands, FC_TITLE);
+        const u64 fc_commit = fc_now();
         [commands commit];
+        fc_took(FC_P_COMMIT, fc_commit);
+        fc_encoded(fc_from, fc_from_cpu, m4c != nil);
         pthread_mutex_unlock(&submit_lock);
         a->serial = serial;
         a->ok = 1;
     }
     return 0;
+}
+static NTSTATUS submit(void *p)
+{
+    return submit_once(p) ? submit_once(p) : 0;
 }
 
 // 8: waits until the GPU has finished serial `serial` or `timeout_ms` passed;
@@ -17767,6 +19860,7 @@ static NTSTATUS wait_serial(void *p)
     @autoreleasepool {
         u64 t0 = now_ns();
         [event waitUntilSignaledValue:a->serial timeoutMS:a->timeout_ms];
+        m4_watch();
         // The event is signalled when the GPU finishes the command buffer; the completion word the caller
         // checks is set by the buffer's completed handler, a little later. Returning before it is set made
         // the completion thread loop at full speed (millions of calls a second, one core busy), so wait for
@@ -18034,6 +20128,7 @@ static NTSTATUS placed(void *p)
         if (h.type != MTLHeapTypePlacement || a->offset % sa.align || a->offset + sa.size > h.size) return 0;
         id<MTLTexture> t = [h newTextureWithDescriptor:d offset:a->offset];
         if (!t) return 0;
+        m4_placed(t, sa.size);
         a->resource_id = t.gpuResourceID._impl;
         a->handle = hand_out(t);
         a->ok = 1;
@@ -18170,16 +20265,10 @@ static NTSTATUS make_view(void *p)
 // places it over `old`, which is alive until its handle is released. It may lie in a placement heap
 // (VICTORY_METAL_ATOMIC_ROOM: alone there, with free memory behind it), and Metal says aliasable of
 // every texture of one, but it shares memory only with textures of that same heap: refused if `old` is one.
-// `old` in a placement heap (VICTORY_METAL_ALIAS_SHARE: Metal says aliasable of every texture of one) is
-// refused, unless VICTORY_METAL_SMALL_PASSES=1, whose kernels write such targets: `neu` has memory of its own,
-// so the copy reads and writes no byte twice. What `old` holds once another texture was written over it is
-// undefined for the title too, which takes it into use again with a discard, a clear or a write of all of it.
-static int promote_shared(void)
-{
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("VICTORY_METAL_SMALL_PASSES"); on = e && !strcmp(e, "1"); }
-    return on;
-}
+// `old` may lie in one too (VICTORY_METAL_ALIAS_SHARE): `neu` has memory of its own, so the copy reads and writes no
+// byte twice. What `old` holds once another texture was written over it is undefined for the title too, which takes it
+// into use again with a discard, a clear or a write of all of it. (Until 29 December 2026 such an `old` was refused
+// without VICTORY_METAL_SMALL_PASSES=1, and the slot of the title's write kept naming a texture made without shader write.)
 struct promote_args { u64 old, neu, pairs, count, ok, serial; char err[128]; };
 static NTSTATUS promote_texture(void *p)
 {
@@ -18196,7 +20285,7 @@ static NTSTATUS promote_texture(void *p)
             SAY(a->err, "a multisample texture or a view");
             return 0;
         }
-        if ((from.isAliasable && !promote_shared()) || (to.isAliasable && to.heap.type != MTLHeapTypePlacement)
+        if ((to.isAliasable && to.heap.type != MTLHeapTypePlacement)
             || (from.heap && from.heap == to.heap && from.heap.type == MTLHeapTypePlacement)) {
             SAY(a->err, "the textures may share memory");
             return 0;
@@ -18207,10 +20296,17 @@ static NTSTATUS promote_texture(void *p)
         const u64 *pairs = (const u64 *)(uintptr_t)a->pairs;
         pthread_mutex_lock(&submit_lock);
         recover_queue_locked();
-        id<MTLCommandBuffer> commands = [queue commandBuffer];
+        // (On Metal 4 with VICTORY_METAL4_CMD=1; again on Metal 3 where it cannot be sent.)
+        id<MTLCommandBuffer> commands;
+        id m4c;
+        for (;;) {
+        m4c = m4_commands();
+        commands = m4c ? (id<MTLCommandBuffer>)m4c : [queue commandBuffer];
+        if (!m4c) m4_to_m3(commands);
         pr_epoch[PR_COPIES]++;
         id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
         [blit waitForFence:fence];
+        CQA_WAIT(blit);
         for (NSUInteger level = 0; level < from.mipmapLevelCount; level++) {
             NSUInteger w = from.width >> level, h = from.height >> level, d = from.depth >> level;
             MTLSize size = MTLSizeMake(w ? w : 1, h ? h : 1, type == MTLTextureType3D ? (d ? d : 1) : 1);
@@ -18221,7 +20317,14 @@ static NTSTATUS promote_texture(void *p)
         }
         [blit updateFence:fence];
         if (rr_frag_level() >= 3) [blit updateFence:gfence];
+        if (cqa_on) [blit updateFence:cfence];
         [blit endEncoding];
+        if (!m4c || m4_good(m4c)) break;
+        m4_drop(m4c, 1);
+        }
+        // (`to` was made for this copy a moment ago. Metal 3 makes resident what an encoder is given; Metal 4 has the set
+        // alone, whose commit submit makes for its own work, or a thread 2 ms later, VICTORY_METAL_ASYNC_RESIDENCY.)
+        if (m4c) m4_settle();
         os_unfair_lock_lock(&remap_lock);
         if (!remap_map) remap_map = [NSMutableDictionary new];
         for (u64 i = 0; i < a->count; i++) {
@@ -18231,6 +20334,7 @@ static NTSTATUS promote_texture(void *p)
         }
         os_unfair_lock_unlock(&remap_lock);
         u64 serial = ++last_serial;
+        if (cqa_on) cqa_last[0] = cqa_last[1] = serial;
         [commands encodeSignalEvent:event value:serial];
         on_done(commands, ^(id<MTLCommandBuffer> done) {
             if (done.status == MTLCommandBufferStatusError && error_word) {
@@ -18241,6 +20345,7 @@ static NTSTATUS promote_texture(void *p)
             u64 seen = atomic_load(completion_word);
             while (seen < serial && !atomic_compare_exchange_weak(completion_word, &seen, serial)) {}
         });
+        if (!m4c) m4_from_m3(commands, M4_FELL_OTHER, "a texture's copy into one of another usage");
         [commands commit];
         pthread_mutex_unlock(&submit_lock);
         a->serial = serial;
@@ -18463,6 +20568,8 @@ static void ct_note(int i, u64 ns)
 OBJC
 sh "$here/metal-bridge-mach.sh"
 sh "$here/metal-bridge-mouse.sh"
+cat "$here/menu/draw.m"
+sh "$here/metal-bridge-menu.sh"
 cat <<'OBJC'
 
 
@@ -18628,16 +20735,18 @@ static NTSTATUS process_exit(void *p)
 {
     const int code = p ? (int)*(const uint32_t *)p : 0;
     ORDER_ENDS();
+    m4_total();
     fprintf(stderr, "victory_metal: the process ends here (_exit, code %d)\n", code);
     fflush(stderr);
     fflush(stdout);
     _exit(code);
 }
 
-// 43 (VICTORY_METAL_SMALL_PASSES; ABI 55): makes the kernel of K_SMALL_PASS now, on the calling thread; *p: whether it is there.
+// 43 (VICTORY_METAL_SMALL_PASSES; ABI 55): makes the kernel of K_SMALL_PASS's kind *p (0 and 1 one, 2 another; ABI 66) now, on the calling thread;
+// *p then: whether it is there.
 static NTSTATUS small_pass_ready(void *p)
 {
-    @autoreleasepool { *(u64 *)p = device && small_pass_pipeline() != nil; }
+    @autoreleasepool { *(u64 *)p = device && (*(u64 *)p == 2 ? small_down_pipeline() : small_pass_pipeline()) != nil; }
     return 0;
 }
 
@@ -18652,16 +20761,247 @@ static NTSTATUS rain_ready(void *p)
     return 0;
 }
 
+// 49 (VICTORY_METAL_WAKE, ABI 65): a submission of the title's begins, its heaps not synced yet. Whoever has the lock is
+// encoding or presenting: then there is nothing to wake the GPU for, and this thread does not wait.
+static NTSTATUS wake_soon(void *p)
+{
+    (void)p;
+    if (!device || pthread_mutex_trylock(&submit_lock)) return 0;
+    @autoreleasepool { wk_soon(); }
+    pthread_mutex_unlock(&submit_lock);
+    return 0;
+}
+
 // 47 (tests alone, the title's run never calls it; ABI 60): `op` 0: whether the copy `q` must come after `e`, before it
 // (buffer, offset, buffer, offset, bytes; copies_meet: 0 no, 1 by the buffer, 2 by the memory under two). 1: the barriers
 // of VICTORY_METAL_UPSCALE_WAIT so far. 2: what buffer q[0] counted (`order_notes.n`), into the ON_N words at q[1]; `out`:
 // how many words, 0 where it is not kept (the last 64 are, with VICTORY_METAL_PASS_JOINTS or VICTORY_METAL_COPY_RUNS). 3: the
-// copies submit found to meet one under another buffer so far (`out`), and the barriers it put before them (q[0]).
+// copies submit found to meet one under another buffer so far (`out`), and the barriers it put before them (q[0]); those of Metal 4's own copies (q[1]).
 // 4: whether, of the q[1] words at q[0], the pass behind pass q[3] (from 0) would go on in that one's encoder at level q[2]
 // of VICTORY_METAL_MERGE_PASSES (`mp_continues`: 0 no, 1 yes, 2 it would but for the barrier between them).
 // 5: the group size told for compute pipeline q[0], or its second one of the kinds q[1] (then q[0]: whether it has one):
-// x, y, z, 16 bits each (VICTORY_METAL_GROUP_SIZE).
+// x, y, z, 16 bits each (VICTORY_METAL_GROUP_SIZE). 6: the upscalings so far by their way (`up_ways`), into q[0] to q[3].
+// 7: two textures on one place of a placement heap, written in turns, the last one read (`alias_test`).
 struct order_test_args { u64 op, out, q[5], e[5]; };
+// q[0]: the way: 0 pass after pass in one command buffer, 1 each write in a command buffer of its own, 2 a kernel's write then a pass's,
+// 3 a pass's then a kernel's, 4 two kernels of one encoder. q[1]: 1 by the fences alone (Metal 4: no barrier says that memory is
+// shared). q[2]: how many rounds. `out`: 0 it could not be run, 1 it was; e[0]: the texels that were not what was written last, e[1]:
+// whether it ran on Metal 4, e[2]: the barriers for shared memory it had, e[3]: the rounds sent.
+static NSString *const ALIAS_TEST_SOURCE = @"#include <metal_stdlib>\nusing namespace metal;\n"
+    "static float4 px(uint2 p, uint s) { uint h = ((p.x + 1u) * 73856093u) ^ ((p.y + 1u) * 19349663u) ^ ((s + 1u) * 83492791u); h ^= h >> 15; return float4(h & 255u, h >> 8 & 255u, h >> 16 & 255u, h >> 24) / 255.0f; }\n"
+    "vertex float4 at_v(uint i [[vertex_id]]) { return float4(i == 1 ? 3.0f : -1.0f, i == 2 ? 3.0f : -1.0f, 0.0f, 1.0f); }\n"
+    "fragment float4 at_f(float4 p [[position]], constant uint &s [[buffer(0)]]) { return px(uint2(p.xy), s); }\n"
+    "kernel void at_w(texture2d<float, access::write> t [[texture(0)]], constant uint &s [[buffer(0)]], uint2 p [[thread_position_in_grid]]) { t.write(px(p, s), p); }\n"
+    "kernel void at_r(texture2d<float, access::read> t [[texture(0)]], constant uint &s [[buffer(0)]], device atomic_uint *bad [[buffer(1)]], uint2 p [[thread_position_in_grid]])\n"
+    "{ if (any(abs(t.read(p) - px(p, s)) > 1.0f / 512.0f)) atomic_fetch_add_explicit(bad, 1u, memory_order_relaxed); }\n";
+static id alias_test_commands(void)
+{
+    const id four = m4_test_commands();
+    if (four) return four;
+    id<MTLCommandBuffer> c = [queue commandBuffer];
+    m4_to_m3(c);
+    return c;
+}
+static void alias_test(struct order_test_args *a)
+{
+    const NSUInteger SIDE = 1024;
+    const int way = (int)a->q[0];
+    const MTLPixelFormat formats[2] = { MTLPixelFormatRGBA8Unorm, MTLPixelFormatRGBA16Float };
+    const NSUInteger widths[2] = { SIDE, SIDE / 2 };
+    NSError *e = nil;
+    id<MTLLibrary> lib = [device newLibraryWithSource:ALIAS_TEST_SOURCE options:nil error:&e];
+    if (!lib) { fprintf(stderr, "victory_metal: alias_test: %s\n", e.localizedDescription.UTF8String ?: "?"); return; }
+    id<MTLComputePipelineState> writes = [device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"at_w"] error:&e],
+                                reads = [device newComputePipelineStateWithFunction:[lib newFunctionWithName:@"at_r"] error:&e];
+    id<MTLRenderPipelineState> draws[2];
+    MTLTextureDescriptor *d[2];
+    MTLSizeAndAlign take[2];
+    for (int i = 0; i < 2; i++) {
+        MTLRenderPipelineDescriptor *r = [MTLRenderPipelineDescriptor new];
+        r.vertexFunction = [lib newFunctionWithName:@"at_v"];
+        r.fragmentFunction = [lib newFunctionWithName:@"at_f"];
+        r.colorAttachments[0].pixelFormat = formats[i];
+        draws[i] = [device newRenderPipelineStateWithDescriptor:r error:&e];
+        d[i] = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[i] width:widths[i] height:SIDE mipmapped:NO];
+        // (Without the kernels' usage where no kernel writes: Metal may then keep them compressed.)
+        d[i].usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead | (way >= 2 ? MTLTextureUsageShaderWrite : 0);
+        d[i].storageMode = MTLStorageModePrivate;
+        d[i].hazardTrackingMode = MTLHazardTrackingModeUntracked;
+        take[i] = [device heapTextureSizeAndAlignWithDescriptor:d[i]];
+    }
+    MTLHeapDescriptor *hd = [MTLHeapDescriptor new];
+    hd.type = MTLHeapTypePlacement;
+    hd.storageMode = MTLStorageModePrivate;
+    hd.hazardTrackingMode = MTLHazardTrackingModeUntracked;
+    hd.size = MAX(take[0].size, take[1].size);
+    id<MTLHeap> heap = [device newHeapWithDescriptor:hd];
+    id<MTLTexture> t[2] = { [heap newTextureWithDescriptor:d[0] offset:0], [heap newTextureWithDescriptor:d[1] offset:0] };
+    id<MTLBuffer> bad = [device newBufferWithLength:16 options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+    if (!writes || !reads || !draws[0] || !draws[1] || !t[0] || !t[1] || !bad) { fprintf(stderr, "victory_metal: alias_test: %s\n", e.localizedDescription.UTF8String ?: "no memory"); return; }
+    memset(bad.contents, 0, 16);
+    own_resident(heap);
+    own_resident(bad);
+    for (int i = 0; i < 2; i++) m4_placed(t[i], take[i].size);
+    pthread_mutex_lock(&submit_lock);
+    const u64 before = m4_alias_only_fences(a->q[1] == 1);
+    __block int failed = 0;
+    dispatch_group_t sent = dispatch_group_create();
+    id commands = nil;
+    int four = 0, lost = 0;
+    u64 round = 0;
+    for (; round < a->q[2] && !lost; round++) {
+        @autoreleasepool {
+            const int last = (int)(round & 1); // (the texture written last, and read)
+            id<MTLComputeCommandEncoder> c = nil;
+            for (int step = 0; step < 3 && !lost; step++) { // the first write, the last write, the look
+                const int of = step ? last : !last;
+                const uint32_t seed = (uint32_t)(2 * round + (step ? 1 : 0));
+                const int kernel = step == 2 || way == 4 || (way == 2 && step == 0) || (way == 3 && step == 1);
+                if (!commands) { commands = alias_test_commands(); four = [commands isKindOfClass:NSClassFromString(@"VictoryM4Commands")]; }
+                if (kernel) {
+                    if (c) [c memoryBarrierWithScope:MTLBarrierScopeTextures];
+                    else {
+                        c = [commands computeCommandEncoderWithDispatchType:MTLDispatchTypeConcurrent];
+                        [c waitForFence:fence];
+                    }
+                    [c setComputePipelineState:step == 2 ? reads : writes];
+                    [c setTexture:t[of] atIndex:0];
+                    [c setBytes:&seed length:4 atIndex:0];
+                    if (step == 2) [c setBuffer:bad offset:0 atIndex:1];
+                    [c dispatchThreads:MTLSizeMake(widths[of], SIDE, 1) threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                    if (way != 4 || step == 2) { [c updateFence:fence]; [c endEncoding]; c = nil; }
+                } else {
+                    MTLRenderPassDescriptor *p = [MTLRenderPassDescriptor renderPassDescriptor];
+                    p.colorAttachments[0].texture = t[of];
+                    p.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+                    p.colorAttachments[0].storeAction = MTLStoreActionStore;
+                    id<MTLRenderCommandEncoder> r = [commands renderCommandEncoderWithDescriptor:p];
+                    [r waitForFence:fence beforeStages:MTLRenderStageFragment];
+                    [r setRenderPipelineState:draws[of]];
+                    [r setFragmentBytes:&seed length:4 atIndex:0];
+                    [r drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+                    [r updateFence:fence afterStages:MTLRenderStageFragment];
+                    [r endEncoding];
+                }
+                if ((way == 1 && step < 2) || (step == 2 && ((round & 7) == 7 || round + 1 == a->q[2]))) {
+                    if (four && !m4_good(commands)) { m4_drop(commands, 1); lost = 1; commands = nil; break; }
+                    dispatch_group_enter(sent);
+                    on_done(commands, ^(id<MTLCommandBuffer> done) { if (done.status == MTLCommandBufferStatusError) failed = 1; dispatch_group_leave(sent); });
+                    if (!four) m4_from_m3(commands, M4_FELL_OTHER, "a test's");
+                    [commands commit];
+                    commands = nil;
+                }
+            }
+        }
+    }
+    const u64 after = m4_alias_only_fences(0);
+    pthread_mutex_unlock(&submit_lock);
+    const int over = dispatch_group_wait(sent, dispatch_time(DISPATCH_TIME_NOW, 60 * (int64_t)NSEC_PER_SEC)) == 0;
+    a->out = over && !lost && !failed;
+    a->e[0] = *(const uint32_t *)bad.contents;
+    a->e[1] = (u64)four;
+    a->e[2] = after - before;
+    a->e[3] = round;
+    if (!over) { (void)CFBridgingRetain(@[ heap, t[0], t[1], bad ]); return; } // (it may still run)
+    own_replaced(bad);
+    if (four) {
+        os_unfair_lock_lock(&residency_lock);
+        [residency removeAllocation:heap];
+        residency_dirty = 1;
+        os_unfair_lock_unlock(&residency_lock);
+    }
+}
+// The tests' case that is broken on purpose, for the runs that look for messages to objects already gone (NSZombieEnabled=YES): one
+// is let go once too often, and asked for its hash. `kind`: 0 a plain object, 1 a buffer of the device's, 2 a texture's view, let go on another
+// thread. 0: that search is off, and nothing is done; 1: it is on, but the object did not become what it looks for; 2 is set before the
+// message, for a process that goes on after it. (Plain C calls: ARC would hold the object, and that is a message too.)
+static void gone_test(struct order_test_args *a)
+{
+    const char *on = getenv("NSZombieEnabled");
+    a->out = 0;
+    if (!on || (strcmp(on, "YES") != 0 && strcmp(on, "1") != 0)) return;
+    void *gone = NULL;
+    @autoreleasepool {
+        if (a->q[0] == 0) gone = (void *)CFBridgingRetain([NSObject new]);
+        else if (a->q[0] == 1) gone = (void *)CFBridgingRetain([device newBufferWithLength:4096 options:MTLResourceStorageModeShared]);
+        else {
+            MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:16 height:16 mipmapped:NO];
+            d.usage = MTLTextureUsageShaderRead | MTLTextureUsagePixelFormatView;
+            gone = (void *)CFBridgingRetain([[device newTextureWithDescriptor:d] newTextureViewWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB]);
+        }
+    }
+    a->out = 1;
+    if (!gone) return;
+    if (a->q[0] == 2) {
+        dispatch_semaphore_t done = dispatch_semaphore_create(0);
+        on_queue(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ CFRelease(gone); dispatch_semaphore_signal(done); });
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+    } else CFRelease(gone);
+    const char *is = class_getName(((Class (*)(void *))object_getClass)(gone));
+    fprintf(stderr, "victory_metal: BROKEN ON PURPOSE (a test): kind %llu, an object let go is of class %s now\n", a->q[0], is);
+    if (strncmp(is, "_NSZombie_", 10) != 0) return;
+    a->out = 2;
+    fflush(stderr);
+    (void)((NSUInteger (*)(void *, SEL))objc_msgSend)(gone, @selector(hash));
+    fprintf(stderr, "victory_metal: BROKEN ON PURPOSE (a test): the process went on after a message to an object that is gone\n");
+}
+
+// The tests' case for `fx_turn`: q[0] upscalers (Metal 4's where MetalFX is on it) asked for at once, each made and first run as `upscale_scaler`
+// has it, q[1] 1: without waiting for their turn, as before; q[2] s are waited for them. out: how many came; e: the most that were at
+// it at once, 1 on Metal 4. (One whose thread ended in macOS's `abort` never comes: under Wine that does not end the process.)
+static void fx_test(struct order_test_args *a)
+{
+    if (!device || ![MTLFXTemporalScalerDescriptor supportsDevice:device]) { a->out = ~0ull; return; }
+    const int n = (int)a->q[0], beside = a->q[1] != 0, metal4 = m4_fx_on();
+    __block _Atomic int came = 0;
+    dispatch_semaphore_t go = dispatch_semaphore_create(0), over = dispatch_semaphore_create(0);
+    atomic_store(&fx_most, 0);
+    for (int i = 0; i < n; i++) {
+        const NSUInteger side = 200 + 8 * (NSUInteger)i;
+        on_queue(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            dispatch_semaphore_wait(go, DISPATCH_TIME_FOREVER);
+            if (beside) fx_count(); else fx_turn(0);
+            MTLFXTemporalScalerDescriptor *d = [MTLFXTemporalScalerDescriptor new];
+            d.colorTextureFormat = d.outputTextureFormat = MTLPixelFormatRGBA16Float;
+            d.depthTextureFormat = MTLPixelFormatDepth32Float;
+            d.motionTextureFormat = MTLPixelFormatRG16Float;
+            d.inputWidth = d.inputHeight = side;
+            d.outputWidth = d.outputHeight = 2 * side;
+            d.autoExposureEnabled = YES;
+            id<MTLFXTemporalScaler> s = metal4 ? (id<MTLFXTemporalScaler>)m4_fx_scaler(d) : [d newTemporalScalerWithDevice:device];
+            NSString *bad = s ? nil : @"MetalFX gave none";
+            if (s && metal4) {
+                id<MTLTexture> t[4];
+                const MTLPixelFormat formats[4] = { d.colorTextureFormat, d.depthTextureFormat, d.motionTextureFormat, d.outputTextureFormat };
+                for (int k = 0; k < 4; k++) {
+                    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:formats[k] width:k == 3 ? 2 * side : side height:k == 3 ? 2 * side : side mipmapped:NO];
+                    td.usage = k == 3 ? s.outputTextureUsage | MTLTextureUsageShaderRead : MTLTextureUsageShaderRead;
+                    td.storageMode = MTLStorageModePrivate;
+                    t[k] = [device newTextureWithDescriptor:td];
+                }
+                s.colorTexture = t[0];
+                s.depthTexture = t[1];
+                s.motionTexture = t[2];
+                s.outputTexture = t[3];
+                s.motionVectorScaleX = s.motionVectorScaleY = 1.0f;
+                s.reset = YES;
+                bad = m4_fx_first_run(s, t[0], t[1], t[2], t[3]);
+            }
+            if (beside) atomic_fetch_sub(&fx_in, 1); else fx_done();
+            if (bad) fprintf(stderr, "victory_metal: a test's upscaler %d: %s\n", i, bad.UTF8String);
+            else atomic_fetch_add(&came, 1);
+            dispatch_semaphore_signal(over);
+        });
+    }
+    usleep(200000); // (all of them stand at `go`)
+    for (int i = 0; i < n; i++) dispatch_semaphore_signal(go);
+    const dispatch_time_t until = dispatch_time(DISPATCH_TIME_NOW, (int64_t)a->q[2] * (int64_t)NSEC_PER_SEC);
+    for (int i = 0; i < n && !dispatch_semaphore_wait(over, until); i++) {}
+    a->out = (u64)atomic_load(&came);
+    a->e[0] = (u64)atomic_load(&fx_most);
+    a->e[1] = (u64)metal4;
+}
+
 static NTSTATUS order_test(void *p)
 {
     struct order_test_args *a = p;
@@ -18698,7 +21038,34 @@ static NTSTATUS order_test(void *p)
         a->out = s.width | s.height << 16 | s.depth << 32;
         return 0;
     }
-    if (a->op == 3) { a->q[0] = atomic_load(&copy_far_barred); a->out = atomic_load(&copy_far_all); return 0; }
+    if (a->op == 14) { @autoreleasepool { fx_test(a); } return 0; }
+    if (a->op == 12) { gone_test(a); return 0; }
+    if (a->op == 13) { // VICTORY_METAL_WIRED_WHO: q[0] 0: the driver's counters to e; 1: what came back, 2: what stopped, the handles to q[1], q[2] of them at most
+        a->out = 0;
+        if (!pw_on()) return 0;
+        if (a->q[0] == 0) { a->out = (u64)gm_read(a->e); return 0; }
+        static struct pw_hit hits[PW_HITS];
+        int fresh = 0;
+        const int n = pw_collect(a->q[0] == 1, 0, hits, a->q[2] < PW_HITS ? (int)a->q[2] : PW_HITS, &fresh);
+        for (int i = 0; i < n; i++) {
+            ((u64 *)(uintptr_t)a->q[1])[2 * i] = atomic_load(&hits[i].s->of);
+            ((u64 *)(uintptr_t)a->q[1])[2 * i + 1] = hits[i].ms;
+        }
+        a->out = (u64)n;
+        return 0;
+    }
+    if (a->op == 11) { // the upscaler's requests: q[0] ms the threads of the next q[1] sleep first, q[2] ms until one is late (0: as in the game); e: asked, put, left out
+        atomic_store(&up_hold_ms, (int)a->q[0]);
+        atomic_store(&up_hold_n, (int)a->q[1]);
+        atomic_store(&up_late_ms, a->q[2] ? (int)a->q[2] : UP_LATE_MS);
+        for (int i = 0; i < 3; i++) a->e[i] = atomic_load(&up_counts[i]);
+        a->out = 1;
+        return 0;
+    }
+    if (a->op == 10) { wk_counts(a->e); a->out = 1; return 0; }
+    if (a->op == 7) { a->out = 0; @autoreleasepool { if (device) alias_test(a); } return 0; }
+    if (a->op == 6) { for (int i = 0; i < 4; i++) a->q[i] = atomic_load(&up_ways[i]); a->out = 1; return 0; }
+    if (a->op == 3) { a->q[0] = atomic_load(&copy_far_barred); a->q[1] = m4_far(); m4_early_counts(a->e); a->out = atomic_load(&copy_far_all); return 0; }
     @autoreleasepool { a->out = a->op == 0 ? (u64)copies_meet(a->q, a->e) : a->op == 1 ? atomic_load(&up_waited) : ~0ull; }
     return 0;
 }
@@ -18755,7 +21122,10 @@ static NTSTATUS entry_gone(void *p) { (void)p; return 0; }
     X(release_many) \
     X(compile_max) \
     X(order_test) \
-    X(rain_ready)
+    X(rain_ready) \
+    X(wake_soon) \
+    X(archive_batch) \
+    X(menu_live)
 ENTRIES(ENTRY_FN)
 __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
     ENTRIES(ENTRY_AT)
@@ -18766,7 +21136,7 @@ __attribute__((visibility("default"))) const void *__wine_unix_call_funcs[] = {
 OBJC
 } | /usr/bin/clang $how -mmacosx-version-min=15.0 -O3 -g -fobjc-arc -fvisibility=hidden \
     -Wall -Wno-unused-function -dynamiclib -install_name @rpath/victory_metal.so -o "$so" \
-    -x objective-c - -framework AppKit -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework ImageIO -framework CoreGraphics
+    -x objective-c - -framework AppKit -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework ImageIO -framework CoreGraphics -framework CoreText -framework IOKit
 codesign -s - -f "$so" 2>/dev/null
 
 "$cc" -O2 -shared -o "$dll" -x c - <<'C'

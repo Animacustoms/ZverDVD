@@ -665,6 +665,24 @@
   "pt-BR": "Shaders que leem a memória do jogo anotam dados em falta com um teste por trecho de código; 1: ligado.",
   "uk": "Шейдери, що читають пам’ять гри, позначають брак даних однією перевіркою на відрізок коду; 1 — увімк."
  },
+ "VICTORY_METAL4_CMD": {
+  "ru": "Команды рисования идут на видеокарту через Metal 4 (macOS 26 и новее, если Mac его умеет; иначе Metal 3); 1 — включено.",
+  "en-GB": "Drawing commands go to the graphics chip through Metal 4 (macOS 26 and newer, where the Mac has it; otherwise Metal 3); 1: on.",
+  "pt-BR": "Os comandos de desenho vão para a GPU pelo Metal 4 (macOS 26 ou mais novo, se o Mac tiver; senão, Metal 3); 1: ligado.",
+  "uk": "Команди малювання йдуть на відеокарту через Metal 4 (macOS 26 і новіші, якщо Mac його підтримує; інакше Metal 3); 1 — увімкнено."
+ },
+ "VICTORY_METAL4_LEAN": {
+  "ru": "На Metal 4 процессор тратит меньше работы на подготовку команд, картинка та же; 1 — включено.",
+  "en-GB": "On Metal 4 the processor does less work to prepare commands, the picture is the same; 1: on.",
+  "pt-BR": "No Metal 4, o processador trabalha menos para preparar os comandos, com a mesma imagem; 1: ligado.",
+  "uk": "На Metal 4 процесор витрачає менше роботи на підготовку команд, зображення те саме; 1 — увімкнено."
+ },
+ "VICTORY_METAL4_OVERLAP": {
+  "ru": "На Metal 4 проходы рисования могут идти внахлёст и ждут только то, что им нужно; 1 — включено.",
+  "en-GB": "On Metal 4 render passes may overlap and wait only for what they need; 1: on.",
+  "pt-BR": "No Metal 4, os passes de desenho podem se sobrepor e esperam só pelo que precisam; 1: ligado.",
+  "uk": "На Metal 4 проходи малювання можуть накладатися і чекають лише на те, що їм потрібно; 1 — увімкнено."
+ },
  "VICTORY_METAL_ALIAS_GLASS": {
   "ru": "Картинки со светом в стекле хранятся отдельно от прочих — против красных стёкол машин и витрин; 1 — включено.",
   "en-GB": "Pictures holding the light in glass are kept apart from others, against red car and shop glass; 1: on.",
@@ -748,6 +766,12 @@
   "en-GB": "The colour blend factor is one until the game sets its own; 1: on.",
   "pt-BR": "O fator de mistura de cores vale um até o jogo definir o seu; 1: ligado.",
   "uk": "Коефіцієнт змішування кольорів дорівнює одиниці, доки гра не задасть свій; 1 — увімкнено."
+ },
+ "VICTORY_METAL_BOUNDS_KEEP": {
+  "ru": "Шейдеры, которым оставлены проверки границ: без них в свет могли попасть чужие данные.",
+  "en-GB": "Shaders that keep their bounds checks: without them stray data could get into the light.",
+  "pt-BR": "Shaders que mantêm a verificação de limites: sem ela, dados alheios podiam entrar na luz.",
+  "uk": "Шейдери, яким залишено перевірки меж: без них у світло могли потрапити чужі дані."
  },
  "VICTORY_METAL_BUDGET_GB": {
   "ru": "Порог, выше которого пустые блоки памяти видеокарты сразу возвращаются системе; в ГБ, ставится при запуске.",
@@ -845,6 +869,12 @@
   "pt-BR": "Com os programas de raios omitidos, as direções dos raios de sonda são zeradas antes; 1: ligado.",
   "uk": "Коли програми променів пропущено, напрямки пробних променів заздалегідь обнуляються; 1 — увімкнено."
  },
+ "VICTORY_METAL_IR_MAPPED": {
+  "ru": "Готовые шейдеры читаются прямо из файлов, без копии в памяти; 1 — включено.",
+  "en-GB": "Finished shaders are read straight from their files, with no copy in memory; 1: on.",
+  "pt-BR": "Os shaders prontos são lidos direto dos arquivos, sem cópia na memória; 1: ligado.",
+  "uk": "Готові шейдери читаються просто з файлів, без копії в пам'яті; 1 — увімкнено."
+ },
  "VICTORY_METAL_LAZY_STEP_MB": {
   "ru": "Шаг, которым большие области памяти игры подключаются к видеокарте; 4 — мегабайты.",
   "en-GB": "The step in which the game's large memory regions are made ready for the graphics chip; 4: megabytes.",
@@ -862,6 +892,12 @@
   "en-GB": "The check of indirect commands of one record is shorter, with no group barriers; 1: on.",
   "pt-BR": "A verificação de comandos indiretos de um registro é mais curta, sem barreiras de grupo; 1: ligado.",
   "uk": "Перевірка непрямих команд з одного запису виконується коротше, без бар’єрів групи; 1 — увімкнено."
+ },
+ "VICTORY_METAL_LET_GO_SPREAD": {
+  "ru": "Ненужные текстуры освобождаются порциями по кадрам, без одного долгого кадра; 1 — включено.",
+  "en-GB": "Unused textures are let go in parts over several frames, without one long frame; 1: on.",
+  "pt-BR": "As texturas sem uso são liberadas em partes, ao longo de vários quadros, sem um quadro longo; 1: ligado.",
+  "uk": "Непотрібні текстури звільняються порціями по кадрах, без одного довгого кадру; 1 — увімкнено."
  },
  "VICTORY_METAL_MERGE_PASSES": {
   "ru": "Соседние проходы рисования в одни и те же картинки объединяются в один; 1 — включено.",
@@ -989,6 +1025,12 @@
   "pt-BR": "Os retângulos do jogo são completados pelo vertex shader e desenhados como triângulos; 1: ligado.",
   "uk": "Прямокутники гри добудовуються вершинним шейдером і малюються як трикутники; 1 — увімкнено."
  },
+ "VICTORY_METAL_REFIT_ASK": {
+  "ru": "Проверка размера окна больше не останавливает кадр, если размер не менялся; 1 — включено.",
+  "en-GB": "The check of the window's size no longer holds a frame up when nothing has changed; 1: on.",
+  "pt-BR": "A verificação do tamanho da janela não segura mais o quadro quando nada mudou; 1: ligado.",
+  "uk": "Перевірка розміру вікна більше не зупиняє кадр, якщо розмір не змінювався; 1 — увімкнено."
+ },
  "VICTORY_METAL_RESIDENCY_BATCH": {
   "ru": "Освобождённая память видеокарты отключается пачками, а не по одной области; 1 — включено.",
   "en-GB": "Released graphics memory is detached in batches, not one region at a time; 1: on.",
@@ -1055,6 +1097,12 @@
   "pt-BR": "Dois passes de desenho curtos do jogo rodam como cálculo, sem pausa da GPU; 1: ligado.",
   "uk": "Два короткі проходи малювання гри виконуються як обчислення, без зупинки відеокарти; 1 — увімкнено."
  },
+ "VICTORY_METAL_SMALL_PASSES_DOWN": {
+  "ru": "Пять уменьшающих шагов свечения выполняются как вычисления, картинка та же; 1 — включено.",
+  "en-GB": "Five shrinking steps of the bloom run as compute work, the picture is the same; 1: on.",
+  "pt-BR": "Cinco etapas de redução do brilho rodam como cálculo, com a mesma imagem; 1: ligado.",
+  "uk": "П'ять зменшувальних кроків світіння виконуються як обчислення, зображення те саме; 1 — увімкнено."
+ },
  "VICTORY_METAL_STEP_PLACE": {
   "ru": "Место в подгружаемой памяти находится по номеру шага, без общего замка; 1 — включено.",
   "en-GB": "A place in streamed memory is found by its step's number, with no shared lock; 1: on.",
@@ -1066,6 +1114,12 @@
   "en-GB": "While the world streams in, tables and textures are updated with less processor work; 1: every part.",
   "pt-BR": "Enquanto o mundo carrega, tabelas e texturas são atualizadas com menos trabalho da CPU; 1: tudo.",
   "uk": "Під час довантаження світу таблиці й текстури оновлюються з меншою роботою процесора; 1 — усі частини."
+ },
+ "VICTORY_METAL_SWEEP_SPREAD": {
+  "ru": "Поиск ненужных текстур разложен по пятнадцати кадрам, а не идёт весь в одном; 1 — включено.",
+  "en-GB": "The look for unused textures is spread over fifteen frames, not done all in one; 1: on.",
+  "pt-BR": "A busca por texturas sem uso é dividida em quinze quadros, e não feita toda em um; 1: ligado.",
+  "uk": "Пошук непотрібних текстур розкладено на п'ятнадцять кадрів, а не йде весь в одному; 1 — увімкнено."
  },
  "VICTORY_METAL_TAKE_DIRTY_BATCH": {
   "ru": "Изменившиеся страницы текстур забираются пачкой, одним обращением; 1 — включено.",
@@ -1133,6 +1187,12 @@
   "pt-BR": "A lista de texturas que o quadro lê é percorrida mais rápido; 1: ligado.",
   "uk": "Список текстур, які читає кадр, переглядається швидше; 1 — увімкнено."
  },
+ "VICTORY_METAL_WHOLE_PRIMITIVES": {
+  "ru": "Рисование, в котором нет ни одного целого треугольника, пропускается, чтобы видеокарта не зависла; 1 — включено.",
+  "en-GB": "A draw without a single whole triangle is skipped, so that the graphics chip cannot hang on it; 1: on.",
+  "pt-BR": "Um desenho sem nenhum triângulo inteiro é pulado, para a GPU não travar nele; 1: ligado.",
+  "uk": "Малювання, у якому немає жодного цілого трикутника, пропускається, щоб відеокарта не зависла; 1 — увімкнено."
+ },
  "VICTORY_METAL_WRAP_CACHE": {
   "ru": "Поток помнит найденные области памяти и забывает только освобождённые; ring — по кольцу освобождённых.",
   "en-GB": "A thread remembers the memory regions it found and forgets only those released; ring: by the ring of releases.",
@@ -1151,11 +1211,23 @@
   "pt-BR": "A memória cuja proteção foi cortada em pedaços pequenos é tratada sem perder escritas; 1: ligado.",
   "uk": "Пам’ять із захистом, роздробленим на дрібні частини, обробляється так, щоб записи не губилися; 1 — увімк."
  },
+ "VICTORY_MIPS_BUFFER_NOWATCH": {
+  "ru": "Чтение уровней текстур в собственную память порта не сообщается страже страниц: следить там не за чем; 1 — включено.",
+  "en-GB": "Texture levels read into the port's own memory are not reported to the page guards, which have nothing to watch there; 1: on.",
+  "pt-BR": "Níveis de textura lidos na memória do próprio port não são avisados às guardas de páginas, que não têm o que vigiar ali; 1: ligado.",
+  "uk": "Читання рівнів текстур у власну пам'ять порту не повідомляється варті сторінок: стежити там немає за чим; 1 — увімкнено."
+ },
  "VICTORY_MIPS_ON_CARD": {
   "ru": "Подгружаемые уровни текстур хранятся только в памяти видеокарты, без копии в обычной памяти; 1 — включено.",
   "en-GB": "Streamed texture levels live in graphics memory alone, with no copy in ordinary memory; 1: on.",
   "pt-BR": "Os níveis de textura em streaming ficam só na memória de vídeo, sem cópia na memória comum; 1: ligado.",
   "uk": "Довантажувані рівні текстур зберігаються лише в пам’яті відеокарти, без копії у звичайній пам’яті; 1 — увімк."
+ },
+ "VICTORY_MIPS_OUTSIDE_LOCK": {
+  "ru": "Память под подгружаемые уровни текстур готовится так, чтобы другие потоки не ждали; 1 — включено.",
+  "en-GB": "Memory for streamed texture levels is prepared without making other threads wait; 1: on.",
+  "pt-BR": "A memória para os níveis de textura carregados é preparada sem fazer outros threads esperarem; 1: ligado.",
+  "uk": "Пам'ять під довантажувані рівні текстур готується так, щоб інші потоки не чекали; 1 — увімкнено."
  },
  "VICTORY_MIP_GAP_REPAIR": {
   "ru": "Если уровень текстуры не прочитался, он дочитывается позже, и текстура не остаётся размытой; 1 — включено.",
@@ -1276,6 +1348,18 @@
   "en-GB": "What the game draws only once (a character's skin and tattoos as they load, the tables of reflections) waits for its shader and is not left out; 1: on.",
   "pt-BR": "O que o jogo desenha uma só vez (pele e tatuagens do personagem ao carregar, tabelas de reflexos) espera pelo seu shader em vez de ser pulado; 1: ligado.",
   "uk": "Те, що гра малює лише один раз (шкіра й татуювання персонажа під час завантаження, таблиці відбиттів), чекає на свій шейдер, а не пропускається; 1 — увімкнено."
+ },
+ "VICTORY_OPUS_LEAN": {
+  "ru": "Звук игры в формате Opus распаковывается с меньшим числом очисток и копий памяти; на созданном для проверки звуке данные те же до бита, на звуке игры ещё не сверено; 1 — включено.",
+  "en-GB": "The game's Opus sound is decoded with fewer clears and copies; the samples are the same to the bit with sound made for the tests, not compared on the game's own yet; 1: on.",
+  "pt-BR": "O som Opus do jogo é decodificado com menos limpezas e cópias; as amostras são as mesmas bit a bit com som criado para os testes, ainda não comparadas com o som do jogo; 1: ligado.",
+  "uk": "Звук гри у форматі Opus декодується з меншою кількістю очищень і копій пам'яті; на створеному для перевірки звуку дані ті самі до біта, на звуку гри ще не звірено; 1 — увімкнено."
+ },
+ "VICTORY_OPUS_REPEATS": {
+  "ru": "Только для журнала: сколько пакетов звука Opus распаковано повторно, не запрошено игрой или беззвучны; 1 — включено.",
+  "en-GB": "For the log only: how many Opus packets were decoded before, not asked for or silent; 1: on.",
+  "pt-BR": "Só para o registro: quantos pacotes Opus já foram decodificados antes, não foram pedidos ou são silenciosos; 1: ligado.",
+  "uk": "Лише для журналу: скільки пакетів звуку Opus декодовано повторно, не запитано грою або беззвучні; 1 — увімкнено."
  },
  "VICTORY_OUTPUT": {
   "ru": "Размер картинки, которую выводит игра; значение — ширина и высота в точках.",
@@ -1415,6 +1499,12 @@
   "pt-BR": "Corrige uma corrida entre threads no alocador de intervalos do jogo; 1: ligado.",
   "uk": "Виправляє стан гонитви потоків у розподільнику діапазонів гри; 1 — увімкнено."
  },
+ "VICTORY_RAY_SCENE": {
+  "ru": "Игра не собирает сцену для трассировки лучей, которой здесь нет; sleep — включено.",
+  "en-GB": "The game does not gather its scene for ray tracing, which is not used here; sleep: on.",
+  "pt-BR": "O jogo não monta a cena para o traçado de raios, que não é usado aqui; sleep: ligado.",
+  "uk": "Гра не збирає сцену для трасування променів, якого тут немає; sleep — увімкнено."
+ },
  "VICTORY_RAY_SKIP": {
   "ru": "Пропускает проходы лучей, читающие непостроенные структуры; activate,shadow — запуск лучей и тени.",
   "en-GB": "Leaves out ray passes that read structures never built; activate,shadow: ray activation and shadows.",
@@ -1511,6 +1601,12 @@
   "pt-BR": "A cópia-sombra de um buffer é preenchida de novo a cada consulta; 1: ligado.",
   "uk": "Тіньова копія буфера оновлюється під час кожного звертання до неї; 1 — увімкнено."
  },
+ "VICTORY_SHAPES_LEAN": {
+  "ru": "Описания видов ресурсов хранятся в памяти один раз, а не трижды; 1 — включено.",
+  "en-GB": "The descriptions of resource views are kept in memory once, not three times; 1: on.",
+  "pt-BR": "As descrições das vistas de recursos ficam na memória uma vez, e não três; 1: ligado.",
+  "uk": "Описи виглядів ресурсів зберігаються в пам'яті один раз, а не тричі; 1 — увімкнено."
+ },
  "VICTORY_SHAPES_SHARED": {
   "ru": "Описания форм буферов хранятся в одной общей таблице, а не в копии на каждый поток; 1 — включено.",
   "en-GB": "The shapes of buffers are kept in one shared table, not in a copy for every thread; 1: on.",
@@ -1552,6 +1648,24 @@
   "en-GB": "Resource table slots of plain buffers are filled directly, without building a description; 1: on.",
   "pt-BR": "Os slots de tabela de buffers simples são preenchidos direto, sem montar uma descrição; 1: ligado.",
   "uk": "Комірки таблиць ресурсів для простих буферів заповнюються напряму, без побудови опису; 1 — увімкнено."
+ },
+ "VICTORY_SLOT_LATE": {
+  "ru": "Ячейки таблиц ресурсов готовятся разом, когда список команд закрывается, а не при каждом рисовании; close — включено.",
+  "en-GB": "Resource table slots are made together when a command list closes, not at every draw; close: on.",
+  "pt-BR": "Os slots das tabelas de recursos são preparados juntos quando a lista de comandos se fecha, e não a cada desenho; close: ligado.",
+  "uk": "Комірки таблиць ресурсів готуються разом, коли список команд закривається, а не під час кожного малювання; close — увімкнено."
+ },
+ "VICTORY_SLOT_LATE_ASIDE": {
+  "ru": "Если нужную часть таблицы ресурсов занял другой поток, её ячейки оставляются на потом, без ожидания; 1 — включено.",
+  "en-GB": "If another thread holds a part of the resource table, its slots are left for later, with no wait; 1: on.",
+  "pt-BR": "Se outro thread ocupa uma parte da tabela de recursos, seus slots ficam para depois, sem espera; 1: ligado.",
+  "uk": "Якщо потрібну частину таблиці ресурсів зайняв інший потік, її комірки лишаються на потім, без очікування; 1 — увімкнено."
+ },
+ "VICTORY_SLOT_LIGHT": {
+  "ru": "Ячейка таблицы ресурсов записывается сразу, без промежуточной сборки; 1 — включено.",
+  "en-GB": "A resource table slot is written at once, not put together first; 1: on.",
+  "pt-BR": "O slot da tabela de recursos é gravado direto, sem montagem intermediária; 1: ligado.",
+  "uk": "Комірка таблиці ресурсів записується одразу, без проміжного складання; 1 — увімкнено."
  },
  "VICTORY_SLOT_MOVES_LEAN": {
   "ru": "При заполнении ячеек таблиц ресурсов данные передаются без лишних копий; 1 — включено.",
@@ -1624,6 +1738,12 @@
   "en-GB": "Memory of unused textures: past the first number the longest unused are let go down to the second, in MB.",
   "pt-BR": "Memória de texturas sem uso: acima do primeiro número, as mais antigas saem até o segundo, em MB.",
   "uk": "Пам’ять невикористаних текстур: понад перше число давно не потрібні вивантажуються до другого, у МБ."
+ },
+ "VICTORY_THREAD_CLASS": {
+  "ru": "Приоритеты потоков, которые отправляют кадр видеокарте, узнают о его готовности и распаковывают звук: ядро они получают раньше записи команд; 0 — выключено.",
+  "en-GB": "Priorities of the threads that send a frame to the graphics chip, learn that it is done and decode sound: they get a core before command recording; 0: off.",
+  "pt-BR": "Prioridades dos threads que enviam o quadro à GPU, sabem que ele ficou pronto e decodificam o som: recebem um núcleo antes da gravação de comandos; 0: desligado.",
+  "uk": "Пріоритети потоків, які надсилають кадр відеокарті, дізнаються про його готовність і розпаковують звук: ядро вони отримують раніше за запис команд; 0 — вимкнено."
  },
  "VICTORY_THREAD_PRIORITY": {
   "ru": "Приоритет потоков игры, записывающих кадр; record_fixed — постоянный повышенный.",
@@ -1721,6 +1841,12 @@
   "pt-BR": "Correções nos shaders da água, para reflexos e luz na água serem calculados corretamente; 1: ligado.",
   "uk": "Виправлення в шейдерах води, щоб відбиття й світло на воді обчислювалися правильно; 1 — увімкнено."
  },
+ "VICTORY_WATER_RIVERS": {
+  "ru": "Код игры получает карты рек и бассейнов, и вода не тянет в одну сторону; 1 — включено.",
+  "en-GB": "The game's code gets the maps of rivers and pools, so the water does not drag one way; 1: on.",
+  "pt-BR": "O código do jogo recebe os mapas de rios e piscinas, e a água não puxa para um só lado; 1: ligado.",
+  "uk": "Код гри отримує карти річок і басейнів, і вода не тягне в один бік; 1 — увімкнено."
+ },
  "VICTORY_WINDOW_CLIENT": {
   "ru": "Размер окна считается по картинке внутри рамки, и картинка не сжимается из-за рамки; 1 — включено.",
   "en-GB": "The window's size is that of the picture inside its frame, so the frame does not shrink the picture; 1: on.",
@@ -1738,6 +1864,12 @@
   "en-GB": "Overhead wires are drawn at full size over the upscaled picture and do not break into dots; 1: on.",
   "pt-BR": "Os fios aéreos são desenhados em tamanho real sobre a imagem ampliada e não se quebram em pontos; 1: ligado.",
   "uk": "Дроти малюються поверх збільшеної картинки в повному розмірі й не рвуться на точки; 1 — увімкнено."
+ },
+ "VICTORY_WRITING_SHARED": {
+  "ru": "Запись прочитанных данных в память игры реже заставляет другие потоки ждать; 1 — включено.",
+  "en-GB": "Writing data that was read into the game's memory makes other threads wait less often; 1: on.",
+  "pt-BR": "Gravar na memória do jogo os dados lidos faz outros threads esperarem com menos frequência; 1: ligado.",
+  "uk": "Запис прочитаних даних у пам'ять гри рідше змушує інші потоки чекати; 1 — увімкнено."
  },
  "VICTORY_XMA_FAST": {
   "ru": "Звук игры декодируется более коротким путём, выходные данные те же до бита; 1 — включено.",

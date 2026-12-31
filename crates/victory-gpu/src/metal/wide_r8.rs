@@ -23,7 +23,8 @@
 //!
 //! Not translated: copies between it and a texture or a buffer of 8 bits a
 //! texel (one kept so too is copied as any), its way back into title memory
-//! (`crate::texback`) and draws into it as a target (their pipeline has the
+//! (`crate::texback`; with `VICTORY_WATER_RIVERS=1` that is translated: the
+//! low 8 bits land) and draws into it as a target (their pipeline has the
 //! title's format). The copies and the way back are left out, the draws are
 //! made. None was seen; each is counted and said ([`note`]), so that a run
 //! tells whether one is needed. An `or` of bits above the eighth would stay
@@ -115,7 +116,7 @@ pub(crate) enum Left {
     CopyFromBuffer,
     /// A copy to a buffer: left out.
     CopyToBuffer,
-    /// The way back into title memory: left out.
+    /// The way back into title memory: left out without `VICTORY_WATER_RIVERS=1`.
     Back,
     /// A pass with draws that has it as a target: made.
     Drawn,

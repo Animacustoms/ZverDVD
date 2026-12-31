@@ -656,9 +656,17 @@ fn lay_out(
         // (on the M1 Max a 64x64 RGBA8 target: 16512 bytes aligned to 128 against 16384): room for either.
         // (And with `VICTORY_METAL_RT_LAZY_UNORDERED`.)
         if super::rt_usage::lazy() || super::rt_unordered::on() {
-            let Some((lazy_size, lazy_align)) = m.heap_texture_size(&TextureArgs { usage: args.usage & !(2 | 0x10), ..args }) else { continue };
+            let Some((lazy_size, lazy_align)) = m.heap_texture_size(&TextureArgs { usage: args.usage & !(2 | 0x10 | super::atomic_layers::ATOMIC), ..args }) else { continue };
             size = size.max(lazy_size);
             align = align.max(lazy_align);
+        }
+        // mac (`VICTORY_METAL_ATOMIC_LAYERS`): made again for another resource at its memory it may have the usage
+        // though its own description asks for none, or the other way round: room for either. (Where Metal gives no
+        // size for the other one, it makes no such texture: the member keeps its own.)
+        let other = super::atomic_layers::other(&args).and_then(|usage| m.heap_texture_size(&TextureArgs { usage, ..args }));
+        if let Some((other_size, other_align)) = other {
+            size = size.max(other_size);
+            align = align.max(other_align);
         }
         // With its room it is one piece to the packing: what shares no memory with it lies behind both.
         let room = super::atomic_room::behind(m, &args, size);

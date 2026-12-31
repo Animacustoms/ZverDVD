@@ -9,11 +9,12 @@ raw='(^|[^_[:alnum:]])(pthread_create|pthread_create_suspended_np|dispatch_(asyn
 # Known, and in need of nothing: the declaration of winemac's table (the name of its member), a buffer's deallocator that
 # only gives its pages back or is none, and the archive's save as the process ends, on the thread that ends it. And of the mouse
 # (metal-bridge-mouse.sh): the main queue by our own name, and AppKit's own calls on the main thread, which has the order
-# since that first block (`mouse_install` sets them up): it stays on a thread.
-known='void \(\*on_main_thread\)|deallocator:at \? \^\(void \*ptr, NSUInteger n\) \{ mach_vm_deallocate\(mach_task_self\(\), \(mach_vm_address_t\)ptr, n\); \} : nil\]|deallocator:nil\];|^[0-9]+:[[:space:]]*atexit\(save_archive_at_exit\);|on_queue\(dispatch_get_main_queue\(\), \^\{ mouse_(install|follow)\(|\[nc addObserverForName:NS[A-Za-z]+ object:nil queue:nil usingBlock:|\[NSEvent addLocalMonitorForEventsMatchingMask:mask handler:\^NSEvent \*\(NSEvent \*event\) \{ mouse_event\(event\); return event; \}\];'
+# since that first block (`mouse_install` sets them up): it stays on a thread. And of Metal 4's command buffer
+# (metal-bridge-m4.sh): the method of ours that keeps what `on_done` gives it.
+known='void \(\*on_main_thread\)|deallocator:at \? \^\(void \*ptr, NSUInteger n\) \{ mach_vm_deallocate\(mach_task_self\(\), \(mach_vm_address_t\)ptr, n\); \} : nil\]|deallocator:nil\];|^[0-9]+:[[:space:]]*atexit\(save_archive_at_exit\);|on_queue\(dispatch_get_main_queue\(\), \^\{ mouse_(install|follow)\(|\[nc addObserverForName:NS[A-Za-z]+ object:nil queue:nil usingBlock:|\[NSEvent addLocalMonitorForEventsMatchingMask:mask handler:\^NSEvent \*\(NSEvent \*event\) \{ mouse_event\(event\); return event; \}\];|^[0-9]+:- \(void\)addCompletedHandler:\(MTLCommandBufferHandler\)h$'
 found() { sed -e 's,//.*,,' "$1" | grep -nE "$raw" | grep -vE "$known" || true; }
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-for part in metal-bridge.sh metal-bridge-mach.sh metal-bridge-mouse.sh; do
+for part in metal-bridge.sh metal-bridge-mach.sh metal-bridge-mouse.sh metal-bridge-m4.sh metal-bridge-menu.sh menu/draw.m; do
     file=$here/$part
     [ -s "$file" ] && [ -r "$file" ] || { echo "bridge-order: $file is not there to be read" >&2; exit 1; }
     left=$(found "$file")

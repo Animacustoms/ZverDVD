@@ -129,6 +129,21 @@ pub mod pool_watch;
 /// mac (`VICTORY_POOL_WAIT=1`, off by default; log only): the jobs of the
 /// title's pool noted thread by thread.
 pub mod pool_wait;
+/// mac (`VICTORY_POOL_QUEUE=1`, off by default; log only): how long the jobs
+/// of the title's pool stand in its queue.
+pub mod pool_queue;
+/// mac (`VICTORY_POOL_WAKE=8|4|2`, off by default): more threads of the
+/// title's pool woken for what is queued.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod pool_wake;
+/// mac (`VICTORY_RAY_SCENE=sleep|measure`, off by default): the title's walk
+/// over its scene for rays that nothing traces left out, or timed.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod ray_scene;
+/// mac (`VICTORY_AREA_WATCH=1`, off by default; log only): the places the
+/// title's scripts ask it to load, and how they come and go.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub mod area_watch;
 /// mac (`VICTORY_PAUSE_WATCH=1`, off by default; log only): the title's
 /// pauses of the world, one line each.
 pub mod pause_watch;

@@ -24,26 +24,25 @@ struct Memory {
 }
 
 impl Memory {
+    /// Below 2^40, as title memory is: where Wine gives a place past it (see [`Memory::below`]), another is asked for.
     fn new(len: usize) -> Memory {
         // SAFETY: a plain allocation of fresh pages.
         let at = unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
         assert!(!at.is_null());
-        Memory { at: at.cast(), len }
+        if at as usize + len <= 1 << 40 {
+            return Memory { at: at.cast(), len };
+        }
+        // SAFETY: the allocation above, unused.
+        unsafe { VirtualFree(at, 0, MEM_RELEASE) };
+        Memory { at: Self::below(len, MEM_RESERVE | MEM_COMMIT) as *mut u8, len }
     }
 
-    /// As `new`, at the start of a 4 MiB window that is all this test's and
-    /// that the page tables name nothing in: no other test of the process
-    /// has memory there to leave a window over it (`pages::name_holding`'s
-    /// windows stay for the run), so what is wrapped here is named only when
-    /// this test names it. Below 2^40, as title memory is: the page tables
-    /// pass over a page above it, and Wine now and then gives one there
-    /// where no place is asked for.
-    fn apart(len: usize) -> Memory {
+    /// `len` bytes of address space, or of memory (`kind`), below 2^40: the page tables pass over a page past it, and
+    /// Wine now and then gives one there where no place is asked for.
+    fn below(len: usize, kind: u32) -> usize {
         use windows_sys::Win32::System::Memory::{
             MEM_ADDRESS_REQUIREMENTS, MEM_EXTENDED_PARAMETER, MemExtendedParameterAddressRequirements, VirtualAlloc2,
         };
-        const WINDOW: usize = 4 << 20;
-        assert!(len <= WINDOW);
         let mut requirements = MEM_ADDRESS_REQUIREMENTS {
             LowestStartingAddress: crate::watch::title_floor() as *mut _,
             HighestEndingAddress: ((1usize << 40) - 1) as *mut _,
@@ -52,23 +51,36 @@ impl Memory {
         let mut parameter = MEM_EXTENDED_PARAMETER::default();
         parameter.Anonymous1._bitfield = MemExtendedParameterAddressRequirements as u64;
         parameter.Anonymous2.Pointer = (&raw mut requirements).cast();
+        // SAFETY: a fresh allocation of ours; the parameter points at `requirements`, which outlives the call.
+        let at = unsafe {
+            VirtualAlloc2(
+                windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                std::ptr::null(),
+                len,
+                kind,
+                PAGE_READWRITE,
+                &mut parameter,
+                1,
+            )
+        } as usize;
+        assert!(at != 0 && at + len <= 1 << 40, "memory below 2^40: {at:#x}");
+        at
+    }
+
+    /// As `new`, at the start of a 4 MiB window that is all this test's and
+    /// that the page tables name nothing in: no other test of the process
+    /// has memory there to leave a window over it (`pages::name_holding`'s
+    /// windows stay for the run), so what is wrapped here is named only when
+    /// this test names it. Below 2^40, as title memory is.
+    fn apart(len: usize) -> Memory {
+        const WINDOW: usize = 4 << 20;
+        assert!(len <= WINDOW);
         loop {
-            // SAFETY: a reservation of our own; one found named stays reserved, so the next is elsewhere. The
-            // parameter points at `requirements`, which outlives the call.
-            let room = unsafe {
-                VirtualAlloc2(
-                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                    std::ptr::null(),
-                    2 * WINDOW,
-                    MEM_RESERVE,
-                    PAGE_READWRITE,
-                    &mut parameter,
-                    1,
-                )
-            } as usize;
-            assert!(room != 0 && room + 2 * WINDOW <= 1 << 40, "memory below 2^40: {room:#x}");
+            // (One found named stays reserved, so the next is elsewhere.)
+            let room = Self::below(2 * WINDOW, MEM_RESERVE);
             let at = (room + WINDOW - 1) & !(WINDOW - 1);
-            if pages::tests_covered(at as u64, WINDOW as u64) {
+            // (Nor may a wrap begin there: one no page is named by is not seen above, and `memory::wrap` leaves one of the same length.)
+            if pages::tests_covered(at as u64, WINDOW as u64) || memory::tests_wrap(at).is_some() {
                 continue;
             }
             // SAFETY: inside the reservation above.
@@ -107,6 +119,73 @@ fn the_display_has_no_hdr_room_without_the_switch() {
     }
     let display = m.bridge.hdr_display();
     assert_eq!((display.on, display.max_nits, display.paper_white), (0, 0.0, 203.0));
+}
+
+/// mac (`crate::overlay_picture`, tools/macos/metal-bridge-menu.sh): the menu
+/// lies over the middle of the picture, clear past its corners, and nothing
+/// of the picture beside it changes; on a PQ layer too.
+#[test]
+fn the_menu_lies_over_the_middle_of_the_picture_alone() {
+    use super::bridge::MenuArgs;
+    let Some(m) = bridge("the_menu_lies_over_the_middle_of_the_picture_alone") else { return };
+    let says = "P\tКартинка\t1\nR\tСчётчик\ts\tвключён\t1\tn\t1\nA\tслова";
+    // The size of a window, and where the menu lies in it: 820 x 546 units of whole halves of a pixel, in the middle.
+    for (width, height, unit) in [(1280usize, 720usize, 1.0f64), (1920, 1080, 1.5), (3440, 1876, 2.5)] {
+        let (w, h) = ((820.0 * unit) as usize, (546.0 * unit) as usize);
+        // (Placed from the lower edge, in whole pixels.)
+        let (x, y) = ((width - w) / 2, height - h - (height - h) / 2);
+        for pq in [0, 1] {
+            let draw = |says: &str| {
+                let mut texels = vec![0u32; width * height];
+                let mut a = MenuArgs {
+                    op: MenuArgs::TEST,
+                    slot: pq,
+                    value: texels.as_mut_ptr() as u64,
+                    text: if says.is_empty() { 0 } else { says.as_ptr() as u64 },
+                    bytes: says.len() as u64,
+                    width: width as u64,
+                    height: height as u64,
+                    ..Default::default()
+                };
+                // SAFETY: the entry's struct; the words and the texels live until it returns.
+                unsafe { m.bridge.call(Call::MenuLive, &mut a) };
+                assert_eq!(a.ok, 1, "{width} x {height}, PQ {pq}");
+                texels
+            };
+            let (without, with) = (draw(""), draw(says));
+            let mut changed = 0;
+            for (i, (a, b)) in without.iter().zip(&with).enumerate() {
+                let (px, py) = (i % width, i / width);
+                let inside = (x..x + w).contains(&px) && (y..y + h).contains(&py);
+                assert!(inside || a == b, "{px},{py} of {width} x {height}, PQ {pq}: {a:08x} became {b:08x}");
+                changed += usize::from(a != b);
+            }
+            assert!(changed * 10 > w * h * 9, "{changed} texels of {} changed, PQ {pq}", w * h);
+            // Its corner is cut: the picture's own there.
+            assert_eq!(with[y * width + x], without[y * width + x], "the corner, PQ {pq}");
+        }
+    }
+}
+
+/// `crate::live`: with no window's layer the numbers of HDR cannot be had,
+/// the counter can, and what was asked for is taken back.
+#[test]
+fn the_menus_options_answer_what_they_are() {
+    use super::bridge::MenuArgs;
+    let Some(m) = bridge("the_menus_options_answer_what_they_are") else { return };
+    let ask = |op, slot, value| {
+        let mut a = MenuArgs { op, slot, value, ..Default::default() };
+        // SAFETY: the entry's struct.
+        unsafe { m.bridge.call(Call::MenuLive, &mut a) };
+        (a.value, a.ok)
+    };
+    let was = ask(MenuArgs::LOOK, 0, 0);
+    assert_eq!(ask(MenuArgs::SET, 0, 0), (0, 1));
+    assert_eq!(ask(MenuArgs::SET, 0, 1), (1, 1));
+    assert_eq!(ask(MenuArgs::LOOK, 0, 0), (1, 1));
+    assert_eq!(ask(MenuArgs::SET, 0, u64::MAX), was);
+    assert_eq!(ask(MenuArgs::LOOK, 4, 300), ask(MenuArgs::LOOK, 4, 0), "a look changes nothing");
+    assert_eq!(ask(MenuArgs::LOOK, 7, 0), (0, 0), "no such option");
 }
 
 /// `VICTORY_METAL_REFIT_ASK`: the library's entry is the one meant, and with
@@ -184,9 +263,9 @@ fn hdr_is_decided_by_the_screen_the_window_opens_on() {
         a.at
     };
     assert_eq!([on(1, ""), on(2, ""), on(3, "")], [0, 0, 0]);
-    assert_eq!([on(1, "1"), on(2, "1"), on(3, "1")], [-1, 1, -1], "\"1\" is the only other screen, or none");
+    assert_eq!([on(1, "1"), on(2, "1"), on(3, "1")], [0, 1, 0], "\"1\" is the only other screen, or the window opens on the first");
     // Points of the Windows desktop go down from the first screen's upper edge: the second spans -63 to 1017.
-    assert_eq!([on(3, "1800,-60"), on(3, "1800,1016"), on(3, "1800,1018"), on(3, "-5,400"), on(3, "10,10")], [1, 1, -1, 2, 0]);
+    assert_eq!([on(3, "1800,-60"), on(3, "1800,1016"), on(3, "1800,1018"), on(3, "-5,400"), on(3, "10,10")], [1, 1, 0, 2, 0]);
     assert_eq!(on(2, "left"), 0, "not a display by the title's window rule: the first screen");
     assert_eq!(on(0, ""), -1);
     let told = |most: f64| {
@@ -957,6 +1036,31 @@ fn copies_meet_in_memory_under_two_buffers_with_the_switch() {
     if !on && !count {
         assert_eq!(now[0], 0, "nothing is looked for without the switch");
     }
+    // The same with nothing that opens a compute encoder: the copies are Metal's own. Metal 3 runs them one after another,
+    // Metal 4 side by side but for the barrier the bridge puts between two that meet.
+    let far_on_four = || {
+        let mut a = bridge::OrderTestArgs { op: 3, ..Default::default() };
+        // SAFETY: the entry's struct.
+        unsafe { m.bridge.call(Call::OrderTest, &mut a) };
+        a.q[1]
+    };
+    let was = far_on_four();
+    for round in 0..64_u32 {
+        for (i, x) in memory.words()[..PAGE / 4].iter_mut().enumerate() {
+            *x = (round << 20) + i as u32;
+        }
+        let mut stream = Stream::default();
+        stream.copy((f, 0), (f, page), page);
+        stream.copy((a, page), (o, 0), page);
+        let serial = m.submit(&mut stream).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        // SAFETY: the GPU has finished; a page of a buffer of ours.
+        let out = unsafe { std::slice::from_raw_parts(other.cpu as *const u32, PAGE / 4) };
+        assert!(out == &memory.words()[..PAGE / 4], "round {round}: the second copy ran before the first was written");
+    }
+    if std::env::var("VICTORY_METAL4_CMD").is_ok_and(|v| !v.is_empty() && v != "0") {
+        assert!(far_on_four() >= was + 64, "Metal 4: the copies were not found to meet: {was} {}", far_on_four());
+    }
     for w in [f, s, a, o] {
         m.release(w);
     }
@@ -974,6 +1078,7 @@ fn a_barrier_goes_before_the_plain_enlargement_with_the_switch() {
     use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
     let name = "a_barrier_goes_before_the_plain_enlargement_with_the_switch";
     let Some(m) = bridge(name) else { return };
+    let _alone = upscales_alone();
     let layout = RootLayout {
         params: vec![Param { kind: ParamKind::Uav, register: 0, space: 0, visibility: Visibility::All }],
         samplers: Vec::new(),
@@ -1050,6 +1155,740 @@ fn a_barrier_goes_before_the_plain_enlargement_with_the_switch() {
     }
     m.release(w.handle);
     m.release(pipeline.handle);
+}
+
+/// Passes of every shape behind each other, each pair of them: a pass clears its own targets, in their level, layer or depth plane,
+/// and nothing else, whatever the pass before it had. (With `VICTORY_METAL4_CMD=1 VICTORY_METAL4_LEAN=1` all are described in one
+/// description, which is not to keep a target, a layer, a load or a clear value of the pass before.) Every place of every texture
+/// is written over before each pass, and compared to the bit behind it.
+#[test]
+fn a_pass_takes_nothing_over_from_the_one_before_it() {
+    let name = "a_pass_takes_nothing_over_from_the_one_before_it";
+    let Some(m) = bridge(name) else { return };
+    const ROW: u64 = 256;
+    const PLACE: u64 = ROW * 32;
+    // `MTLTextureType` and `MTLPixelFormat`; the side, layers, planes and levels.
+    const RGBA8: u64 = 70;
+    const HALVES: u64 = 115;
+    const DEPTH: u64 = 252;
+    const STENCIL: u64 = 253;
+    let kinds: [(u64, u64, u32, u32, u32, u32); 8] = [
+        (2, RGBA8, 32, 1, 1, 1),
+        (2, HALVES, 32, 1, 1, 1),
+        (3, RGBA8, 32, 3, 1, 2),
+        (7, HALVES, 32, 1, 4, 2),
+        (2, RGBA8, 16, 1, 1, 1),
+        (2, DEPTH, 32, 1, 1, 1),
+        (2, STENCIL, 32, 1, 1, 1),
+        (3, DEPTH, 32, 2, 1, 2),
+    ];
+    let textures = kinds.map(|(kind, format, side, layers, planes, levels)| {
+        let of = TextureArgs {
+            kind,
+            format,
+            width: side.into(),
+            height: side.into(),
+            depth: planes.into(),
+            layers: layers.into(),
+            levels: levels.into(),
+            usage: 1 | 4,
+            storage: 2,
+            ..Default::default()
+        };
+        m.texture(of).expect("a texture").handle
+    });
+    // Every place: the texture, the level, the layer or plane.
+    let mut places = Vec::new();
+    for (t, &(_, _, _, layers, planes, levels)) in kinds.iter().enumerate() {
+        for level in 0..levels {
+            for at in 0..layers.max(planes >> level) {
+                places.push((t, level, at));
+            }
+        }
+    }
+    // A pass: colours (the texture, level, layer or plane, whether it clears; none: an empty place), depth, stencil, the side, layers.
+    type On = Option<(usize, u16, u16, bool)>;
+    let shapes: [(&[On], On, On, u32, u32); 13] = [
+        (&[Some((0, 0, 0, true)), Some((1, 0, 0, true)), Some((2, 0, 1, true))], Some((5, 0, 0, true)), Some((6, 0, 0, true)), 32, 1),
+        (&[Some((4, 0, 0, true))], None, None, 16, 1),
+        (&[Some((0, 0, 0, false))], None, None, 32, 1),
+        (&[Some((3, 0, 2, true))], None, None, 32, 1),
+        (&[Some((2, 1, 2, true))], None, None, 16, 1),
+        (&[Some((2, 0, 0, true))], None, None, 32, 2),
+        (&[], Some((5, 0, 0, true)), None, 32, 1),
+        (&[None, Some((1, 0, 0, true))], None, None, 32, 1),
+        (&[Some((1, 0, 0, false))], Some((5, 0, 0, false)), Some((6, 0, 0, true)), 32, 1),
+        (&[], Some((7, 1, 1, true)), None, 16, 1),
+        (&[Some((3, 1, 1, true)), Some((4, 0, 0, true))], None, None, 16, 1),
+        (&[], None, Some((6, 0, 0, true)), 32, 1),
+        (&[None, None, Some((2, 1, 0, true))], None, None, 16, 1),
+    ];
+    let texel = |format: u64, step: usize| -> Vec<u8> {
+        // Clear values, exact in the format, by `step`: a fifth for bytes, a quarter for halves.
+        let of = |i: usize| (step + i) % 4 + 1;
+        match format {
+            RGBA8 => (0..4).map(|i| 51 * of(i) as u8).collect(),
+            HALVES => (0..4).flat_map(|i| [0u16, 0x3400, 0x3800, 0x3a00, 0x3c00][of(i)].to_le_bytes()).collect(),
+            DEPTH => (of(0) as f32 / 8.0).to_le_bytes().to_vec(),
+            _ => vec![0x20 + step as u8],
+        }
+    };
+    let clear = |format: u64, step: usize| -> [f32; 4] {
+        std::array::from_fn(|i| ((step + i) % 4 + 1) as f32 / if format == RGBA8 { 5.0 } else { 4.0 })
+    };
+    let bytes = places.len() * PLACE as usize;
+    let from = m.new_buffer(bytes).expect("the places before");
+    let back = m.new_buffer(bytes).expect("the places behind");
+    let mut wrong = Vec::new();
+    let mut before = 0;
+    for turn in 0..shapes.len() * shapes.len() {
+        // Every shape behind every other: 0 0, 0 1, 0 2 ... (the first of a pair as the second of one, too).
+        for shape in [turn / shapes.len(), turn % shapes.len()] {
+            let (colours, depth, stencil, side, layers) = shapes[shape];
+            let mut expected = vec![0u8; bytes];
+            for (k, &(t, ..)) in places.iter().enumerate() {
+                // Halves that are numbers, depths from 0 to 1: `0x31nn`.
+                let word = [0x3100u16 + (k as u16) * 3 + (turn % 2) as u16; 2].map(u16::to_le_bytes).concat();
+                let place = &mut expected[k * PLACE as usize..][..PLACE as usize];
+                let word = if kinds[t].1 == DEPTH { (0.75 + k as f32 / 256.0).to_le_bytes().to_vec() } else { word };
+                place.chunks_exact_mut(4).for_each(|w| w.copy_from_slice(&word));
+            }
+            // SAFETY: the GPU is done with the buffer; `bytes` long.
+            unsafe { std::ptr::copy_nonoverlapping(expected.as_ptr(), from.cpu as *mut u8, bytes) };
+            let mut s = Stream::default();
+            let region = |t: usize, level: u32, at: u32| {
+                let side = kinds[t].2 >> level;
+                let plane = kinds[t].0 == 7;
+                (if plane { 0 } else { at }, [0, 0, if plane { at } else { 0 }], [side, side, 1])
+            };
+            for (k, &(t, level, at)) in places.iter().enumerate() {
+                let (slice, origin, size) = region(t, level, at);
+                s.upload(from.handle, k as u64 * PLACE, ROW, PLACE, textures[t], level, slice, origin, size);
+            }
+            s.barrier();
+            let on = |(t, level, slice, clears): (usize, u16, u16, bool)| stream::Attachment {
+                texture: textures[t],
+                level,
+                slice,
+                load: clears.into(),
+                ..Default::default()
+            };
+            let into: Vec<_> = colours
+                .iter()
+                .enumerate()
+                .map(|(i, c)| c.map_or((stream::Attachment::default(), [0.0; 4]), |c| (on(c), clear(kinds[c.0].1, shape + i))))
+                .collect();
+            let deep = |at: usize| ((at) % 4 + 1) as f32 / 8.0;
+            s.pass(&into, depth.map(|d| (on(d), deep(shape))), stencil.map(|d| (on(d), 0x20 + shape as u8)), (side, side), 1, layers);
+            s.end_pass();
+            s.barrier();
+            for (k, &(t, level, at)) in places.iter().enumerate() {
+                let (slice, origin, size) = region(t, level, at);
+                s.download(textures[t], level, slice, origin, size, back.handle, k as u64 * PLACE, ROW, PLACE);
+            }
+            let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+            assert!(m.wait(serial, Duration::from_secs(10)) >= serial, "the GPU did not finish");
+            assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+            let cleared = colours.iter().enumerate().filter_map(|(i, c)| c.map(|c| (c, shape + i)));
+            for ((t, level, first, clears), step) in cleared.chain(depth.map(|d| (d, shape))).chain(stencil.map(|d| (d, shape))) {
+                for at in u32::from(first)..u32::from(first) + layers {
+                    let k = places.iter().position(|&p| p == (t, level.into(), at)).expect("a place");
+                    if clears {
+                        let is = texel(kinds[t].1, step);
+                        expected[k * PLACE as usize..][..PLACE as usize].chunks_exact_mut(is.len()).for_each(|w| w.copy_from_slice(&is));
+                    }
+                }
+            }
+            // SAFETY: the GPU is done; `bytes` long.
+            let got = unsafe { std::slice::from_raw_parts(back.cpu as *const u8, bytes) };
+            for (k, &(t, level, at)) in places.iter().enumerate() {
+                let side = (kinds[t].2 >> level) as usize;
+                let long = side * texel(kinds[t].1, 0).len();
+                let same = (0..side).all(|y| {
+                    let row = k * PLACE as usize + y * ROW as usize;
+                    got[row..row + long] == expected[row..row + long]
+                });
+                if !same {
+                    wrong.push(format!("shape {shape} behind {before}: texture {t}, level {level}, layer or plane {at}"));
+                }
+            }
+            before = shape;
+        }
+    }
+    for h in textures.into_iter().chain([from.handle, back.handle]) {
+        m.release(h);
+    }
+    println!("{name}: {} passes, {} places each, {} wrong", 2 * shapes.len() * shapes.len(), places.len(), wrong.len());
+    assert!(wrong.is_empty(), "{:#?}", &wrong[..wrong.len().min(20)]);
+}
+
+/// Two textures over each other, as `VICTORY_METAL_ALIAS_SHARE` lays the title's targets: what was written last is what is
+/// read, on the path the switches ask for. With `VICTORY_METAL4_CMD=1 VICTORY_METAL4_OVERLAP=1` the barriers for shared memory
+/// do it, and the same is tried by the fences alone: that is printed and judged by the reader, for a fence that held here is
+/// no proof that it always does. `VICTORY_TEST_ALIAS_ROUNDS` (4000).
+#[test]
+#[cfg(victory_dxc_metal)]
+fn textures_over_each_other_hold_what_was_written_last() {
+    let name = "textures_over_each_other_hold_what_was_written_last";
+    let Some(m) = bridge(name) else { return };
+    let on = |name: &str| std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0");
+    let rounds = std::env::var("VICTORY_TEST_ALIAS_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4000_u64);
+    let four = on("VICTORY_METAL4_CMD");
+    let ways = ["a pass after a pass", "each write in a command buffer of its own", "a pass after a kernel", "a kernel after a pass", "two kernels of one encoder"];
+    let mut wrong = Vec::new();
+    for alone in [0, 1] {
+        for (way, said) in ways.iter().enumerate() {
+            let mut a = bridge::OrderTestArgs { op: 7, q: [way as u64, alone, rounds, 0, 0], ..Default::default() };
+            // SAFETY: the entry's struct.
+            unsafe { m.bridge.call(Call::OrderTest, &mut a) };
+            let [bad, on_four, barriers, sent, _] = a.e;
+            println!(
+                "{said}, {}: {bad} wrong texels in {sent} rounds, on Metal {}, {barriers} barriers for shared memory",
+                if alone == 1 { "by the fences alone" } else { "as the title's work goes" },
+                if on_four == 1 { 4 } else { 3 }
+            );
+            assert_eq!((a.out, sent), (1, rounds), "{said}: it did not run to its end");
+            assert_eq!(on_four == 1, four, "{said}: the path");
+            if alone == 0 && bad != 0 {
+                wrong.push(*said);
+            }
+            if alone == 0 && four && on("VICTORY_METAL4_OVERLAP") {
+                assert!(barriers > 0, "{said}: no barrier for shared memory was made");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "wrong texels: {wrong:?}");
+}
+
+/// Of the upscalings so far (the bridge's `up_ways`): only enlarged; by MetalFX in the title's command buffer on Metal 3;
+/// handed over to the Metal 3 queue from Metal 4; in Metal 4's command buffer.
+#[cfg(victory_dxc_metal)]
+fn upscaled_ways(m: &Metal) -> [u64; 4] {
+    let mut a = bridge::OrderTestArgs { op: 6, ..Default::default() };
+    // SAFETY: the entry's struct.
+    unsafe { m.bridge.call(Call::OrderTest, &mut a) };
+    [a.q[0], a.q[1], a.q[2], a.q[3]]
+}
+
+/// The way MetalFX is to go by this process's switches, of [`upscaled_ways`].
+#[cfg(victory_dxc_metal)]
+fn upscaled_way_asked() -> usize {
+    let on = |name: &str, otherwise: bool| std::env::var(name).ok().filter(|v| !v.is_empty()).map_or(otherwise, |v| v != "0");
+    match (on("VICTORY_METAL4_CMD", false), on("VICTORY_METAL4_FX", true)) {
+        (false, _) => 1,
+        (true, false) => 2,
+        (true, true) => 3,
+    }
+}
+
+/// Held by a test that upscales: another's upscaling between takes its upscaler away.
+#[cfg(victory_dxc_metal)]
+fn upscales_alone() -> std::sync::MutexGuard<'static, ()> {
+    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ALONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The requests for MetalFX's upscaler since the start: asked for, put in place, left out. The threads that make the
+/// next `held.1` sleep `held.0` ms first; one is late after `late` ms (0: as in the game).
+#[cfg(victory_dxc_metal)]
+fn upscaler_requests(m: &Metal, held: (u64, u64), late: u64) -> [u64; 3] {
+    let mut a = bridge::OrderTestArgs { op: 11, q: [held.0, held.1, late, 0, 0], ..Default::default() };
+    // SAFETY: the entry's struct.
+    unsafe { m.bridge.call(Call::OrderTest, &mut a) };
+    [a.e[0], a.e[1], a.e[2]]
+}
+
+/// One upscaling from `side` to twice that, of cleared textures, run to its end; its way, of [`upscaled_ways`].
+#[cfg(victory_dxc_metal)]
+fn upscale_once(m: &Metal, side: u32) -> usize {
+    let made = |format, side: u32, usage, storage| {
+        let side = u64::from(side);
+        m.texture(TextureArgs { kind: 2, format, width: side, height: side, usage, storage, ..Default::default() }).expect("a texture")
+    };
+    // (RGBA16Float, Depth32Float, RG16Float.)
+    let (color, depth, motion) = (made(115, side, 1 | 4, 2), made(252, side, 1 | 4, 2), made(65, side, 1 | 4, 2));
+    let output = made(115, 2 * side, 1 | 2, 2);
+    let mut s = Stream::default();
+    let cleared = |texture| stream::Attachment { texture, load: 1, ..Default::default() };
+    s.pass(
+        &[(cleared(color.handle), [0.5, 0.25, 1.0, 1.0]), (cleared(motion.handle), [0.0; 4])],
+        Some((cleared(depth.handle), 0.0)),
+        None,
+        (side, side),
+        1,
+        1,
+    );
+    s.end_pass();
+    s.barrier();
+    let mut constants = [0u32; 16];
+    constants[..4].copy_from_slice(&[side, side, 2 * side, 2 * side]);
+    (constants[6], constants[7]) = (1f32.to_bits(), 1f32.to_bits());
+    (constants[8], constants[9]) = (4, 1f32.to_bits());
+    let bytes: Vec<u8> = constants.iter().flat_map(|c| c.to_le_bytes()).collect();
+    s.upscale([color.handle, depth.handle, motion.handle, 0, output.handle], &bytes);
+    let before = upscaled_ways(m);
+    let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+    assert!(m.wait(serial, Duration::from_secs(20)) >= serial, "the GPU did not finish");
+    assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+    let after = upscaled_ways(m);
+    for h in [color.handle, depth.handle, motion.handle, output.handle] {
+        m.release(h);
+    }
+    (0..4).find(|&i| after[i] != before[i]).expect("an upscaling is counted")
+}
+
+/// Upscales until it goes another way than "only enlarged"; that way.
+#[cfg(victory_dxc_metal)]
+fn upscale_until_made(m: &Metal, side: u32) -> usize {
+    let begun = Instant::now();
+    loop {
+        match upscale_once(m, side) {
+            0 => assert!(begun.elapsed() < Duration::from_secs(60), "no upscaler was made within 60 s"),
+            way => return way,
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A size changed there and back while the first upscaler is made: the one that comes first for that size is put in place, and the
+/// first request's, which comes later, does not take the place of the one in use.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn a_size_changed_there_and_back_has_one_upscaler_put_in_place() {
+    let Some(m) = bridge("a_size_changed_there_and_back_has_one_upscaler_put_in_place") else { return };
+    let _alone = upscales_alone();
+    // (The first request's thread sleeps; the other two are made at once.)
+    let before = upscaler_requests(m, (4000, 1), 60_000);
+    assert_eq!([96, 104, 96].map(|side| upscale_once(m, side)), [0; 3], "none is there at once");
+    assert_eq!(upscale_until_made(m, 96), upscaled_way_asked());
+    let begun = Instant::now();
+    let after = loop {
+        // (In use all the while.)
+        assert_eq!(upscale_once(m, 96), upscaled_way_asked());
+        let now = upscaler_requests(m, (0, 0), 60_000);
+        if now[2] - before[2] == 2 {
+            break now;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(60), "the first two are not made: {before:?}, {now:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let went: [u64; 3] = std::array::from_fn(|i| after[i] - before[i]);
+    assert_eq!(went, [3, 1, 2], "asked for, put in place, left out");
+    assert_eq!(upscale_once(m, 96), upscaled_way_asked());
+    upscaler_requests(m, (0, 0), 0);
+}
+
+/// An upscaler whose making does not end in time is asked for once more, of the same kind, and the first one's, which comes
+/// after all, is left out.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn an_upscaler_that_does_not_come_is_asked_for_once_more() {
+    let Some(m) = bridge("an_upscaler_that_does_not_come_is_asked_for_once_more") else { return };
+    let _alone = upscales_alone();
+    let before = upscaler_requests(m, (12_000, 1), 4000);
+    let begun = Instant::now();
+    assert_eq!(upscale_until_made(m, 112), upscaled_way_asked(), "the second is of the kind asked for");
+    let took = begun.elapsed();
+    assert!(took > Duration::from_secs(4) && took < Duration::from_secs(12), "it came after {took:?}");
+    let after = loop {
+        assert_eq!(upscale_once(m, 112), upscaled_way_asked());
+        let now = upscaler_requests(m, (0, 0), 4000);
+        if now[2] != before[2] {
+            break now;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(60), "the first is not made: {before:?}, {now:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let went: [u64; 3] = std::array::from_fn(|i| after[i] - before[i]);
+    assert_eq!(went, [2, 1, 1], "asked for, put in place, left out");
+    upscaler_requests(m, (0, 0), 0);
+}
+
+/// A slow one, asked for once more meanwhile, is put in place when it comes, before the second, which is left out then: on a
+/// slow Mac neither may be there in time, and the first is as good.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn an_upscaler_that_comes_late_is_put_in_place_all_the_same() {
+    let Some(m) = bridge("an_upscaler_that_comes_late_is_put_in_place_all_the_same") else { return };
+    let _alone = upscales_alone();
+    let before = upscaler_requests(m, (6000, 2), 5000);
+    let begun = Instant::now();
+    assert_eq!(upscale_until_made(m, 128), upscaled_way_asked(), "the first, of the kind asked for");
+    let took = begun.elapsed();
+    assert!(took > Duration::from_secs(6) && took < Duration::from_secs(10), "it came after {took:?}");
+    let after = loop {
+        assert_eq!(upscale_once(m, 128), upscaled_way_asked());
+        let now = upscaler_requests(m, (0, 0), 5000);
+        if now[2] != before[2] {
+            break now;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(60), "the second is not made: {before:?}, {now:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let went: [u64; 3] = std::array::from_fn(|i| after[i] - before[i]);
+    assert_eq!(went, [2, 1, 1], "asked for, put in place, left out");
+    upscaler_requests(m, (0, 0), 0);
+}
+
+/// Eight upscalers asked of MetalFX at once are made one at a time (`fx_turn`), and all come. Metal's table of the MPSGraph classes it has
+/// looked up has no lock, and is added to by the first ones of a process alone: so each run of this test by itself is one try, and it is to be
+/// run many times. `VICTORY_TEST_FX_BESIDE=1`: without the turns, as before 30 December 2026: such a run may lose one, or end. That is what
+/// it is to show, so it fails then as well.
+#[cfg(victory_dxc_metal)]
+#[test]
+#[ignore = "one try a process: alone, many times, with VICTORY_METAL4_CMD=1"]
+fn upscalers_asked_for_at_once_are_made_in_turn() {
+    let Some(m) = bridge("upscalers_asked_for_at_once_are_made_in_turn") else { return };
+    let _alone = upscales_alone();
+    let beside = std::env::var("VICTORY_TEST_FX_BESIDE").is_ok_and(|v| v.trim() == "1");
+    let mut a = bridge::OrderTestArgs { op: 14, q: [8, u64::from(beside), 60, 0, 0], ..Default::default() };
+    // SAFETY: the entry's struct.
+    unsafe { m.bridge.call(Call::OrderTest, &mut a) };
+    println!("beside each other: {beside}; {} of 8 came, {} at once at most, on Metal {}", a.out, a.e[0], 3 + a.e[1]);
+    if a.out == u64::MAX {
+        println!("SKIPPED: MetalFX has no upscaler on this device");
+        return;
+    }
+    assert_eq!(a.out, 8, "an upscaler did not come within 60 s");
+    if beside {
+        assert!(a.e[0] > 1, "they were not made at once: the run says nothing");
+    } else {
+        assert_eq!(a.e[0], 1, "made beside each other");
+    }
+}
+
+/// Where the second one does not come either, on Metal 4 Metal 3's is asked for, and the title's picture is handed over to that
+/// queue. Alone, with `VICTORY_METAL4_CMD=1`: MetalFX stays on Metal 3 for the rest of the process.
+#[cfg(victory_dxc_metal)]
+#[test]
+#[ignore = "leaves MetalFX on Metal 3 for the rest of the process; alone, with VICTORY_METAL4_CMD=1"]
+fn an_upscaler_that_does_not_come_twice_is_metal_3s() {
+    let Some(m) = bridge("an_upscaler_that_does_not_come_twice_is_metal_3s") else { return };
+    let _alone = upscales_alone();
+    assert_eq!(upscaled_way_asked(), 3, "VICTORY_METAL4_CMD=1, and VICTORY_METAL4_FX not 0");
+    let before = upscaler_requests(m, (25_000, 2), 6000);
+    assert_eq!(upscale_until_made(m, 120), 2, "handed over to the Metal 3 queue");
+    let after = upscaler_requests(m, (0, 0), 0);
+    assert_eq!((after[0] - before[0], after[1] - before[1]), (3, 1), "asked for, put in place");
+}
+
+/// mac (`VICTORY_METAL_WIRED_WHO=1`, with `VICTORY_METAL4_CMD=1`; some 5 s): the instrument sees. The driver's counters are not 0 and
+/// follow a buffer of 256 MiB; of two programs that run by turns the one stopped on purpose for 2 s is named as stopped, and
+/// by the same handle as back when it runs again, after as long as it was away; the one that never stopped is named neither time.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn a_program_that_stops_and_comes_back_is_named() {
+    use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    let name = "a_program_that_stops_and_comes_back_is_named";
+    let Some(m) = bridge(name) else { return };
+    let on = |key: &str| std::env::var(key).is_ok_and(|v| v == "1");
+    if !on("VICTORY_METAL_WIRED_WHO") || !on("VICTORY_METAL4_CMD") {
+        println!("SKIPPED {name}: needs VICTORY_METAL_WIRED_WHO=1 and VICTORY_METAL4_CMD=1");
+        return;
+    }
+    let ask = |q: [u64; 5]| {
+        let mut a = bridge::OrderTestArgs { op: 13, q, ..Default::default() };
+        // SAFETY: the entry's struct; q[1], where given, has room for q[2] pairs.
+        unsafe { m.bridge.call(Call::OrderTest, &mut a) };
+        (a.out, a.e)
+    };
+    let counters = || {
+        let (given, e) = ask([0; 5]);
+        assert_eq!(given, 1, "{name}: the driver gives no counters");
+        e
+    };
+    let named = |how: u64| {
+        let mut pairs = [[0u64; 2]; 256];
+        let n = ask([how, pairs.as_mut_ptr() as u64, pairs.len() as u64, 0, 0]).0;
+        pairs[..n as usize].to_vec()
+    };
+    let layout = RootLayout {
+        params: vec![Param { kind: ParamKind::Uav, register: 0, space: 0, visibility: Visibility::All }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    let container = with_root_signature(COUNT, &layout.serialize()).expect("container");
+    let (stops, stays) = (m.compute_pipeline(&container).expect("a pipeline"), m.compute_pipeline(&container).expect("a pipeline"));
+    assert_ne!(stops.handle, stays.handle);
+    let memory = Memory::new(1 << 20);
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    let run = |both: bool, how_long: u64| {
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < Duration::from_millis(how_long) {
+            let mut s = Stream::default();
+            for p in [&stays, &stops].into_iter().take(1 + usize::from(both)) {
+                s.dispatch(p.handle, p.threads, (0, 0), &w.gpu.to_le_bytes(), [1, 1, 1]);
+            }
+            let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+            assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    run(true, 200);
+    let before = counters();
+    println!("{name}: allocated, in use, parameter buffer, scenes in tiles: {before:?}");
+    assert!(before[0] > 0 && before[1] > 0 && before[2] > 0, "{name}: a counter is 0");
+    const BIG: usize = 256 << 20;
+    let big = m.new_buffer(BIG).expect("a buffer");
+    // SAFETY: the buffer's own bytes; the GPU has not seen it.
+    unsafe { std::ptr::write_bytes(big.cpu as *mut u8, 1, BIG) };
+    run(true, 500);
+    let with = counters();
+    println!("{name}: with 256 MiB more: {with:?}");
+    assert!(with[0] >= before[0] + (BIG as u64 / 4 * 3), "{name}: the allocated memory does not follow");
+    run(false, 2000);
+    let stopped = named(2);
+    run(true, 100);
+    let back = named(1);
+    println!("{name}: stopped {stopped:x?}, back {back:x?}");
+    let find = |of: &[[u64; 2]], handle: u64| of.iter().find(|p| p[0] == handle).map(|p| p[1]);
+    let since = find(&stopped, stops.handle).unwrap_or_else(|| panic!("{name}: the program stopped is not named"));
+    let away = find(&back, stops.handle).unwrap_or_else(|| panic!("{name}: the program that is back is not named"));
+    assert!((1900..3000).contains(&since) && (1900..3000).contains(&away), "{name}: stopped {since} ms ago, away {away} ms");
+    assert_eq!((find(&stopped, stays.handle), find(&back, stays.handle)), (None, None), "{name}: the one that never stopped is named");
+    assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+    println!("RAN {name}");
+    for h in [stops.handle, stays.handle, w.handle, big.handle] {
+        m.release(h);
+    }
+}
+
+/// Broken on purpose, to see that a run which looks for messages to objects already gone finds one: with `NSZombieEnabled=YES`
+/// the log has to have "message sent to deallocated instance", and the process ends there as a rule, so the log is what counts and
+/// not this test's result. `VICTORY_TEST_GONE=<0, 1, 2>`: a plain object (without it), a Metal buffer, a texture's view let go on another thread.
+#[cfg(victory_dxc_metal)]
+#[test]
+#[ignore = "broken on purpose: ends the process; alone, with NSZombieEnabled=YES"]
+fn a_message_to_an_object_that_is_gone_is_seen() {
+    let Some(m) = bridge("a_message_to_an_object_that_is_gone_is_seen") else { return };
+    let kind = std::env::var("VICTORY_TEST_GONE").ok().map_or(0, |v| v.trim().parse().expect("VICTORY_TEST_GONE: 0, 1 or 2"));
+    let mut a = bridge::OrderTestArgs { op: 12, q: [kind, 0, 0, 0, 0], ..Default::default() };
+    // SAFETY: the entry's struct.
+    let status = unsafe { m.bridge.call(Call::OrderTest, &mut a) };
+    println!("the process goes on: out {}, status {status:?}", a.out);
+    assert_ne!(a.out, 0, "NSZombieEnabled is not on in this process");
+    assert_ne!(a.out, 1, "an object let go does not become one that is looked for");
+}
+
+/// A word of RGB9E5: its light, and one step of its shared exponent.
+#[cfg(victory_dxc_metal)]
+fn light_of_9995(v: u32) -> ([f64; 3], f64) {
+    let step = 2f64.powi((v >> 27) as i32 - 24);
+    ([v, v >> 9, v >> 18].map(|m| f64::from(m & 511) * step), step)
+}
+
+/// MetalFX's picture, for a comparison of the paths (Metal 3; `VICTORY_METAL4_CMD=1` with `VICTORY_METAL4_FX=0`; and
+/// without): 24 frames in the game's sizes and formats (1280x720 half floats up to 40, a reversed depth with stencil,
+/// vectors in half floats, no exposure texture, to 1920x1080 in R32Uint, words of RGB9E5), with the title's 18 places of
+/// jitter. The background moves by whole pixels under vectors of the same, and four things before it move by fractions of their own.
+/// In one command buffer a copy and two passes write what the upscaler reads, and a copy behind it reads what it wrote.
+/// The frames until the upscaler is made do not count; then all of them have to go the way the switches ask for, none
+/// only enlarged, or the test fails. (One test at a time: another's upscaling between these takes the upscaler away.)
+/// `VICTORY_TEST_UPSCALED_TO=<file>`: the last frame's bits, 1920x1080 words. `VICTORY_TEST_UPSCALED_LIKE=<file>`: such a
+/// file, to which it is compared: how many texels differ, by how many steps of 9 bits, and how much light. Nothing is
+/// asserted of that: two runs on Metal 3 say what is usual.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn metalfx_upscales_moving_frames_on_the_path_asked_for() {
+    use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    let name = "metalfx_upscales_moving_frames_on_the_path_asked_for";
+    let Some(m) = bridge(name) else { return };
+    let _alone = upscales_alone();
+    const IN: (u32, u32) = (1280, 720);
+    const OUT: (u32, u32) = (1920, 1080);
+    const RGBA16_FLOAT: u64 = 115;
+    const RG16_FLOAT: u64 = 65;
+    const DEPTH32_FLOAT_STENCIL8: u64 = 260;
+    const R32_UINT: u64 = 53;
+    const FRAMES: u32 = 24;
+    let layout = RootLayout {
+        params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::Pixel }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    let vertex = with_root_signature(DRAW_VS, &layout.for_stage(Visibility::Vertex).serialize()).unwrap();
+    let pixel = with_root_signature(DRAW_PS, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+    let mut pipelines = Vec::new();
+    for (format, depth) in [(RGBA16_FLOAT, DEPTH32_FLOAT_STENCIL8), (RG16_FLOAT, 0)] {
+        let mut targets = RenderTargets { samples: 1, topology: 3, depth, ..Default::default() };
+        targets.colors[0] = format;
+        targets.blend[0] = blend_word(false, [1, 0, 0], [1, 0, 0], 15);
+        match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[]) {
+            Ok(p) => pipelines.push(p.handle),
+            Err(e) if e.contains("VICTORY_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return;
+            }
+            Err(e) => panic!("pipeline: {e}"),
+        }
+    }
+    // (7: always.)
+    let depth_written = m.depth_state(crate::metal::bridge::DepthArgs { compare: 7, write: 1, ..Default::default() }).expect("depth state");
+    let made = |format, (width, height): (u32, u32), usage, storage| {
+        m.texture(TextureArgs { kind: 2, format, width: width.into(), height: height.into(), usage, storage, ..Default::default() }).expect("a texture")
+    };
+    // The usages of the title's textures in the game.
+    let color = made(RGBA16_FLOAT, IN, 0x17, 2);
+    let depth = made(DEPTH32_FLOAT_STENCIL8, IN, 0x15, 2);
+    let motion = made(RG16_FLOAT, IN, 0x17, 2);
+    let output = made(R32_UINT, OUT, 0x17, 2);
+    let kept = made(R32_UINT, OUT, 1, 0);
+    // The background, wider than the picture by what it moves: blocks of 5x3 texels of noise, a texel of 97 a small light.
+    const WIDE: (u32, u32) = (IN.0 + 4 * FRAMES, IN.1 + 2 * FRAMES);
+    let background = made(RGBA16_FLOAT, WIDE, 1, 0);
+    let half = |v: f32| if v < 6.2e-5 { 0u16 } else { ((v.to_bits() >> 13) - (112 << 10)) as u16 };
+    let noise = |x: u32, y: u32, k: u32| {
+        let mut h = (x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca77)).wrapping_add(k.wrapping_mul(0xc2b2_ae3d));
+        h = (h ^ h >> 15).wrapping_mul(0x2c1b_3c6d);
+        h = (h ^ h >> 12).wrapping_mul(0x297a_2d39);
+        ((h ^ h >> 15) >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let mut texels: Vec<[u16; 4]> = Vec::with_capacity((WIDE.0 * WIDE.1) as usize);
+    for y in 0..WIDE.1 {
+        for x in 0..WIDE.0 {
+            let light = if noise(x, y, 7) < 1.0 / 97.0 { 40.0 } else { 1.0 };
+            let one = |k| half((0.02 + 0.6 * noise(x / 5, y / 3, k) + 0.1 * noise(x, y, k)) * light);
+            texels.push([one(0), one(1), one(2), half(1.0)]);
+        }
+    }
+    m.texture_region(background.handle, true, WIDE, texels.as_mut_ptr().cast(), WIDE.0 as usize * 8);
+    // Four things: place, size, movement a frame, colour, depth (1 is near).
+    const THINGS: [([f32; 2], [f32; 2], [f32; 2], [f32; 3], f32); 4] = [
+        ([100.0, 90.0], [220.0, 140.0], [5.3, 1.7], [0.9, 0.1, 0.05], 0.30),
+        ([700.0, 60.0], [90.0, 400.0], [-3.6, 0.4], [12.0, 11.0, 7.0], 0.12),
+        ([300.0, 420.0], [640.0, 12.5], [0.45, -2.2], [0.01, 0.02, 0.05], 0.55),
+        ([900.0, 500.0], [160.0, 160.0], [-0.3, -0.7], [0.2, 0.7, 0.3], 0.80),
+    ];
+    let halton = |mut i: u32, base: u32| {
+        let (mut f, mut r) = (1.0f32, 0.0f32);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r
+    };
+    let words = |v: [f32; 4]| -> Vec<u8> { v.iter().flat_map(|c| c.to_le_bytes()).collect() };
+    // (All of them stay inside the picture.)
+    let around = |x: f32, y: f32, size: [f32; 2]| {
+        let (left, top) = (x.floor(), y.floor());
+        [left as u32, top as u32, ((x + size[0]).ceil() - left) as u32, ((y + size[1]).ceil() - top) as u32]
+    };
+    let frame = |n: u32| {
+        let jitter = [halton(n % 18 + 1, 2) - 0.5, halton(n % 18 + 1, 3) - 0.5];
+        let load = |texture, load| stream::Attachment { texture, load, ..Default::default() };
+        let mut s = Stream::default();
+        // (The window over the background goes right and down, so what is seen moves left and up by 4 and 2; the vectors
+        // name where a pixel was, in pixels.)
+        s.copy_texture((background.handle, 0, 0), [4 * n, 2 * n, 0], [IN.0, IN.1, 1], (color.handle, 0, 0), [0; 3]);
+        s.barrier();
+        s.pass(&[(load(color.handle, 0), [0.0; 4])], Some((load(depth.handle, 1), 0.004)), None, IN, 1, 1);
+        s.render_pipeline(pipelines[0], depth_written);
+        s.raster(0, 0, 0, [0.0; 3], 0);
+        for (at, size, by, colour, near) in THINGS {
+            let [x, y] = [0, 1].map(|i| at[i] + by[i] * n as f32 + jitter[i]);
+            s.viewports(&[[x, y, size[0], size[1], near, near]]);
+            s.scissors(&[around(x, y, size)]);
+            s.args(stream::RenderStage::Fragment, (0, 0), &words([colour[0], colour[1], colour[2], 1.0]));
+            s.draw(3, 0, 3, 1, 0);
+        }
+        s.end_pass();
+        s.barrier();
+        s.pass(&[(load(motion.handle, 1), [4.0, 2.0, 0.0, 0.0])], None, None, IN, 1, 1);
+        s.render_pipeline(pipelines[1], 0);
+        s.raster(0, 0, 0, [0.0; 3], 0);
+        for (at, size, by, ..) in THINGS {
+            let [x, y] = [0, 1].map(|i| at[i] + by[i] * n as f32 + jitter[i]);
+            s.viewports(&[[x, y, size[0], size[1], 0.0, 1.0]]);
+            s.scissors(&[around(x, y, size)]);
+            s.args(stream::RenderStage::Fragment, (0, 0), &words([-by[0], -by[1], 0.0, 0.0]));
+            s.draw(3, 0, 3, 1, 0);
+        }
+        s.end_pass();
+        s.barrier();
+        // As the title's: HDR, a reversed depth, the exposure found by the upscaler; the first frame begins its history.
+        let mut c = [0u32; 20];
+        c[..4].copy_from_slice(&[IN.0, IN.1, OUT.0, OUT.1]);
+        (c[4], c[5]) = (jitter[0].to_bits(), jitter[1].to_bits());
+        (c[6], c[7]) = (1f32.to_bits(), 1f32.to_bits());
+        c[8] = 1 | 2 | 4 | if n == 0 { 8 } else { 0 };
+        (c[9], c[10], c[11]) = (1f32.to_bits(), 0.2f32.to_bits(), 1);
+        c[12..16].copy_from_slice(&[IN.0, IN.1, OUT.0, OUT.1]);
+        (c[16], c[17], c[18], c[19]) = (10000f32.to_bits(), 0.15f32.to_bits(), 0.865f32.to_bits(), 40f32.to_bits());
+        let bytes: Vec<u8> = c.iter().flat_map(|c| c.to_le_bytes()).collect();
+        s.upscale([color.handle, depth.handle, motion.handle, 0, output.handle], &bytes);
+        s.barrier();
+        s.copy_texture((output.handle, 0, 0), [0; 3], [OUT.0, OUT.1, 1], (kept.handle, 0, 0), [0; 3]);
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(20)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+    };
+    const WAYS: [&str; 4] = ["only enlarged", "MetalFX on Metal 3", "MetalFX handed over to the Metal 3 queue from Metal 4", "MetalFX in Metal 4's command buffer"];
+    let asked = upscaled_way_asked();
+    let begun = Instant::now();
+    loop {
+        let before = upscaled_ways(m);
+        frame(0);
+        let after = upscaled_ways(m);
+        let went = (0..4).find(|&i| after[i] != before[i]).expect("an upscaling is counted");
+        if went != 0 {
+            assert_eq!(went, asked, "{name}: {}, not {}", WAYS[went], WAYS[asked]);
+            break;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(90), "{name}: no upscaler was made within 90 s");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    println!("{name}: the upscaler was there after {:.1} s; its way: {}", begun.elapsed().as_secs_f32(), WAYS[asked]);
+    let before = upscaled_ways(m);
+    (0..FRAMES).for_each(&frame);
+    let after = upscaled_ways(m);
+    let went: [u64; 4] = std::array::from_fn(|i| after[i] - before[i]);
+    let mut want = [0u64; 4];
+    want[asked] = FRAMES.into();
+    assert_eq!(went, want, "{name}: {FRAMES} frames by {WAYS:?}");
+    let mut picture = vec![0u32; (OUT.0 * OUT.1) as usize];
+    m.texture_region(kept.handle, false, OUT, picture.as_mut_ptr().cast(), OUT.0 as usize * 4);
+    // (The fourth thing stands in the middle of a lit picture: neither is black, and they are not one colour.)
+    let at = |x: u32, y: u32| picture[(y * OUT.0 + x) as usize];
+    let thing = at(((900.0 - 0.3 * 23.0 + 80.0) * 1.5) as u32, ((500.0 - 0.7 * 23.0 + 80.0) * 1.5) as u32);
+    let ([r, g, b], _) = light_of_9995(thing);
+    assert!((0.6..0.8).contains(&g) && g > 2.0 * r && g > 1.5 * b, "{name}: the green thing (0.2, 0.7, 0.3) is {r:.3}, {g:.3}, {b:.3}");
+    assert!(picture.iter().filter(|&&v| v == 0).count() * 100 < picture.len(), "{name}: the picture is black in places");
+    let bytes: Vec<u8> = picture.iter().flat_map(|v| v.to_le_bytes()).collect();
+    if let Ok(path) = std::env::var("VICTORY_TEST_UPSCALED_TO") {
+        std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("{path}: {e}"));
+        println!("{name}: the last frame is in {path}");
+    }
+    if let Ok(path) = std::env::var("VICTORY_TEST_UPSCALED_LIKE") {
+        let other = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+        assert_eq!(other.len(), bytes.len(), "{path}: another size");
+        let (mut differ, mut over, mut most, mut place, mut sum, mut all) = (0usize, 0usize, 0f64, 0usize, 0f64, 0f64);
+        for (i, (&a, b)) in picture.iter().zip(other.chunks_exact(4)).enumerate() {
+            let ((a, step_a), (b, step_b)) = (light_of_9995(a), light_of_9995(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+            // (In steps of the coarser of the two exponents.)
+            let steps = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0f64, f64::max) / step_a.max(step_b);
+            differ += usize::from(steps > 0.0);
+            over += usize::from(steps > 1.0);
+            if steps > most {
+                (most, place) = (steps, i);
+            }
+            sum += (0..3).map(|k| (a[k] - b[k]).abs()).sum::<f64>();
+            all += b.iter().sum::<f64>();
+        }
+        println!(
+            "{name}: against {path}: {differ} of {} texels differ, {over} by over one step of 9 bits, by {most:.1} at most (at {},{}); the light by {:.4} % on average",
+            picture.len(),
+            place as u32 % OUT.0,
+            place as u32 / OUT.0,
+            100.0 * sum / all.max(1e-9)
+        );
+    }
+    for h in [color.handle, depth.handle, motion.handle, output.handle, kept.handle, background.handle, pipelines[0], pipelines[1]] {
+        m.release(h);
+    }
 }
 
 /// What command buffer `serial` counted (`VICTORY_METAL_PASS_JOINTS`,
@@ -2581,6 +3420,305 @@ fn what_a_pass_wrote_from_its_pixels_the_next_ones_vertices_read_after_the_barri
     passes_keep_the_order_of_the_barrier("what_a_pass_wrote_from_its_pixels_the_next_ones_vertices_read_after_the_barrier", true, false);
 }
 
+/// mac (`VICTORY_METAL_VERTEX_EARLY=1`): a pass of clears alone behind compute
+/// work waits for it with its pixels alone. The clear comes after what the
+/// kernels before it wrote to the same texture, and before the kernels behind
+/// it. Holds with the switch and without it.
+#[test]
+fn a_pass_of_clears_alone_keeps_its_place_between_kernels() {
+    let name = "a_pass_of_clears_alone_keeps_its_place_between_kernels";
+    let Some(m) = bridge(name) else { return };
+    println!("{name}: VICTORY_METAL_VERTEX_EARLY {:?}", std::env::var("VICTORY_METAL_VERTEX_EARLY").ok());
+    const RGBA8_UNORM: u64 = 70;
+    const SIDE: u32 = 2048;
+    let side = u64::from(SIDE);
+    let bytes = side * side * 4;
+    let textures = [(); 2].map(|_| {
+        m.texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: side, height: side, usage: 1 | 2 | 4, storage: 2, ..Default::default() })
+            .expect("target")
+    });
+    let out = m.new_buffer(2 * bytes as usize).expect("readback");
+    let one = 1.0f32.to_bits();
+    let whole = side | side << 32;
+    for round in 0..8 {
+        let mut s = Stream::default();
+        for t in &textures {
+            for _ in 0..8 {
+                s.clear_uav(1, t.handle, 0, whole, 1, [one, 0, 0, one]);
+            }
+        }
+        s.barrier();
+        for t in &textures {
+            let attachment = stream::Attachment { texture: t.handle, load: 1, ..Default::default() };
+            s.pass(&[(attachment, [0.0, 1.0, 0.0, 1.0])], None, None, (SIDE, SIDE), 1, 1);
+            s.end_pass();
+        }
+        s.barrier();
+        s.clear_uav(1, textures[1].handle, 0, whole, 1, [0, 0, one, one]);
+        s.barrier();
+        for (k, t) in textures.iter().enumerate() {
+            s.download(t.handle, 0, 0, [0; 3], [SIDE, SIDE, 1], out.handle, k as u64 * bytes, side * 4, bytes);
+        }
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(10)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+        // SAFETY: the GPU is done; two pictures.
+        let words = unsafe { std::slice::from_raw_parts(out.cpu as *const u32, 2 * (side * side) as usize) };
+        let (cleared, written) = words.split_at((side * side) as usize);
+        let wrong = |of: &[u32], is: u32| of.iter().filter(|&&w| w != is).count();
+        assert_eq!((wrong(cleared, 0xff00_ff00), wrong(written, 0xffff_0000)), (0, 0), "round {round}: texels of another colour");
+    }
+    for h in [textures[0].handle, textures[1].handle, out.handle] {
+        m.release(h);
+    }
+}
+
+/// mac (`VICTORY_METAL_WAKE=1`, with `VICTORY_METAL4_CMD=1`): submissions begun after pauses of 10 ms send the small
+/// kernel before their own work, which draws as it should, with no error; without the two switches none is sent or counted. (Other
+/// tests of the process may keep the GPU at work in a pause, so some of the calls may find it so.)
+#[test]
+fn a_call_after_a_pause_sends_a_small_kernel_before_its_own_work() {
+    let Some(m) = bridge("a_call_after_a_pause_sends_a_small_kernel_before_its_own_work") else { return };
+    let on = |name: &str| std::env::var(name).is_ok_and(|v| !v.is_empty() && v != "0");
+    // Of `VICTORY_METAL_AB=wake` half A, which a run begins with, sends none.
+    let asked = on("VICTORY_METAL_WAKE") && on("VICTORY_METAL4_CMD") && std::env::var("VICTORY_METAL_AB").as_deref() != Ok("wake");
+    let counts = || {
+        let mut a = bridge::OrderTestArgs { op: 10, ..Default::default() };
+        // SAFETY: the entry's struct.
+        unsafe { m.bridge.call(Call::OrderTest, &mut a) };
+        a.e
+    };
+    const SIDE: u32 = 64;
+    const ROUNDS: u64 = 40;
+    let side = u64::from(SIDE);
+    let bytes = side * side * 4;
+    let target = m.texture(TextureArgs { kind: 2, format: 70, width: side, height: side, usage: 1 | 4, storage: 2, ..Default::default() }).expect("target");
+    let out = m.new_buffer(bytes as usize).expect("readback");
+    let before = counts();
+    for round in 0..ROUNDS {
+        std::thread::sleep(Duration::from_millis(10));
+        m.wake_soon();
+        let red = round % 2 == 0;
+        let mut s = Stream::default();
+        let attachment = stream::Attachment { texture: target.handle, load: 1, ..Default::default() };
+        s.pass(&[(attachment, if red { [1.0, 0.0, 0.0, 1.0] } else { [0.0, 1.0, 0.0, 1.0] })], None, None, (SIDE, SIDE), 1, 1);
+        s.end_pass();
+        s.barrier();
+        s.download(target.handle, 0, 0, [0; 3], [SIDE, SIDE, 1], out.handle, 0, side * 4, bytes);
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(10)) >= serial, "serial {serial} did not come");
+        // SAFETY: the GPU is done with it.
+        let texels = unsafe { std::slice::from_raw_parts(out.cpu as *const u32, (side * side) as usize) };
+        assert!(texels.iter().all(|&w| w == if red { 0xff00_00ff } else { 0xff00_ff00 }), "round {round}: the picture");
+    }
+    std::thread::sleep(Duration::from_millis(10));
+    let now = counts();
+    let [sent, paused, begun, calls] = std::array::from_fn(|i| now[i] - before[i]);
+    if asked {
+        assert_eq!(now[4], 1, "it is on, and none of the small ones failed");
+        assert!(sent > 0 && sent <= paused, "{sent} sent, {paused} submissions begun after a pause");
+        assert!(begun > 0, "the GPU's beginning is told");
+        assert!(calls >= ROUNDS, "{calls} calls");
+    } else if !on("VICTORY_METAL_WAKE") || !on("VICTORY_METAL4_CMD") {
+        assert_eq!(now, [0; 5], "off: nothing is sent or counted");
+    }
+    assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+    for h in [target.handle, out.handle] {
+        m.release(h);
+    }
+}
+
+/// mac (`VICTORY_METAL4_EARLY=1`): a command buffer whose first part was sent and whose rest cannot be: what was sent has
+/// run, its serial comes all the same, and the next one, on Metal 3 by then, draws as it should. Alone, for Metal 4 is left
+/// by it, with `VICTORY_METAL4_CMD=1 VICTORY_METAL4_EARLY=1 VICTORY_METAL4_EARLY_US=0`. (That the cuts change nothing else:
+/// the whole suite with those three.)
+#[test]
+#[ignore = "leaves Metal 4 for the rest of the process; alone, with VICTORY_METAL4_CMD=1 VICTORY_METAL4_EARLY=1 VICTORY_METAL4_EARLY_US=0"]
+fn the_serial_of_a_command_buffer_sent_in_part_comes_without_its_rest() {
+    let name = "the_serial_of_a_command_buffer_sent_in_part_comes_without_its_rest";
+    let Some(m) = bridge(name) else { return };
+    for (key, value) in [("VICTORY_METAL4_CMD", "1"), ("VICTORY_METAL4_EARLY", "1"), ("VICTORY_METAL4_EARLY_US", "0")] {
+        assert_eq!(std::env::var(key).as_deref(), Ok(value), "{key}");
+    }
+    const RGBA8_UNORM: u64 = 70;
+    const SIDE: u32 = 256;
+    let side = u64::from(SIDE);
+    let bytes = side * side * 4;
+    let textures = [(); 2].map(|_| {
+        m.texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: side, height: side, usage: 1 | 4, storage: 2, ..Default::default() })
+            .expect("target")
+    });
+    let out = m.new_buffer(2 * bytes as usize).expect("readback");
+    let counts = || {
+        let mut a = bridge::OrderTestArgs { op: 3, ..Default::default() };
+        // SAFETY: the entry's struct.
+        unsafe { m.bridge.call(Call::OrderTest, &mut a) };
+        (a.e[0], a.e[1])
+    };
+    let clears = |s: &mut Stream, colour: [f32; 4]| {
+        for t in &textures {
+            let attachment = stream::Attachment { texture: t.handle, load: 1, ..Default::default() };
+            s.pass(&[(attachment, colour)], None, None, (SIDE, SIDE), 1, 1);
+            s.end_pass();
+        }
+    };
+    let read = |s: &mut Stream| {
+        s.barrier();
+        for (k, t) in textures.iter().enumerate() {
+            s.download(t.handle, 0, 0, [0; 3], [SIDE, SIDE, 1], out.handle, k as u64 * bytes, side * 4, bytes);
+        }
+    };
+    let over = |serial: u64| assert!(m.wait(serial, Duration::from_secs(10)) >= serial, "serial {serial} did not come");
+    // SAFETY: the GPU is done when this is called; two pictures.
+    let texels = || unsafe { std::slice::from_raw_parts(out.cpu as *const u32, 2 * (side * side) as usize) };
+    let all = |of: &[u32], is: u32| of.iter().all(|&w| w == is);
+
+    // Whole: cut before its second pass, and nothing is lost.
+    let mut s = Stream::default();
+    clears(&mut s, [1.0, 0.0, 0.0, 1.0]);
+    read(&mut s);
+    over(m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}")));
+    assert!(all(texels(), 0xff00_00ff), "red in both");
+    assert_eq!(counts(), (1, 0), "one cut, no tail left out");
+
+    // A pipeline set outside of a pass is what `submit` stops at: here behind the second pass, so behind a cut.
+    let mut s = Stream::default();
+    clears(&mut s, [0.0, 1.0, 0.0, 1.0]);
+    s.render_pipeline(1, 0);
+    let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("a part of it was sent, so it has a serial: stopped at word {bad}"));
+    over(serial);
+    assert_eq!(counts(), (2, 1), "cut once more, and its tail left out");
+
+    // On Metal 3 now. The first part's green is there, the tail's is not: the red from before.
+    let mut s = Stream::default();
+    read(&mut s);
+    over(m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}")));
+    let (first, second) = texels().split_at((side * side) as usize);
+    assert!(all(first, 0xff00_ff00), "what was sent has run");
+    assert!(all(second, 0xff00_00ff), "what was not has not");
+    let mut s = Stream::default();
+    clears(&mut s, [0.0, 0.0, 1.0, 1.0]);
+    read(&mut s);
+    over(m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}")));
+    assert!(all(texels(), 0xffff_0000), "blue in both");
+    assert_eq!(counts(), (2, 1), "no cuts on Metal 3");
+    assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+    for h in [textures[0].handle, textures[1].handle, out.handle] {
+        m.release(h);
+    }
+}
+
+/// mac (`VICTORY_METAL_VERTEX_EARLY=1`): a pass of clears alone is not let go
+/// where the pass after it goes on in its encoder
+/// (`VICTORY_METAL_MERGE_PASSES=1`): that one's vertices read what the kernels
+/// before both wrote. Without merging they wait for the kernels by
+/// themselves, but for `VICTORY_METAL_RR_FRAG_WAIT=1` and `2`, which never
+/// kept that order. (The bridge holds such a pass whether it merges or not.)
+#[cfg(victory_dxc_metal)]
+#[test]
+fn vertices_behind_a_pass_of_clears_alone_read_what_the_kernels_before_it_wrote() {
+    vertices_behind_clears_read_the_kernels("vertices_behind_a_pass_of_clears_alone_read_what_the_kernels_before_it_wrote", true);
+}
+
+/// mac (`VICTORY_METAL_VERTEX_EARLY=1`): the same with a target of its own for
+/// the pass that reads. The pass of clears is let go, and at
+/// `VICTORY_METAL_RR_FRAG_WAIT=3` nothing but the geometry's own fence holds
+/// the vertices behind it. (`1` and `2` never kept that order.) The bridge
+/// says "the first pass is let go" once a process: run by itself without that
+/// line, this tried nothing new.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn vertices_behind_clears_of_another_target_read_what_the_kernels_before_them_wrote() {
+    vertices_behind_clears_read_the_kernels("vertices_behind_clears_of_another_target_read_what_the_kernels_before_them_wrote", false);
+}
+
+/// Kernels that write a buffer, a pass of clears alone, and a pass whose
+/// vertices read the buffer: on the `same` target or on one of its own.
+#[cfg(victory_dxc_metal)]
+fn vertices_behind_clears_read_the_kernels(name: &str, same: bool) {
+    use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    const VS_READ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-barrier-vs-read.dxil"));
+    const NONE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-barrier-none.dxil"));
+    let Some(m) = bridge(name) else { return };
+    let env = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string());
+    let merges = matches!(env("VICTORY_METAL_MERGE_PASSES").as_deref(), Some("1" | "2"));
+    let lost = !(same && merges) && matches!(env("VICTORY_METAL_RR_FRAG_WAIT").as_deref(), Some("1" | "2"));
+    println!(
+        "{name}: VICTORY_METAL_VERTEX_EARLY {:?}, VICTORY_METAL_RR_FRAG_WAIT {:?}, passes merged {merges}",
+        env("VICTORY_METAL_VERTEX_EARLY"),
+        env("VICTORY_METAL_RR_FRAG_WAIT")
+    );
+    let layout = RootLayout {
+        params: vec![
+            Param { kind: ParamKind::Uav, register: 0, space: 0, visibility: Visibility::All },
+            Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::All },
+        ],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    const RGBA8_UNORM: u64 = 70;
+    let mut targets = RenderTargets { samples: 1, topology: 3, ..Default::default() };
+    targets.colors[0] = RGBA8_UNORM;
+    targets.blend[0] = blend_word(false, [1, 0, 0], [1, 0, 0], 15);
+    let vertex = with_root_signature(VS_READ, &layout.for_stage(Visibility::Vertex).serialize()).unwrap();
+    let pixel = with_root_signature(NONE, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+    let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[]) {
+        Ok(p) => p,
+        Err(e) if e.contains("VICTORY_MSC_LIB") => {
+            println!("SKIPPED {name}: {e}");
+            return;
+        }
+        Err(e) => panic!("pipeline: {e}"),
+    };
+    const SIDE: usize = 1024;
+    const ALL: usize = SIDE * SIDE;
+    let memory = Memory::new(ALL * 8);
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    let side = SIDE as u64;
+    let targets = [(); 2].map(|_| {
+        m.texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: side, height: side, usage: 1 | 4, storage: 0, ..Default::default() })
+            .expect("target")
+    });
+    let read = ALL / 3 * 3; // (A word a vertex, whole triangles.)
+    let mut wrong = 0;
+    const ROUNDS: u32 = 10;
+    for round in 1..=ROUNDS {
+        memory.words()[ALL..].fill(0);
+        let mut arguments = w.gpu.to_le_bytes().to_vec();
+        for k in [SIDE as u32, round * 1000, 400, 0] {
+            arguments.extend(k.to_le_bytes());
+        }
+        let mut s = Stream::default();
+        for before in (0..16).rev() {
+            s.clear_uav(0, w.handle, 0, ALL as u64, 1, [round * 1000 + before; 4]);
+        }
+        s.barrier();
+        for (target, load, draws) in [(&targets[0], 1, false), (&targets[usize::from(!same)], u8::from(!same), true)] {
+            let attachment = stream::Attachment { texture: target.handle, load, ..Default::default() };
+            s.pass(&[(attachment, [0.0; 4])], None, None, (SIDE as u32, SIDE as u32), 1, 1);
+            if draws {
+                s.render_pipeline(pipeline.handle, 0);
+                s.raster(0, 0, 0, [0.0; 3], 0);
+                s.viewports(&[[0.0, 0.0, SIDE as f32, SIDE as f32, 0.0, 1.0]]);
+                s.scissors(&[[0, 0, SIDE as u32, SIDE as u32]]);
+                s.args(stream::RenderStage::Vertex, (0, 0), &arguments);
+                s.args(stream::RenderStage::Fragment, (0, 0), &arguments);
+                s.draw(3, 0, read as u32, 1, 0);
+            }
+            s.end_pass();
+        }
+        let serial = m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        wrong += memory.words()[ALL..][..read].iter().filter(|&&v| v != round * 1000).count();
+    }
+    assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+    println!("{name}: {:.3} % read before they were written (the order known to be lost: {lost})", 100.0 * wrong as f64 / (read * ROUNDS as usize) as f64);
+    assert!(lost || wrong == 0, "{wrong} words read before they were written");
+    for h in [pipeline.handle, targets[0].handle, targets[1].handle, w.handle] {
+        m.release(h);
+    }
+}
+
 #[cfg(victory_dxc_metal)]
 #[test]
 fn a_vertex_and_pixel_pipeline_draws_with_its_own_root_signatures() {
@@ -3145,6 +4283,171 @@ fn a_small_pass_as_a_kernel_gives_the_passs_picture() {
 }
 
 #[cfg(victory_dxc_metal)]
+const SMALL_DOWN: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-small-down.dxil"));
+
+/// `VICTORY_METAL_SMALL_PASSES_DOWN`: the kernel gives the picture of the bloom's step down: RG11B10 from RG11B10 of about
+/// twice its side, as the title has them, five steps in a row, each from the one before. The source: noise, and as light that glows
+/// is, with texels at 0 and at the format's infinity. Told: how many texels differ and by how many steps of the
+/// format, at each step (each from what its own way made of the step before).
+///
+/// Against small-pass-test.hlsl's program, written as the title's works (its sum of the boxes is rounded otherwise): at most one step of the
+/// format, but in one texel of 100. `VICTORY_TEST_TITLE_DOWN=<98bd9f9ae5f9c7e3.dxil>`, a dump of our translation of the title's own:
+/// against that too, and there no more than one texel of 1000 may differ, by one step.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn a_step_down_as_a_kernel_gives_the_passs_picture() {
+    use victory_shader::emit::root::{Param, ParamKind, RootLayout, RootSampler, Visibility, with_root_signature};
+    use victory_shader::emit::StaticSampler;
+    let name = "a_step_down_as_a_kernel_gives_the_passs_picture";
+    let Some(m) = bridge(name) else { return };
+    if std::env::var("VICTORY_METAL_MSC_FLAGS").ok().and_then(|v| u64::from_str_radix(v.trim_start_matches("0x"), 16).ok()).is_none_or(|f| f & 0x200 != 0) {
+        println!("SKIPPED {name}: the converter reads 2D textures as arrays (VICTORY_METAL_MSC_FLAGS=0x487 does not)");
+        return;
+    }
+    assert!(m.small_pass_ready(2), "the bridge did not make the kernel");
+    const RG11B10_FLOAT: u64 = 92;
+    const SIZES: [(u32, u32); 6] = [(240, 135), (120, 67), (60, 33), (30, 16), (15, 8), (7, 4)];
+    let plain = RootLayout {
+        params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::Pixel }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    // (The title's sampler, by the log of a run: linear, clamped, levels up to 12.)
+    let clamped = StaticSampler { filter: 0x15, address: [3; 3], mip_lod_bias: 0.0, max_anisotropy: 1, comparison: 1, border: 0, min_lod: 0.0, max_lod: 12.0 };
+    let titles = RootLayout {
+        params: vec![Param { kind: ParamKind::Constants { dwords: 12 }, register: 0, space: 0, visibility: Visibility::Pixel }],
+        samplers: vec![RootSampler { sampler: clamped, filter: 0x15, register: 0, space: 0, visibility: Visibility::Pixel }],
+        flags: RootLayout::flags_for(false),
+    };
+    let dump = std::env::var("VICTORY_TEST_TITLE_DOWN").ok().filter(|v| !v.is_empty()).map(|path| std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}")));
+    let mut programs = vec![(false, SMALL_DOWN.to_vec(), &plain)];
+    match dump {
+        Some(dump) => programs.push((true, dump, &titles)),
+        None => println!("{name}: SKIPPED the title's own program: VICTORY_TEST_TITLE_DOWN is not set"),
+    }
+    // The heap: the texture at slot 2, the constants at 3; the static samplers' table behind it.
+    const CONSTANTS: usize = 0x2000;
+    const TABLE: usize = 0x3000;
+    let (memory, samplers) = (Memory::new(1 << 16), Memory::new(1 << 16));
+    let (w, ws) = (m.wrap(memory.at, memory.len).unwrap(), m.wrap(samplers.at, samplers.len).unwrap());
+    let float = |at: usize, v: f32| memory.bytes()[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let put = |at: *mut u8, slot: usize, entry: Entry| {
+        // SAFETY: inside the test's own memory, 24 bytes a slot; the GPU is idle.
+        unsafe { at.cast::<Entry>().add(slot).write_unaligned(entry) }
+    };
+    let sampler = m
+        .sampler(SamplerArgs { min: 1, mag: 1, mip: 2, u: 0, v: 0, w: 0, lod_max: u64::from(12f32.to_bits()), normalized: 1, ..Default::default() })
+        .expect("sampler");
+    let entry = Entry { gpu: sampler.resource_id, view: 0, metadata: 0 };
+    put(samplers.at, 0, entry);
+    put(memory.at.wrapping_add(TABLE), 0, entry);
+    // (Shared, all of them: the test reads and fills them on the CPU, and a private one has no memory to read there.)
+    let texture = |size: (u32, u32)| {
+        m.texture(TextureArgs { kind: 2, format: RG11B10_FLOAT, width: size.0.into(), height: size.1.into(), usage: 1 | 2 | 4, storage: 0, ..Default::default() }).expect("a texture")
+    };
+    let mut seed = 0x9e37_79b9u32;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let run = |s: &mut Stream| {
+        let serial = m.submit(s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+        assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+        assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+    };
+    let texels = |handle, (width, height): (u32, u32)| {
+        let mut out = vec![0u8; (width * height * 4) as usize];
+        m.texture_region(handle, false, (width, height), out.as_mut_ptr(), width as usize * 4);
+        out.chunks(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())).collect::<Vec<u32>>()
+    };
+    let mut made = vec![w.handle, ws.handle, sampler.handle];
+    let vertex = |layout: &RootLayout| with_root_signature(SMALL_VS, &layout.for_stage(Visibility::Vertex).serialize()).unwrap();
+    for (own, program, layout) in &programs {
+        let pixel = with_root_signature(program, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+        let mut targets = RenderTargets { samples: 1, topology: 3, ..Default::default() };
+        targets.colors[0] = RG11B10_FLOAT;
+        targets.blend[0] = blend_word(false, [1, 0, 0], [1, 0, 0], 15);
+        let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex(layout)), Some(&pixel), &targets, &[]) {
+            Ok(p) => p,
+            Err(e) if e.contains("VICTORY_MSC_LIB") => {
+                println!("SKIPPED {name}: {e}");
+                return;
+            }
+            Err(e) => panic!("pipeline: {e}"),
+        };
+        made.push(pipeline.handle);
+        for (picture, weigh, tint) in [("noise", 1.0f32, [1.0f32; 3]), ("light", 1.0, [0.8, 1.1, 0.37]), ("light", 0.0, [1.0; 3]), ("infinities", 1.0, [1.0; 3])] {
+            let mut texel = || {
+                let r = next();
+                let field = |bits: u32, low: u32, high: u32, r: u32| (low + r % (high - low)) << (bits - 5) | r >> 7 & ((1 << (bits - 5)) - 1);
+                // (Exponents: noise a quarter to 2; light nearly black, one texel of 32 at 16 to 512.)
+                let (low, high) = match picture {
+                    "noise" => (13, 16),
+                    _ if next() % 32 == 0 => (19, 24),
+                    _ => (7, 10),
+                };
+                match (picture, next() % 64) {
+                    ("infinities", 0) => 31 << 6 | 31 << 17 | 31 << 27,
+                    (_, 1) => 0,
+                    _ => field(11, low, high, r) | field(11, low, high, next()) << 11 | field(10, low, high, next()) << 22,
+                }
+            };
+            let mut first: Vec<u32> = (0..SIZES[0].0 * SIZES[0].1).map(|_| texel()).collect();
+            let source = texture(SIZES[0]);
+            m.texture_level(source.handle, 0, SIZES[0], first.as_mut_ptr().cast(), SIZES[0].0 as usize * 4);
+            let (mut drawn_from, mut written_from) = (source, source);
+            made.push(source.handle);
+            for (step, size) in SIZES.into_iter().enumerate().skip(1) {
+                let from = SIZES[step - 1];
+                for (i, v) in [tint[0], tint[1], tint[2], 1.0, 1.0 / from.0 as f32, 1.0 / from.1 as f32, 0.0, weigh].into_iter().enumerate() {
+                    float(CONSTANTS + 4 * i, v);
+                }
+                put(memory.at, 3, Entry { gpu: w.gpu + CONSTANTS as u64, view: 0, metadata: 32 });
+                let (drawn, written) = (texture(size), texture(size));
+                made.extend([drawn.handle, written.handle]);
+                put(memory.at, 2, Entry { gpu: 0, view: drawn_from.resource_id, metadata: 0 });
+                let mut arguments: Vec<u8> = Vec::new();
+                if *own {
+                    let words: [u32; 12] = std::array::from_fn(|i| if i == 9 { 32 } else { 0 });
+                    arguments.extend(words.iter().flat_map(|v| v.to_le_bytes()));
+                    arguments.extend((w.gpu + TABLE as u64).to_le_bytes());
+                } else {
+                    arguments.extend([0u32, 2, 3, 0].iter().flat_map(|v| v.to_le_bytes()));
+                }
+                let mut s = Stream::default();
+                s.pass(&[(stream::Attachment { texture: drawn.handle, load: 1, ..Default::default() }, [0.0; 4])], None, None, size, 1, 1);
+                s.render_pipeline(pipeline.handle, 0);
+                s.raster(0, 0, 0, [0.0; 3], 0);
+                s.viewports(&[[0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, 1.0]]);
+                s.scissors(&[[0, 0, size.0, size.1]]);
+                s.args(stream::RenderStage::Fragment, (w.handle, ws.handle), &arguments);
+                s.draw(3, 0, 3, 1, 0);
+                s.end_pass();
+                run(&mut s);
+                put(memory.at, 2, Entry { gpu: 0, view: written_from.resource_id, metadata: 0 });
+                let mut s = Stream::default();
+                s.small_pass(2, w.handle, w.gpu + TABLE as u64, 32, written.handle, size);
+                run(&mut s);
+                let (want, got) = (texels(drawn.handle, size), texels(written.handle, size));
+                let fields = |v: u32| [v & 0x7ff, v >> 11 & 0x7ff, v >> 22];
+                let steps: Vec<u32> = want.iter().zip(&got).map(|(a, b)| fields(*a).iter().zip(fields(*b)).map(|(a, b)| a.abs_diff(b)).max().unwrap()).collect();
+                let (n, over, most) = (steps.iter().filter(|&&d| d > 0).count(), steps.iter().filter(|&&d| d > 1).count(), steps.iter().max().unwrap());
+                let who = if *own { "the title's program" } else { "the test's program" };
+                println!("{name}: {who}, {picture}, weight {weigh}, step {step} to {}x{}: {n} of {} texels differ, {over} by over 1, by {most} at most", size.0, size.1, steps.len());
+                assert!(want.iter().any(|t| *t != 0), "{name}: the pass drew nothing");
+                assert!(over == 0 && (!*own || n * 1000 <= steps.len()), "{name}: {who}, {picture}, step {step}: {n} texels, {over} over 1, by {most}");
+                (drawn_from, written_from) = (drawn, written);
+            }
+        }
+    }
+    for h in made {
+        m.release(h);
+    }
+}
+
+#[cfg(victory_dxc_metal)]
 const DRAW_DUAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-dual.dxil"));
 
 /// Dual-source blending (D3D12's SRC1 factors): the target takes the first
@@ -3612,8 +4915,9 @@ fn title_memory_is_read_and_written_through_the_page_table() {
         }
         Err(e) => panic!("pipeline: {e}"),
     };
-    let (read, written, never) = (Memory::new(1 << 20), Memory::new(1 << 16), Memory::new(1 << 16));
-    // (Where no other test left a name: one over its place, and the reads there find its own words.)
+    // (Where no other test left a name: one over `uncovered`, and the reads there find its own words. Nor a wrap: one of the
+    // same place and length stays as it is, and is of the memory that was there before.)
+    let (read, written, never) = (Memory::apart(1 << 20), Memory::apart(1 << 16), Memory::apart(1 << 16));
     let uncovered = Memory::apart(1 << 16);
     for (k, w) in read.words().iter_mut().enumerate() {
         *w = 1000 + k as u32;
@@ -3644,7 +4948,13 @@ fn title_memory_is_read_and_written_through_the_page_table() {
     let from = read.at as u64 + 0x1_0000 - 0x80;
     run(from, written.at as u64);
     for (i, &w) in written.words()[..64].iter().enumerate() {
-        assert_eq!(w, 1000 + (0x1_0000 - 0x80) / 4 + i as u32 + 1, "dword {i} read through the table");
+        assert_eq!(
+            w,
+            1000 + (0x1_0000 - 0x80) / 4 + i as u32 + 1,
+            "dword {i} read through the table; read: {}; written: {}",
+            pages::tests_page_says(from),
+            pages::tests_page_says(written.at as u64)
+        );
     }
     run(never.at as u64, written.at as u64 + 0x100);
     let out = &written.words()[0x40..0x80];
@@ -5623,6 +6933,77 @@ fn a_hold_the_display_cuts_short_is_made_longer_by_as_much() {
     assert!((next(0.120, 0.003) - (0.8 * 0.004 + 0.2 * 0.035)).abs() < 1e-9, "35 ms at most");
 }
 
+/// mac (`VICTORY_FRAMEGEN_GRID=1`): on a display that shows pictures at half
+/// refreshes the hold is counted in them once that is seen, and the title's
+/// frame stands at no frame time farther off the middle of its pair than
+/// before; on one that shows them at whole refreshes alone (120 and 60 Hz)
+/// every hold stays as it was. (The displays are played here, with the
+/// bridge's own `fg_hold`, `fg_grid_next` and `fg_grid_fine`.)
+#[test]
+fn a_hold_is_counted_in_half_refreshes_where_the_display_shows_them() {
+    let Some(m) = bridge("a_hold_is_counted_in_half_refreshes_where_the_display_shows_them") else { return };
+    let ask = |mut a: bridge::FgPaceTestArgs| {
+        // SAFETY: the entry's struct.
+        unsafe { m.bridge.call(Call::FgPaceTest, &mut a) };
+        a
+    };
+    let args = bridge::FgPaceTestArgs::default;
+    // How long the generated picture of each pair stands (s), and whether half refreshes are counted in at the end.
+    // `shows`: the times the display changes pictures at, `late`: every so many-th pair is one of them later.
+    let play = |frame: f64, refresh: f64, shows: f64, late: usize, set: bool| {
+        let (mut share, mut fine, mut stood) = (0.0, 0, Vec::new());
+        for i in 1..=300 {
+            let step = if fine != 0 { refresh * 0.5 } else { refresh };
+            let hold = ask(bridge::FgPaceTestArgs { dt: frame, step, share: 1.0, ..args() }).hold;
+            let came = ((hold / shows - 1e-6).ceil() + f64::from(u8::from(i % late == 0))) * shows;
+            stood.push(came);
+            if set {
+                let a = ask(bridge::FgPaceTestArgs { step: refresh, base: hold, came, grid_was: share, fine_was: fine, ..args() });
+                (share, fine) = (a.grid, a.fine);
+            }
+        }
+        (stood.split_off(200), fine != 0)
+    };
+    const NEVER: usize = usize::MAX;
+    let refresh = 1.0 / 120.0;
+    let off = |stood: &[f64], frame: f64| stood.iter().map(|s| (s - frame * 0.5).abs()).sum::<f64>() / stood.len() as f64;
+    let mut better = 0;
+    for tenths in 210..=600 {
+        let frame = f64::from(tenths) * 1e-4;
+        for late in [NEVER, 5] {
+            let (before, _) = play(frame, refresh, refresh * 0.5, late, false);
+            let (now, fine) = play(frame, refresh, refresh * 0.5, late, true);
+            assert!(fine, "{frame}: half refreshes are not seen");
+            if late == NEVER {
+                let (before, now) = (off(&before, frame), off(&now, frame));
+                assert!(now <= before + 1e-9, "{frame}: {now} s off the middle, {before} before");
+                assert!(now <= refresh * 0.25 + 1e-9, "{frame}: {now} s off the middle");
+                better += u32::from(now + 1e-3 < before);
+            }
+        }
+        // Whole refreshes alone: nothing changes, late pairs or none.
+        for refresh in [1.0 / 120.0, 1.0 / 60.0] {
+            for late in [NEVER, 5] {
+                let (now, fine) = play(frame, refresh, refresh, late, true);
+                assert!(!fine, "{frame} at {refresh}: half refreshes are seen");
+                assert_eq!(now, play(frame, refresh, refresh, late, false).0, "{frame} at {refresh}");
+            }
+        }
+    }
+    assert!(better > 100, "{better} of 391 frame times are nearer the middle by a millisecond or more");
+    let us = |stood: &[f64]| (stood[0] * 1e6).round() as u64;
+    // The two of the owner's drives: frames of 39 ms, and of 45.
+    assert_eq!(us(&play(0.039, refresh, refresh * 0.5, NEVER, false).0), 12_500, "the control");
+    assert_eq!(us(&play(0.039, refresh, refresh * 0.5, NEVER, true).0), 20_833);
+    assert_eq!([false, true].map(|set| us(&play(0.045, refresh, refresh * 0.5, NEVER, set).0)), [20_833; 2]);
+    // Pairs that say nothing: a hold that ends within an even half, a time between two halves, one much later, none.
+    let next = |base: f64, came: f64| ask(bridge::FgPaceTestArgs { step: refresh, base, came, grid_was: 0.4, ..args() }).grid;
+    assert_eq!([next(0.0146, 0.0167), next(0.0125, 0.0146), next(0.0125, 0.0250), next(0.0, 0.0125)], [0.4; 4]);
+    // Once seen it is let go only when it is seen seldom; the other way about it takes the half.
+    let fine = |grid_was: f64, fine_was: u64| ask(bridge::FgPaceTestArgs { grid_was, fine_was, ..args() }).fine;
+    assert_eq!([fine(0.4, 0), fine(0.6, 0), fine(0.4, 1), fine(0.2, 1)], [0, 1, 1, 0]);
+}
+
 /// mac (`VICTORY_FRAMEGEN_JAM=1`): one long wait for a drawable changes
 /// nothing; waits that go on cut the hold and then stop the generator, which
 /// does not come back until half of the hold has.
@@ -5657,11 +7038,11 @@ fn a_hold_is_cut_while_no_drawable_is_free_and_comes_back_after() {
 }
 
 /// mac (`VICTORY_FRAMEGEN=mvfg`, `VICTORY_FRAMEGEN_MAX`): nothing is
-/// generated to frames of 2.4 refreshes of the display or shorter, so 30
+/// generated to frames of 1.9 refreshes of the display or shorter, so 30
 /// frames a second of the title's are doubled at 120 Hz (the one limit of 40
 /// ms for every display left them alone: whole windows of the owner's drive
-/// of 24 December), and once they were too short they must be a tenth longer
-/// than that before it begins again.
+/// of 24 December) and at 60 Hz (2.4 refreshes left them alone there), and
+/// once they were too short they must be of 1.98 before it begins again.
 #[test]
 fn frames_are_generated_as_far_as_the_display_can_show_them() {
     let Some(m) = bridge("frames_are_generated_as_far_as_the_display_can_show_them") else { return };
@@ -5672,23 +7053,25 @@ fn frames_are_generated_as_far_as_the_display_can_show_them() {
         ((a.least * 1e6).round() as u64, a.brief != 0)
     };
     for fps in [15.0, 24.0, 27.0, 30.0, 33.0, 40.0, 45.0] {
-        assert_eq!(ask(fps, 120.0, 0.0, false), (20_000, false), "{fps} at 120 Hz");
-        assert_eq!(ask(fps, 120.0, 0.0, true), (20_000, false), "{fps} at 120 Hz, after shorter ones");
+        assert_eq!(ask(fps, 120.0, 0.0, false), (15_833, false), "{fps} at 120 Hz");
+        assert_eq!(ask(fps, 120.0, 0.0, true), (15_833, false), "{fps} at 120 Hz, after shorter ones");
     }
-    assert_eq!(ask(51.0, 120.0, 0.0, false), (20_000, true));
-    // At 60 Hz and with 60 pictures a second asked for: 40 ms, as before.
-    assert_eq!(ask(24.0, 60.0, 0.0, false), (40_000, false));
-    assert_eq!(ask(30.0, 60.0, 0.0, false), (40_000, true));
-    assert_eq!(ask(30.0, 120.0, 60.0, false), (40_000, true));
-    assert_eq!(ask(30.0, 60.0, 240.0, false), (40_000, true), "no more than the display shows");
-    // Between the limit and a tenth over it (45.5 and 50 frames a second) what was stays.
-    assert_eq!(ask(48.0, 120.0, 0.0, false), (20_000, false));
-    assert_eq!(ask(48.0, 120.0, 0.0, true), (20_000, true));
+    assert_eq!(ask(64.0, 120.0, 0.0, false), (15_833, true));
+    // At 60 Hz and with 60 pictures a second asked for: up to 30 a second, after shorter ones too.
+    for (hz, most) in [(60.0, 0.0), (120.0, 60.0), (60.0, 240.0)] {
+        for fps in [24.0, 27.0, 30.0] {
+            assert_eq!([false, true].map(|was| ask(fps, hz, most, was)), [(31_667, false); 2], "{fps} at {hz} Hz, {most} asked for");
+        }
+        assert_eq!(ask(32.0, hz, most, false), (31_667, true), "{hz} Hz, {most} asked for: no more than the display shows");
+    }
+    // Between the limit and 1.98 refreshes (60.6 and 63.2 frames a second) what was stays.
+    assert_eq!(ask(62.0, 120.0, 0.0, false), (15_833, false));
+    assert_eq!(ask(62.0, 120.0, 0.0, true), (15_833, true));
     // No refresh known: as 60 Hz.
     let mut a = bridge::FgPaceTestArgs { dt: 0.05, ..Default::default() };
     // SAFETY: the entry's struct.
     unsafe { m.bridge.call(Call::FgPaceTest, &mut a) };
-    assert_eq!(((a.least * 1e6).round() as u64, a.brief), (40_000, 0));
+    assert_eq!(((a.least * 1e6).round() as u64, a.brief), (31_667, 0));
 }
 
 /// The frame the generator makes, and that and the newer one as shown.
@@ -5741,6 +7124,164 @@ fn fg_frame_asked(m: &Metal, [w, h]: [usize; 2], window: usize, pq: bool, a: &[u
     unsafe { m.bridge.call(Call::FgFrameTest, &mut args) };
     assert_eq!(args.ok, 2, "0: the passes did not build; 1: nothing was generated");
     f
+}
+
+/// 12 frames in a row through the frame generator in the game's sizes and formats, for a comparison of the paths (Metal 3;
+/// `VICTORY_METAL4_CMD=1` with `VICTORY_METAL4_FG=0`; and without): an HDR10 picture of 1920x1080, a reversed depth and
+/// vectors in half floats of 1280x720, jitter; the background moves by 6 pixels a frame each way and a thing before it by
+/// 12 the other way. The last frame made has to lie half-way: nearer to the background moved by 3 than to either frame's.
+/// Every copy, frame made and picture shown has to go the way the switches ask for, or the test fails.
+/// `VICTORY_TEST_GENERATED_TO=<prefix>`: the last frame made, and as the window shows it with the interface over it, into
+/// `<prefix>-mvfg-made`, `-mvfg-shown`, `-metalfx-made`, `-metalfx-shown`, words of ten bits a channel.
+/// `VICTORY_TEST_GENERATED_LIKE=<prefix>`: such files, to which they are compared; nothing is asserted of that.
+fn generated_in_a_row(name: &str, mfx: bool) {
+    let Some(m) = bridge(name) else { return };
+    const FRAMES: usize = 12;
+    const OUT: (usize, usize) = (1920, 1080);
+    const IN: (usize, usize) = (1280, 720);
+    // Blocks of 7x5 pixels of noise, and a little on each pixel; between a third and two thirds of the codes.
+    let noise = |x: usize, y: usize, k: u32| {
+        let mut h = (x as u32).wrapping_mul(0x9e37_79b1) ^ (y as u32).wrapping_mul(0x85eb_ca77) ^ k.wrapping_mul(0xc2b2_ae3d);
+        h = (h ^ h >> 15).wrapping_mul(0x2c1b_3c6d);
+        h = (h ^ h >> 12).wrapping_mul(0x297a_2d39);
+        h ^ h >> 15
+    };
+    let ground = |x: usize, y: usize| {
+        let one = |k: u32| 340 + noise(x / 7, y / 5, k) % 340 + noise(x, y, k + 3) % 8;
+        one(0) | one(1) << 10 | one(2) << 20 | 3 << 30
+    };
+    // The thing, in the render's pixels: from x to x + 200 and y 200 to 420, 8 to the right a frame.
+    let thing = |n: usize, x: usize, y: usize| (300 + 8 * n..500 + 8 * n).contains(&x) && (200..420).contains(&y);
+    let mut pictures = Vec::with_capacity(FRAMES * OUT.0 * OUT.1);
+    let mut depth: Vec<f32> = Vec::with_capacity(FRAMES * IN.0 * IN.1);
+    let mut motion: Vec<u32> = Vec::with_capacity(FRAMES * IN.0 * IN.1);
+    for n in 0..FRAMES {
+        for y in 0..OUT.1 {
+            // (What is seen goes left and up; the thing's own light goes with it.)
+            pictures.extend((0..OUT.0).map(|x| match thing(n, x * 2 / 3, y * 2 / 3) {
+                true => 700 | (200 + ((x - 12 * n) / 16 % 2 * 80) as u32) << 10 | 150 << 20 | 3 << 30,
+                false => ground(x + 6 * n, y + 6 * n),
+            }));
+        }
+        for y in 0..IN.1 {
+            for x in 0..IN.0 {
+                let on = thing(n, x, y);
+                depth.push(if on { 0.3 } else { 0.004 });
+                // Where the pixel was, in the render's pixels, half floats: 4 and 4; of the thing -8 and 0.
+                motion.push(if on { 0x0000_c800 } else { 0x4400_4400 });
+            }
+        }
+    }
+    let radical = |mut i: usize, base: usize| {
+        let (mut f, mut r) = (1.0f32, 0.0f32);
+        while i > 0 {
+            f /= base as f32;
+            r += f * (i % base) as f32;
+            i /= base;
+        }
+        r
+    };
+    let jitter: Vec<f32> = (0..FRAMES).flat_map(|n| [radical(n % 18 + 1, 2) - 0.5, radical(n % 18 + 1, 3) - 0.5]).collect();
+    // The interface: a half-clear band and white squares.
+    let ui: Vec<u32> = (0..OUT.0 * OUT.1)
+        .map(|i| match (i % OUT.0, i / OUT.0) {
+            (x, y) if y > 900 && x < 600 => if (x / 20 + y / 20) % 2 == 0 { 0xffff_ffff } else { 0x8000_0000 },
+            _ => 0,
+        })
+        .collect();
+    let mut made = vec![0u32; OUT.0 * OUT.1];
+    let (mut shown, mut own) = (made.clone(), made.clone());
+    let mut args = bridge::FgFrameTestArgs {
+        w: OUT.0 as u64,
+        h: OUT.1 as u64,
+        pq: 1,
+        a: pictures.as_ptr() as u64,
+        ui: ui.as_ptr() as u64,
+        out: made.as_mut_ptr() as u64,
+        shown: shown.as_mut_ptr() as u64,
+        shown_own: own.as_mut_ptr() as u64,
+        frames: FRAMES as u64,
+        rw: IN.0 as u64,
+        rh: IN.1 as u64,
+        depth: depth.as_ptr() as u64,
+        motion: motion.as_ptr() as u64,
+        jitter: jitter.as_ptr() as u64,
+        mfx: u64::from(mfx),
+        ..Default::default()
+    };
+    // SAFETY: the entry's struct; the pictures and what goes with them are of the sizes it names and outlive the call.
+    unsafe { m.bridge.call(Call::FgFrameTest, &mut args) };
+    assert_eq!(args.ok, 2, "{name}: 0: the passes did not build; 1: a frame was not made (no generator within 90 s?); ways {:?}", args.ways);
+    let on = |name: &str, otherwise: bool| std::env::var(name).ok().filter(|v| !v.is_empty()).map_or(otherwise, |v| v != "0");
+    let four = on("VICTORY_METAL4_CMD", false);
+    let (makes, shows) = (four && on("VICTORY_METAL4_FG", true), four && on("VICTORY_METAL4_PRESENT", true));
+    let by = |four: bool, n: u64| if four { [0, n] } else { [n, 0] };
+    let frames = FRAMES as u64;
+    let want = [by(makes, frames), by(makes, frames - u64::from(!mfx)), by(shows, 2)].concat();
+    println!("{name}: by the Metal 3 queue and by Metal 4's: copies {:?}, frames made {:?}, pictures {:?}", &args.ways[..2], &args.ways[2..4], &args.ways[4..]);
+    assert_eq!(args.ways[..], want[..], "{name}: copies, frames made, pictures, each by the Metal 3 queue and by Metal 4's");
+    // Right of the thing and below it, clear of the edges: the background alone.
+    let codes = |v: u32| [v & 0x3ff, v >> 10 & 0x3ff, v >> 20 & 0x3ff];
+    let off = |moved: usize| -> u64 {
+        let mut sum = 0;
+        for y in 700..1000 {
+            for x in 100..1800 {
+                let (a, b) = (codes(made[y * OUT.0 + x]), codes(ground(x + moved, y + moved)));
+                sum += (0..3).map(|k| u64::from(a[k].abs_diff(b[k]))).sum::<u64>();
+            }
+        }
+        sum
+    };
+    let last = 6 * (FRAMES - 1);
+    let (before, middle, after) = (off(last - 6), off(last - 3), off(last));
+    let mean = |sum: u64| sum as f64 / (300.0 * 1700.0 * 3.0);
+    println!("{name}: codes off the background: half-way {:.2}, of the frame before {:.2}, of the frame {:.2}", mean(middle), mean(before), mean(after));
+    assert!(middle < before && middle < after, "{name}: the frame made does not lie half-way");
+    let kind = if mfx { "metalfx" } else { "mvfg" };
+    for (what, picture) in [("made", &made), ("shown", &shown)] {
+        let bytes: Vec<u8> = picture.iter().flat_map(|v| v.to_le_bytes()).collect();
+        if let Ok(to) = std::env::var("VICTORY_TEST_GENERATED_TO") {
+            let path = format!("{to}-{kind}-{what}");
+            std::fs::write(&path, &bytes).unwrap_or_else(|e| panic!("{path}: {e}"));
+            println!("{name}: {path} is written");
+        }
+        if let Ok(like) = std::env::var("VICTORY_TEST_GENERATED_LIKE") {
+            let path = format!("{like}-{kind}-{what}");
+            let other = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            assert_eq!(other.len(), bytes.len(), "{path}: another size");
+            let (mut differ, mut over, mut most, mut place, mut sum) = (0usize, 0usize, 0u32, 0usize, 0u64);
+            for (i, (&a, b)) in picture.iter().zip(other.chunks_exact(4)).enumerate() {
+                let (a, b) = (codes(a), codes(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+                let each = [0, 1, 2].map(|k| a[k].abs_diff(b[k]));
+                let worst = each[0].max(each[1]).max(each[2]);
+                differ += usize::from(worst > 0);
+                over += usize::from(worst > 1);
+                if worst > most {
+                    (most, place) = (worst, i);
+                }
+                sum += each.iter().map(|&d| u64::from(d)).sum::<u64>();
+            }
+            println!(
+                "{name}: against {path}: {differ} of {} points differ, {over} by over one code of 1,023, by {most} at most (at {},{}), by {:.5} on average",
+                picture.len(),
+                place % OUT.0,
+                place / OUT.0,
+                sum as f64 / (3 * picture.len()) as f64
+            );
+        }
+    }
+}
+
+/// See [`generated_in_a_row`]: `VICTORY_FRAMEGEN=mvfg`'s passes.
+#[test]
+fn frames_in_a_row_are_generated_on_the_path_asked_for() {
+    generated_in_a_row("frames_in_a_row_are_generated_on_the_path_asked_for", false);
+}
+
+/// See [`generated_in_a_row`]: MetalFX's frame interpolator (`VICTORY_FRAMEGEN=metalfx`).
+#[test]
+fn metalfx_interpolates_frames_in_a_row_on_the_path_asked_for() {
+    generated_in_a_row("metalfx_interpolates_frames_in_a_row_on_the_path_asked_for", true);
 }
 
 /// Red and blue changed about: a picture's ten bits a channel (red low) as the layer has them (blue low).
@@ -6309,5 +7850,266 @@ fn work_held_behind_a_title_store_runs_soon_with_no_call() {
             std::thread::sleep(Duration::from_micros(200));
         }
         wait_for_word(done, round);
+    }
+}
+
+/// One test of two chains at a time: whether there are two is the bridge's alone, for all that is submitted.
+#[cfg(victory_dxc_metal)]
+static CHAINS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// `VICTORY_METAL_AB=apart` in the shell's environment: the first half, where all is one chain.
+#[cfg(victory_dxc_metal)]
+fn one_chain_by_the_halves() -> bool {
+    std::env::var("VICTORY_METAL_AB").is_ok_and(|v| v == "apart") && !std::env::var("VICTORY_METAL_AB_FIRST").is_ok_and(|v| v == "b")
+}
+
+/// count-test.hlsl with a root view; `None` where it cannot be made.
+#[cfg(victory_dxc_metal)]
+fn count_pipeline(name: &str, m: &'static Metal) -> Option<ComputePipeline> {
+    use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    let layout = RootLayout {
+        params: vec![Param { kind: ParamKind::Uav, register: 0, space: 0, visibility: Visibility::All }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    match m.compute_pipeline(&with_root_signature(COUNT, &layout.serialize()).expect("container")) {
+        Ok(p) => Some(p),
+        Err(e) if e.contains("VICTORY_MSC_LIB") => {
+            println!("SKIPPED {name}: {e}");
+            None
+        }
+        Err(e) => panic!("pipeline: {e}"),
+    }
+}
+
+/// `VICTORY_METAL_COMPUTE_APART` (`metal::apart`): a long piece of compute in one command buffer, a short one of graphics
+/// in the next, a long one of graphics in the third. No serial is called finished before what it covers is, though nothing
+/// in the second waits for the first by the title; and the third's piece runs beside the first's: each is a row of small
+/// dispatches one behind another, which leave the GPU's cores idle, so the third ends one piece after it was handed over,
+/// and two pieces after the first was in one chain. (If the second buffer's closing wait held up the third, the time would
+/// be that of one chain.) Writing a piece's commands takes the processor more than half as long as running them: the third
+/// is handed over late, and the two times are nearer than one to two. The line drawn lies halfway between them.
+///
+/// The order of the serials is asserted; the times are not since 29 December 2026: what ran in the process before decides
+/// them, it is not known how (alone the pieces ran one behind the other in 6 runs of 6, right behind
+/// `behind_a_join_a_chain_reads_what_the_other_wrote` beside each other in 6 of 6). A run whose pieces did not run beside
+/// each other says CHAINS NOT BESIDE. Before the switch is taken up again the times are to be asserted again.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn two_chains_run_beside_each_other_and_serials_finish_in_order() {
+    let name = "two_chains_run_beside_each_other_and_serials_finish_in_order";
+    let Some(m) = bridge(name) else { return };
+    let Some(count) = count_pipeline(name, m) else { return };
+    let _alone = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    const PAGE: usize = 0x1_0000;
+    const LONG: u32 = 12_000;
+    let memory = Memory::new(4 * PAGE);
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    let row = |s: &mut Stream, page: usize, times: u32| {
+        for _ in 0..times {
+            s.dispatch(count.handle, count.threads, (0, 0), &(w.gpu + (page * PAGE) as u64).to_le_bytes(), [1, 1, 1]);
+            s.barrier();
+        }
+    };
+    let at = |page: usize| {
+        // SAFETY: the test's own memory; the GPU may be writing it.
+        unsafe { memory.at.add(page * PAGE).cast::<u32>().read_volatile() }
+    };
+    // The time of all three pieces, and when the first and the third were handed over; those two of chains `chains`.
+    let run = |chains: [u64; 2]| {
+        memory.words().fill(0);
+        let pieces = [(chains[0], 0, LONG), (1, 1, 1), (chains[1], 2, LONG)];
+        let (mut serials, mut handed) = (Vec::new(), Vec::new());
+        let started = Instant::now();
+        for (chain, page, times) in pieces {
+            let mut s = Stream::default();
+            s.chain(chain, false);
+            row(&mut s, page, times);
+            serials.push((m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}")), page, times));
+            handed.push(started.elapsed().as_secs_f64() * 1e3);
+        }
+        for &(serial, ..) in &serials {
+            while m.completed() < serial {
+                assert!(started.elapsed() < Duration::from_secs(20), "serial {serial} did not finish; {} did", m.completed());
+                std::hint::spin_loop();
+            }
+            // (Everything up to it, not its own alone.)
+            for &(_, page, times) in serials.iter().filter(|s| s.0 <= serial) {
+                assert_eq!(at(page), times, "serial {serial} was called finished before the piece of page {page} was");
+            }
+        }
+        [started.elapsed().as_secs_f64() * 1e3, handed[0], handed[2]]
+    };
+    let best = |chains: [u64; 2]| (0..4).map(|_| run(chains)).min_by(|a, b| a[0].total_cmp(&b[0])).unwrap();
+    let ([apart, first, third], [in_order, alone, _]) = (best([2, 1]), best([1, 1]));
+    let mut s = Stream::default();
+    s.chain(0, false);
+    s.fill(w.handle, 3 * PAGE as u64, 16, 1);
+    let serial = m.submit(&mut s).expect("submit");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+    assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+    // A piece's own time, from one chain: two of them behind the first's handing over.
+    let piece = (in_order - alone) / 2.0;
+    let (beside, behind) = (third.max(first) + piece, (first + piece).max(third) + piece);
+    println!(
+        "{name}: two chains {apart:.1} ms (the first handed over at {first:.1}, the third at {third:.1}), one {in_order:.1} (the first at \
+         {alone:.1}): a piece takes {piece:.1}; to be expected {beside:.1} beside each other, {behind:.1} one behind the other"
+    );
+    if one_chain_by_the_halves() {
+        println!("{name}: the half with one chain: the times are not compared");
+    } else if behind < 1.1 * beside {
+        println!("{name}: NOT JUDGED: the third was handed over when the first had all but run: the times cannot tell");
+    } else {
+        let most = (beside + behind) / 2.0;
+        if apart >= most {
+            println!(
+                "CHAINS NOT BESIDE {name}: the third buffer's piece did not run beside the first's: {apart:.1} ms, {most:.1} at most, \
+                 {beside:.1} beside each other, {behind:.1} one behind the other; so the order was hardly put to the test"
+            );
+        }
+    }
+    m.release(count.handle);
+    m.release(w.handle);
+}
+
+/// `VICTORY_METAL_COMPUTE_APART`: behind a join each kind of reader finds what the other chain wrote in the command buffer
+/// before: a pass's vertices right behind a pass that waits for nothing of it, those of the pass after the one that
+/// joined (`VICTORY_METAL_RR_FRAG_WAIT=3` lets both begin before the pixels in front), a dispatch and a copy; and work of
+/// ours with no join, both ways. What is read without a join is printed, not asserted: that it is wrong now and then says
+/// that the chains are apart.
+#[cfg(victory_dxc_metal)]
+#[test]
+fn behind_a_join_a_chain_reads_what_the_other_wrote() {
+    use victory_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    const VS_READ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-barrier-vs-read.dxil"));
+    const NONE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-barrier-none.dxil"));
+    let name = "behind_a_join_a_chain_reads_what_the_other_wrote";
+    let Some(m) = bridge(name) else { return };
+    let Some(count) = count_pipeline(name, m) else { return };
+    let _alone = CHAINS.lock().unwrap_or_else(|e| e.into_inner());
+    let layout = RootLayout {
+        params: vec![
+            Param { kind: ParamKind::Uav, register: 0, space: 0, visibility: Visibility::All },
+            Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::All },
+        ],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    const RGBA8_UNORM: u64 = 70;
+    let mut targets = RenderTargets { samples: 1, topology: 3, ..Default::default() };
+    targets.colors[0] = RGBA8_UNORM;
+    targets.blend[0] = blend_word(false, [1, 0, 0], [1, 0, 0], 15);
+    let pipeline = |first: &[u8]| {
+        let vertex = with_root_signature(first, &layout.for_stage(Visibility::Vertex).serialize()).unwrap();
+        let pixel = with_root_signature(NONE, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+        m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[]).unwrap_or_else(|e| panic!("pipeline: {e}")).handle
+    };
+    let (plain, reads) = (pipeline(DRAW_VS), pipeline(VS_READ));
+    // Three parts of ALL words: what one chain writes, what is made of it, and what the other chain makes of that; then
+    // a page of counters.
+    const SIDE: usize = 256;
+    const ALL: usize = SIDE * SIDE;
+    const PART: u64 = ALL as u64 * 4;
+    let memory = Memory::new(ALL * 4 * 4);
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    let side = SIDE as u64;
+    let target = m.texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: side, height: side, usage: 1 | 4, storage: 0, ..Default::default() }).expect("target");
+    let delay = |s: &mut Stream| {
+        for _ in 0..3000 {
+            s.dispatch(count.handle, count.threads, (0, 0), &(w.gpu + 3 * PART).to_le_bytes(), [1, 1, 1]);
+            s.barrier();
+        }
+    };
+    let pass = |s: &mut Stream, pipeline: Handle, vertices: u32| {
+        let mut arguments = w.gpu.to_le_bytes().to_vec();
+        [SIDE as u32, 0, 0, 0].iter().for_each(|k: &u32| arguments.extend(k.to_le_bytes()));
+        let attachment = stream::Attachment { texture: target.handle, load: 0, ..Default::default() };
+        s.pass(&[(attachment, [0.0; 4])], None, None, (SIDE as u32, SIDE as u32), 1, 1);
+        s.render_pipeline(pipeline, 0);
+        s.raster(0, 0, 0, [0.0; 3], 0);
+        s.viewports(&[[0.0, 0.0, SIDE as f32, SIDE as f32, 0.0, 1.0]]);
+        s.scissors(&[[0, 0, SIDE as u32, SIDE as u32]]);
+        s.args(stream::RenderStage::Vertex, (0, 0), &arguments);
+        s.args(stream::RenderStage::Fragment, (0, 0), &arguments);
+        s.draw(3, 0, vertices, 1, 0);
+        s.end_pass();
+    };
+    let read = ALL / 3 * 3;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum How {
+        Pass,
+        PassAfter,
+        Copy,
+        Ours,
+        NoJoin,
+    }
+    // (The passes' geometry goes ahead of the pixels before it with level 3 alone, and only while the passes are not merged.)
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "unset".into());
+    let (level, merged) = (env("VICTORY_METAL_RR_FRAG_WAIT"), env("VICTORY_METAL_MERGE_PASSES"));
+    println!("{name}: VICTORY_METAL_RR_FRAG_WAIT {level}, VICTORY_METAL_MERGE_PASSES {merged}");
+    if level != "3" || !matches!(merged.as_str(), "unset" | "0") {
+        println!("{name}: PassAfter proves nothing so: it wants VICTORY_METAL_RR_FRAG_WAIT=3 and no VICTORY_METAL_MERGE_PASSES");
+    }
+    let mut value = 0u8;
+    for how in [How::Pass, How::PassAfter, How::Copy, How::Ours, How::NoJoin] {
+        let mut wrong = [0; 2];
+        for _ in 0..5 {
+            value += 1;
+            let join = !matches!(how, How::Ours | How::NoJoin);
+            let submit = |mut s: Stream| m.submit(&mut s).unwrap_or_else(|bad| panic!("the stream stopped at word {bad}"));
+            // The compute queues' chain writes, late.
+            let mut s = Stream::default();
+            s.chain(2, false);
+            delay(&mut s);
+            s.fill(w.handle, 0, PART, value);
+            submit(s);
+            // Graphics reads it.
+            let mut s = Stream::default();
+            s.chain(1, false);
+            pass(&mut s, plain, 3);
+            s.chain(1, join);
+            match how {
+                How::Pass | How::NoJoin => pass(&mut s, reads, read as u32),
+                How::PassAfter => {
+                    pass(&mut s, plain, 3);
+                    s.barrier();
+                    pass(&mut s, reads, read as u32);
+                }
+                How::Copy => s.copy((w.handle, 0), (w.handle, PART), PART),
+                How::Ours => {
+                    s.chain(4, false);
+                    s.copy((w.handle, 0), (w.handle, PART), PART);
+                    s.chain(5, false);
+                }
+            }
+            submit(s);
+            // And the compute queues' chain what graphics made.
+            let mut s = Stream::default();
+            s.chain(2, join);
+            if how == How::Ours {
+                s.chain(4, false);
+            }
+            s.copy((w.handle, PART), (w.handle, 2 * PART), PART);
+            if how == How::Ours {
+                s.chain(5, false);
+            }
+            let serial = submit(s);
+            assert!(m.wait(serial, Duration::from_secs(10)) >= serial, "the GPU did not finish");
+            let want = u32::from_ne_bytes([value; 4]);
+            for (k, wrong) in wrong.iter_mut().enumerate() {
+                *wrong += memory.words()[(k + 1) * ALL..][..read].iter().filter(|&&v| v != want).count();
+            }
+        }
+        println!("{name}: {how:?}: words read before they were written: {} by graphics, {} by compute", wrong[0], wrong[1]);
+        assert!(how == How::NoJoin || wrong == [0; 2], "{how:?}: {wrong:?} words read before they were written");
+    }
+    let mut s = Stream::default();
+    s.chain(0, false);
+    s.fill(w.handle, 3 * PART, 16, 1);
+    let serial = m.submit(&mut s).expect("submit");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "the GPU did not finish");
+    assert_eq!(m.errors(), 0, "a command buffer ended in an error");
+    for h in [plain, reads, count.handle, target.handle, w.handle] {
+        m.release(h);
     }
 }

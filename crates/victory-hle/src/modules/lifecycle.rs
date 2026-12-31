@@ -355,25 +355,8 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
     if title.is_null() {
         return;
     }
-    let (x, y, width, height) = if secondary_asked() {
-        let Some(area) = secondary_work_area() else {
-            tracing::error!(
-                displays = displays_line(&displays(), None),
-                "secondary display unavailable or ambiguous; refusing to show title window"
-            );
-            return;
-        };
-        let (w, h) = fit_with_limit(&area, width, height, window_limit());
-        if w <= 0 || h <= 0 || w > area.right - area.left || h > area.bottom - area.top {
-            tracing::error!("title window has no usable size for secondary display");
-            return;
-        }
-        (
-            area.left + (area.right - area.left - w) / 2,
-            area.top + (area.bottom - area.top - h) / 2,
-            w,
-            h,
-        )
+    let (x, y, width, height) = if let Some(placed) = secondary_asked().then(|| on_secondary(width, height)).flatten() {
+        placed
     } else if let Some(placed) = window_client().then(|| fit_to_client(style, ex_style, width, height)).flatten() {
         placed
     } else {
@@ -414,6 +397,44 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
     // SAFETY: a window of ours, and a rectangle that receives its place.
     let known = unsafe { wm::GetWindowRect(window, &raw mut placed) } != 0;
     tracing::info!("title window: displays: {}", displays_line(&displays(), known.then_some(&placed)));
+}
+
+/// The title's window on the display `VICTORY_WINDOW_SECONDARY` names: its
+/// place and size. None, and said with what to write instead, where it names
+/// none, or `1` with more than one beside the primary: the window then opens
+/// on the primary display as without the switch. (Until 30 December there was
+/// no stand-in then, though a line said the window would not be shown: the
+/// title's own came up, on the primary display. Neophrom, issue #16.)
+fn on_secondary(width: i32, height: i32) -> Option<(i32, i32, i32, i32)> {
+    let Some(area) = secondary_work_area() else {
+        let all = displays();
+        tracing::error!(
+            displays = displays_line(&all, None),
+            "VICTORY_WINDOW_SECONDARY names no display, or 1 where there is not exactly one beside the primary: \
+             the title window opens on the primary display. For another one: {}",
+            points_line(&all)
+        );
+        return None;
+    };
+    let (w, h) = fit_with_limit(&area, width, height, window_limit());
+    if w <= 0 || h <= 0 || w > area.right - area.left || h > area.bottom - area.top {
+        tracing::error!("the title window has no usable size for the secondary display: it opens on the primary one");
+        return None;
+    }
+    Some((area.left + (area.right - area.left - w) / 2, area.top + (area.bottom - area.top - h) / 2, w, h))
+}
+
+/// What to give `VICTORY_WINDOW_SECONDARY` for each of `displays`: the point
+/// in its middle.
+fn points_line(displays: &[(RECT, bool)]) -> String {
+    let line: Vec<String> = (1..)
+        .zip(displays)
+        .map(|(n, (r, primary))| {
+            let (x, y) = (r.left + (r.right - r.left) / 2, r.top + (r.bottom - r.top) / 2);
+            format!("VICTORY_WINDOW_SECONDARY={x},{y} for display {n}{}", if *primary { " (the primary)" } else { "" })
+        })
+        .collect();
+    if line.is_empty() { "none named by the system".into() } else { line.join("; ") }
 }
 
 /// The displays the system names, in its order: the whole of each, and
@@ -920,6 +941,19 @@ mod tests {
             "1: 1728x1117 at 0,0 (the primary); the window 100x100 at 3000,0, its middle on none of them"
         );
         assert_eq!(displays_line(&[], None), "none named by the system");
+        // What to write for each (the tester's three): a point that `x,y` finds that display by.
+        let three = [(rect(0, 0, 1920, 1080), true), (rect(-1352, 0, 1352, 878), false), (rect(1920, 0, 1920, 1080), false)];
+        assert_eq!(
+            points_line(&three),
+            "VICTORY_WINDOW_SECONDARY=960,540 for display 1 (the primary); VICTORY_WINDOW_SECONDARY=-676,439 for display 2; \
+             VICTORY_WINDOW_SECONDARY=2880,540 for display 3"
+        );
+        for (r, _) in three {
+            let point = format!("{},{}", r.left + (r.right - r.left) / 2, r.top + (r.bottom - r.top) / 2);
+            let (x, y) = secondary_point(&point).expect("a point");
+            assert!((r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y), "{point}");
+        }
+        assert_eq!(points_line(&[]), "none named by the system");
     }
 
     #[test]

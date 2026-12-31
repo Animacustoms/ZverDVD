@@ -353,6 +353,11 @@ fn containers(root: &Path) -> Vec<(String, PathBuf)> {
         }
     }
     out.sort();
+    // A move of the old layout cut off after its commit leaves both folders:
+    // the scan finds the container by each, once and the same (WinMac #159,
+    // GPL-3.0-or-later). Twice, it would be listed twice and count twice
+    // against the quota.
+    out.dedup();
     out
 }
 
@@ -1341,6 +1346,32 @@ mod tests {
         );
         let v = current_named(&c.dir, "Player").unwrap().unwrap();
         assert_eq!((v.dir.file_name(), v.display.as_str()), (Some("v1".as_ref()), "Chapter 1"));
+    }
+
+    /// The game closed between the commit of a moved save and the end of its
+    /// old folder: the save is there once.
+    #[test]
+    fn a_move_cut_off_after_its_commit_leaves_one_container() {
+        let saves = tempfile::tempdir().unwrap();
+        let root = saves
+            .path()
+            .join(format!("{:016X}", xuser::XUID))
+            .join("scid");
+        let old = root.join("Player");
+        let make = || {
+            std::fs::create_dir_all(&old).unwrap();
+            std::fs::write(old.join("Save%20Game%20Data"), b"data").unwrap();
+        };
+        make();
+        let p = Provider::open(saves.path(), Some("scid")).unwrap();
+        assert!(!old.exists());
+        make();
+        let _saves = saves_lock();
+        for look in ["with the old folder", "after it"] {
+            let found = containers(&root);
+            assert_eq!(found, [("Player".to_owned(), p.container("Player").dir)], "{look}");
+            assert!(!old.exists(), "{look}");
+        }
     }
 
     #[test]

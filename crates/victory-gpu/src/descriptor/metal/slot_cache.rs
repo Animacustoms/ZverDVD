@@ -339,4 +339,4 @@ impl Drop for TestOn {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

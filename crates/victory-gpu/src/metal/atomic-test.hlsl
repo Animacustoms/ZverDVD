@@ -10,6 +10,15 @@ void mark(uint2 at : SV_DispatchThreadID)
     InterlockedOr(marked[at], 1u << (at.x & 7));
 }
 
+// VICTORY_METAL_ATOMIC_LAYERS: each texel of a volume of ud.yzw marked by a number of its own.
+[numthreads(4, 4, 4)]
+void volume(uint3 at : SV_DispatchThreadID)
+{
+    RWTexture3D<uint> marked = ResourceDescriptorHeap[ud.x];
+    if (all(at < ud.yzw))
+        InterlockedOr(marked[at], 1 + at.x + ud.y * (at.y + ud.z * at.z));
+}
+
 [numthreads(8, 8, 1)]
 void read(uint2 at : SV_DispatchThreadID)
 {

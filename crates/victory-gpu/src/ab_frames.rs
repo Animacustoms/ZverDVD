@@ -1,6 +1,6 @@
 //! mac: the frames' times by half of a run whose `VICTORY_METAL_AB` names a
 //! switch of the runtime's (`skip_ready`, `delay`, `view_nolock`,
-//! `close_slots`, `w_cheap`, `buf_nowatch`, `tex_early`, `mips_outside`, `typed`, `steps`, `first_piece`, `sync_ahead`, `small_passes`, `slot_late`, `slot_run`, `slot_textures`, `slot_cache`, and `victory_hle`'s `idle`, `title`, `record`, `yield`, `read` and `pool`): a line
+//! `close_slots`, `w_cheap`, `buf_nowatch`, `tex_early`, `mips_outside`, `typed`, `steps`, `first_piece`, `sync_ahead`, `small_passes`, `small_down`, `slot_late`, `slot_run`, `slot_textures`, `slot_cache`, `ballast`, and `victory_hle`'s `idle`, `title`, `record`, `yield`, `read` and `pool`): a line
 //! every 5 s with each half's frames, their time from one present to the
 //! next, the frames of over 100 ms and the longest. A mean alone does not
 //! say what a switch does to the slow frames.
@@ -17,10 +17,11 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// The names whose halves are the runtime's.
-const NAMES: [&str; 23] = [
+const NAMES: [&str; 27] = [
     "skip_ready", "delay", "view_nolock", "close_slots", "w_cheap", "buf_nowatch", "tex_early", "mips_outside", "typed", "idle", "title", "record", "yield",
     "read", "pool",
-    "steps", "first_piece", "sync_ahead", "small_passes", "slot_late", "slot_run", "slot_textures", "slot_cache",
+    "steps", "first_piece", "sync_ahead", "small_passes", "small_down", "slot_late", "slot_run", "slot_textures", "slot_cache",
+    "slot_light", "writing", "ballast",
 ];
 
 /// A frame longer than this is a slow one.
@@ -134,6 +135,9 @@ pub(crate) fn presented() {
     if let Some(second) = crate::frame::second_halves() {
         presented_in_pair(second);
     }
+    // mac (`VICTORY_BALLAST`; one load without it): its work for the frame that begins.
+    #[cfg(windows)]
+    crate::ballast::presented(half_b(crate::frame::current()));
     let Some(name) = name() else { return };
     static WINDOW: Mutex<Window<2>> = Mutex::new(Window::NEW);
     let b = half_b(crate::frame::current());
@@ -181,6 +185,8 @@ mod tests {
         assert_eq!(named(Some("read")), Some("read"));
         assert_eq!(named(Some("steps")), Some("steps"));
         assert_eq!(named(Some("first_piece")), Some("first_piece"));
+        assert_eq!(named(Some("writing")), Some("writing"));
+        assert_eq!(named(Some("ballast")), Some("ballast"));
         assert_eq!(named(Some("sync_ahead")), Some("sync_ahead"));
         assert_eq!(named(Some("small_passes")), Some("small_passes"));
         assert_eq!(named(Some("slot_late")), Some("slot_late"));

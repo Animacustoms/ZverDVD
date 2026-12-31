@@ -361,7 +361,8 @@ mod host {
     static STATE: Mutex<Option<State>> = Mutex::new(None);
 
     enum Signal {
-        Job { slot: usize, job: Job, found: Found, gap: bool, at: u64 },
+        /// `by`: the signalling thread's slot, and which of its jobs did.
+        Job { slot: usize, job: Job, found: Found, gap: bool, at: u64, by: [u64; 2] },
         Thread(u32, [usize; CALLERS]),
     }
 
@@ -444,8 +445,13 @@ mod host {
             let to = look(pool);
             ticks = to.at.saturating_sub(from.at);
             let signal = SIGNAL.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let (at, by) = match &signal {
+                Some(Signal::Job { at, by, .. }) => (*at, Some(*by)),
+                _ => (to.at, None),
+            };
+            super::super::pool_queue::post(&super::super::pool_queue::Letter { place, frame, from: from.at, at, by });
             let last = signal.map(|signal| match signal {
-                Signal::Job { slot, job, found, gap, at } => Ended {
+                Signal::Job { slot, job, found, gap, at, .. } => Ended {
                     with: Last::Job(job.name),
                     hidden: job.hidden,
                     ran: job.ran(at),
@@ -544,8 +550,10 @@ mod host {
         }
         let at = now();
         let kept = slot.and_then(|slot| pool.kept_by(slot, SHORT_TICKS.load(SeqCst) as u64, at));
+        // (The calling thread's own job: no other begins on it meanwhile.)
+        let by = slot.map_or([0; 2], |slot| [slot as u64, pool.slots()[slot].jobs()[0].saturating_sub(1)]);
         let signal = match kept {
-            Some((slot, job, found, gap)) => Signal::Job { slot, job, found, gap, at },
+            Some((slot, job, found, gap)) => Signal::Job { slot, job, found, gap, at, by },
             // SAFETY: no arguments.
             None => Signal::Thread(unsafe { GetCurrentThreadId() }, callers()),
         };
@@ -650,6 +658,9 @@ pub(crate) fn module() -> crate::HleModule {
     use crate::hle_export;
     use host::{ReleaseSemaphore, SetEvent, WaitForSingleObject};
     victory_loader::pool_wait::port_from(host::port);
+    if super::pool_queue::on() {
+        super::pool_queue::start();
+    }
     crate::HleModule {
         name: "pool_wait",
         dlls: &["kernel32.dll", "kernelbase.dll", "api-ms-win-core-synch-*"],

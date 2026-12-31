@@ -78,6 +78,13 @@ public enum PlayNow {
     public static let qualityPath = "tools/macos/zverdvd/quality.txt"
     public static let speedPath = "tools/macos/zverdvd/speed.txt"
 
+    /// What "Speed" sets on a Mac of this level. A value that begins with "max:" is for a Max chip alone: "Speed" has not run with it
+    /// on another, and zverdvd_eco, which is under it, leaves it out for the same reason. (forjavi-play.sh has the same rule, for who
+    /// starts from a Terminal; here it is so that the window shows what counts.)
+    public static func speed(_ list: [String: String]?, on tier: MacLevel.Tier) -> [String: String]? {
+        list?.compactMapValues { !$0.hasPrefix("max:") ? $0 : tier == .max ? String($0.dropFirst(4)) : nil }
+    }
+
     /// The list each level of Mac takes. One and the same so far: a set for the weaker Macs is still to be made with the owner,
     /// and is then a file beside this one, named here and copied into the app by build.sh. (Whose profile is under it is
     /// `isSmall`'s to say, by the memory, as before.)
@@ -99,12 +106,13 @@ public enum PlayNow {
         return nil
     }
 
-    /// What a run in this mode is given: the list, without its lines for generated frames unless they are turned on, HDR
+    /// What a run in this mode is given: the list, without generated frames unless they are turned on (the lines beside the
+    /// switch stay: they do nothing without it, and the menu over the game can turn it on while the game runs), HDR
     /// where it is on and the screen has it, what the player holds, and the folders.
     public static func environment(_ s: Settings, list: [String: String], prefix: String, hdrScreen: Bool) -> [(String, String)] {
         var own = Settings()
         own.flags = list
-        if !s.playFrameGen { for name in frameGeneration(list).keys { own.flags.removeValue(forKey: name) } }
+        if !s.playFrameGen { own.flags.removeValue(forKey: frameSwitch) }
         own.flags.removeValue(forKey: "VICTORY_HDR")
         own.hdr = s.playHDR
         own.controls = s.controls
@@ -112,6 +120,9 @@ public enum PlayNow {
         (own.logDir, own.tag) = (s.logDir, s.tag)
         return EnvBuilder.build(own, prefix: prefix, numeric: [], renderSizeOK: false, hdrScreen: hdrScreen)
     }
+
+    /// The one that turns them on; the others only say how.
+    public static let frameSwitch = "VICTORY_FRAMEGEN"
 
     /// The list's lines about generated frames: the switch in the other modes sets the same.
     public static func frameGeneration(_ list: [String: String]?) -> [String: String] {

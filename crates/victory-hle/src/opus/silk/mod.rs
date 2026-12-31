@@ -24,6 +24,7 @@ pub(crate) mod hp_variable_cutoff;
 pub(crate) mod init_decoder;
 pub(crate) mod init_encoder;
 pub(crate) mod interpolate;
+mod lean;
 pub(crate) mod lpc_analysis;
 pub(crate) mod lpc_fit;
 pub(crate) mod ltp_analysis;

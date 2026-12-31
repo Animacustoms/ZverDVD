@@ -12,6 +12,8 @@ struct FoldersView: View {
             .dressed()
             .environment(\.locale, model.lang.locale)
             .task {
+                // (Files put in place since the app was opened.)
+                if Snapshot.folder == nil { await model.lookAtGameFiles() }
                 // (A game still closing is named among what a run lacks.)
                 while Snapshot.folder == nil, !Task.isCancelled {
                     await model.lookForOthers()
@@ -27,12 +29,22 @@ struct FoldersView: View {
                 boxes(t)
                 ScrollView { boxes(t) }
             }
+            // (Two rows: in one the five are wider than the window in Russian and Ukrainian, and what is wider is cut on both sides.)
+            let ready = SetupModel.offersEngine && (model.engine == nil || model.runs?.why == .engine) && !model.running
+            let build = model.offersBuild && !model.running
+            if ready || build {
+                HStack {
+                    if ready { Button(t("setup.open")) { dismiss(); model.setup.openByHand() } }
+                    if build {
+                        Button(t(Engine.Kind(macOS: model.macOS) == .rosetta ? "setup.build.key.x86" : ArmBuild.isReady(in: model.repo) && !model.lacksBuild ? "setup.build.key.again" : "setup.build.key")) {
+                            dismiss(); model.setup.openBuild()
+                        }
+                    }
+                }
+            }
             HStack {
                 Button(t("run.open_logs")) { model.openLogs() }
                 Button(t("run.copy_command")) { model.copyCommand() }
-                if SetupModel.source != nil, model.engine == nil, !model.running {
-                    Button(t("setup.open")) { dismiss(); model.setup.openByHand() }
-                }
                 Spacer()
                 Button(t("bench.close")) { dismiss() }.keyboardShortcut(.defaultAction)
             }
@@ -72,6 +84,13 @@ struct FoldersView: View {
             } else {
                 Text(t("main.data.none", model.dataFolder)).font(.caption).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
             }
+            // The game's own menu wins over the modes: it is said here what it changed.
+            if case let chosen = model.menuChosen, !chosen.isEmpty {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(t("main.menu.chosen", chosen.joined(separator: ", "))).font(.caption).foregroundStyle(Look.dim).fixedSize(horizontal: false, vertical: true)
+                    Button(t("main.menu.reset")) { model.forgetMenu() }.disabled(model.running)
+                }
+            }
             // Either button chooses a folder, and with that this is no longer said.
             if let other = model.otherSaves {
                 Text(t("main.data.other", other.folder, other.count)).font(.caption).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
@@ -91,7 +110,9 @@ struct FoldersView: View {
                     Image(systemName: c.ok ? "checkmark.circle.fill" : (c.warning ? "exclamationmark.triangle.fill" : "xmark.circle.fill"))
                         .foregroundStyle(c.ok ? .green : (c.warning ? Look.amber : Look.claw))
                     Text(c.name).frame(width: 190, alignment: .leading)
-                    Text(c.detail).foregroundStyle(c.ok ? Look.dim : Look.text).lineLimit(c.ok ? 1 : 3).truncationMode(.middle)
+                    Text(c.detail).foregroundStyle(c.ok ? Look.dim : Look.text)
+                        // (A warning is sentences to be read, not a path.)
+                        .lineLimit(c.ok ? 1 : c.warning ? nil : 3).truncationMode(.middle).fixedSize(horizontal: false, vertical: c.warning)
                 }
             }
             if let e = model.lastExit { Text(e).foregroundStyle(model.failed ? Look.claw : Look.dim) }

@@ -19,6 +19,12 @@
 //! * A list is looked up again at its submission where memory was added since it was begun, too (`metal::queue`): the empty
 //!   slots its draws met saw to that by chance.
 //!
+//! `VICTORY_SLOT_LATE_ASIDE=1` (off by default) with `close`: closing lists meet at the locks of the heap's stripes, as each
+//! makes what is told of in the whole heap. One that finds a stripe's lock taken makes its other slots first and tries the
+//! stripe once more at the end ([`MetalHeap::make_told`]). Taken then too, its slots are left with their marks to the next
+//! closing list or the submission, which holds the wraps of what it makes ([`hold`]). It waited there at first: 3.2 ms a
+//! frame (30 December 2026). After a proposal of Margaret's.
+//!
 //! `check`: draws make their slots as ever, and those `close` would have passed by are counted, and those it would not;
 //! the line says what the counting took. `VICTORY_METAL_AB=slot_late` with `close`: in every other 64 frames. The halves do
 //! not show all it costs: submissions take turns, wraps are held and lists looked up again in both. For that, a run
@@ -78,6 +84,30 @@ fn set() -> Late {
             _ => tracing::info!(halves = late == Late::Halves, "VICTORY_SLOT_LATE=close: changed slots of buffer views are made when a list closes, the rest at the submission"),
         }
         late
+    })
+}
+
+#[cfg(test)]
+pub(super) static ASIDE_TEST: AtomicBool = AtomicBool::new(false);
+
+/// `VICTORY_SLOT_LATE_ASIDE=1`: a closing list puts a stripe another thread has aside, tries it again last, and leaves it if it
+/// is another's still.
+pub(super) fn puts_aside() -> bool {
+    #[cfg(test)]
+    if ASIDE_TEST.load(Relaxed) {
+        return true;
+    }
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_SLOT_LATE_ASIDE").is_ok_and(|v| v.trim() == "1");
+        if on {
+            if closes() {
+                tracing::info!("VICTORY_SLOT_LATE_ASIDE=1: a closing list makes the slots of a stripe another thread has last, or leaves them to the next list or the submission");
+            } else {
+                tracing::warn!("VICTORY_SLOT_LATE_ASIDE=1 does nothing: it needs VICTORY_SLOT_LATE=close");
+            }
+        }
+        on && closes()
     })
 }
 
@@ -178,14 +208,33 @@ static LOOKED: Mutex<Vec<(u64, u32)>> = Mutex::new(Vec::new());
 
 /// A submission has made the told slots of the heap at `start` (its lock held): each slot looked at shows its record, is
 /// told of again, or lost its wrap since (the next submission's, `MetalHeap::sync_forgotten`).
+///
+/// It is there for a mark that was taken by someone who did not make the slot: a list would then read what the slot showed
+/// before, or nothing. One such slot found, and draws leave no more of them.
 pub(super) fn look(twin: &MetalHeap, start: u64, step: u64) {
     if !closes() {
         return;
     }
-    let looked = std::mem::take(&mut *LOOKED.lock().unwrap_or_else(|e| e.into_inner()));
+    let mut looked = std::mem::take(&mut *LOOKED.lock().unwrap_or_else(|e| e.into_inner()));
+    if looked.is_empty() {
+        return;
+    }
+    let from = Timed::now(Both::Look);
+    // (Up the heap: a region is asked for once.)
+    looked.sort_unstable();
+    let mut region = Region::default();
+    let mut asked = 0;
     for (heap, index) in looked {
         let handle = start + u64::from(index) * step;
-        if heap != start || !crate::host::source_region(handle as usize).1 {
+        if heap != start {
+            continue;
+        }
+        let mapped = region.holds(handle, |at| {
+            asked += 1;
+            let (end, readable) = crate::host::source_region(at as usize);
+            (end as u64, readable)
+        });
+        if !mapped {
             continue;
         }
         add(LOOKS, 1);
@@ -195,13 +244,40 @@ pub(super) fn look(twin: &MetalHeap, start: u64, step: u64) {
             std::hint::spin_loop();
             right()
         };
-        if right() || (0..4096).any(spins) {
+        if right() {
+            continue;
+        }
+        add(SPUN, 1);
+        if (0..4096).any(spins) {
             continue;
         }
         add(MISSED, 1);
         if !STOPPED.swap(true, Relaxed) {
             tracing::warn!(slot = index, "VICTORY_SLOT_LATE=close: a slot a draw left to the submission is not made after it: draws make their slots themselves from now on");
         }
+    }
+    add(ASKED, asked);
+    add(LOOK_NS, from.ended());
+}
+
+/// The region of title memory asked for last, from the address it was asked at to its end, and whether it can be read. Kept
+/// for one [`look`] and no longer, as the sync before it keeps its own for its ranges: nothing has to say when memory is
+/// freed, mapped again or protected otherwise.
+#[derive(Default)]
+struct Region {
+    from: u64,
+    end: u64,
+    readable: bool,
+}
+
+impl Region {
+    /// Whether `at` can be read; `ask` gives the end and the readability of the region that holds an address.
+    fn holds(&mut self, at: u64, ask: impl FnOnce(u64) -> (u64, bool)) -> bool {
+        if at < self.from || at >= self.end {
+            let (end, readable) = ask(at);
+            *self = Region { from: at, end, readable };
+        }
+        self.readable
     }
 }
 
@@ -263,8 +339,64 @@ const WAITS: usize = 11;
 const WAIT_NS: usize = 12;
 const LOCKS: usize = 13;
 const SUBMITTED: usize = 14;
-const COUNTERS: usize = 15;
+/// The looks after submissions: their time, the times the system was asked what is mapped, the slots waited for.
+const LOOK_NS: usize = 15;
+const ASKED: usize = 16;
+const SPUN: usize = 17;
+/// Stripes a closing list put aside, and their slots; those of them it left; the slots of these that submissions made, and
+/// their time.
+const ASIDE: usize = 18;
+const ASIDE_SLOTS: usize = 19;
+const LEFT: usize = 20;
+const LEFT_SLOTS: usize = 21;
+const LEFT_MADE: usize = 22;
+const LEFT_NS: usize = 23;
+/// From here three for each of [`Both`]'s kinds: how many were timed on a core too, and their nanoseconds by the clock and on a
+/// core.
+const BOTH: usize = 24;
+const COUNTERS: usize = BOTH + 9;
 static COUNTS: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
+
+/// What is timed on a core too, one in [`BOTH_EVERY`] of each: macOS is asked for a thread's time twice for it, and lists
+/// close some 180 times a frame.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Both {
+    Close,
+    Left,
+    Look,
+}
+
+/// (A prime: the heaps come by turns.)
+const BOTH_EVERY: u64 = 17;
+
+/// The start of one of [`Both`], on the thread that ends it.
+pub(super) struct Timed {
+    what: Both,
+    core: Option<u64>,
+    clock: Instant,
+}
+
+impl Timed {
+    pub(super) fn now(what: Both) -> Timed {
+        static TURNS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+        let core = if TURNS[what as usize].fetch_add(1, Relaxed).is_multiple_of(BOTH_EVERY) { crate::metal_thread_cpu_ns() } else { None };
+        Timed { what, core, clock: Instant::now() }
+    }
+
+    /// Its nanoseconds by the clock.
+    fn ended(self) -> u64 {
+        let clock = self.clock.elapsed().as_nanos() as u64;
+        if let Some(from) = self.core
+            && let Some(now) = crate::metal_thread_cpu_ns()
+        {
+            let at = BOTH + 3 * self.what as usize;
+            for (i, n) in [1, clock, now.saturating_sub(from)].into_iter().enumerate() {
+                add(at + i, n);
+            }
+        }
+        clock
+    }
+}
 
 fn add(what: usize, n: u64) {
     if n != 0 {
@@ -279,12 +411,34 @@ pub(super) fn submitted(slots: usize) {
     }
 }
 
-/// A closing list made `made` told slots, `locks` times taking a stripe's lock, and could not make `busy`: the next one
-/// tries again (and counts them again), or the submission makes them.
-pub(super) fn closed(made: u64, busy: u64, locks: u64, from: Instant) {
-    for (what, n) in [(CLOSES, 1), (MADE, made), (BUSY, busy), (LOCKS, locks), (CLOSE_NS, from.elapsed().as_nanos() as u64)] {
+/// What a closing list did with the slots told of: `made` them, `locks` times taking a stripe's lock (once for its slots that
+/// follow each other), and could not make those it found `BUILDING` `busy` for, nor those of stripes another thread had
+/// (`left`): the next one tries again (and counts them again), or the submission makes them.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Told {
+    pub(super) made: u64,
+    pub(super) busy: u64,
+    pub(super) left: u64,
+    pub(super) locks: u64,
+}
+
+pub(super) fn closed(told: &Told, from: Timed) {
+    for (what, n) in [(CLOSES, 1), (MADE, told.made), (BUSY, told.busy), (LOCKS, told.locks), (CLOSE_NS, from.ended())] {
         add(what, n);
     }
+}
+
+/// A closing list put stripes aside: how many and their slots, and how many it left and theirs.
+pub(super) fn put_aside(n: [usize; 4]) {
+    for (what, n) in [ASIDE, ASIDE_SLOTS, LEFT, LEFT_SLOTS].into_iter().zip(n) {
+        add(what, n as u64);
+    }
+}
+
+/// A submission made `slots` slots closing lists had left, from `from` to now, its waits for their locks included.
+pub(super) fn left_made(slots: usize, from: Timed) {
+    add(LEFT_MADE, slots as u64);
+    add(LEFT_NS, from.ended());
 }
 
 /// A submission waited for another's making of slots.
@@ -298,8 +452,44 @@ pub(crate) fn log(frames: f64) {
     if set() == Late::Off {
         return;
     }
-    let line = line(set(), COUNTS.each_ref().map(|n| n.swap(0, Relaxed)), frames.max(1.0));
+    let (n, frames) = (COUNTS.each_ref().map(|n| n.swap(0, Relaxed)), frames.max(1.0));
+    let mut line = line(set(), n, frames);
+    if closes() && puts_aside() {
+        line += &aside_line(n, frames);
+    }
+    if closes() {
+        line += &core_line(n);
+    }
     tracing::info!("{line}");
+}
+
+/// The line's end: how much of what the clock says was on a core, by those timed both ways.
+fn core_line(n: [u64; COUNTERS]) -> String {
+    let each = |what: Both| {
+        let at = BOTH + 3 * what as usize;
+        let us = |i: usize| n[at + i] as f64 / n[at].max(1) as f64 / 1e3;
+        format!("{:.1} us by the clock, {:.1} on a core ({})", us(1), us(2), n[at])
+    };
+    format!(
+        "; all times before are by the clock; one in {BOTH_EVERY} was timed on a core too, each: a closing list {}, a submission's making of those left {}, a look after a submission {}",
+        each(Both::Close),
+        each(Both::Left),
+        each(Both::Look)
+    )
+}
+
+/// What follows [`line`] with `VICTORY_SLOT_LATE_ASIDE=1`.
+fn aside_line(n: [u64; COUNTERS], frames: f64) -> String {
+    let per = |what: usize| n[what] as f64 / frames;
+    format!(
+        "; put aside per frame: {:.1} stripes, {:.0} slots; still another's at the second try and left: {:.1} stripes, {:.0} slots; submissions made {:.0} of those left, in {:.3} ms (all their threads together)",
+        per(ASIDE),
+        per(ASIDE_SLOTS),
+        per(LEFT),
+        per(LEFT_SLOTS),
+        per(LEFT_MADE),
+        per(LEFT_NS) / 1e6
+    )
 }
 
 fn line(late: Late, n: [u64; COUNTERS], frames: f64) -> String {
@@ -319,7 +509,7 @@ fn line(late: Late, n: [u64; COUNTERS], frames: f64) -> String {
     format!(
         "VICTORY_SLOT_LATE=close{} per frame: draws left {:.0} changed slots of buffer views, made {:.0} nothing had told of yet; {:.1} closing lists made {:.0} in {:.3} ms on their threads, {:.1} slots to a lock, \
          {:.0} times one could not be made as BUILDING was busy ({left:.0} % of the tries; the next closing list tries again); submissions made {:.0} of all kinds and waited {:.2} times for another, {:.3} ms; {:.1} wraps held for them; \
-         since the last line {} slots looked at after a submission, {} not made (must be 0)",
+         looking after submissions took {:.3} ms, asked the system {:.1} times what is mapped and waited for {:.1} slots; since the last line {} slots looked at after a submission, {} not made (must be 0)",
         if STOPPED.load(Relaxed) {
             " (stopped: a slot was not made)"
         } else if late == Late::Halves {
@@ -338,6 +528,9 @@ fn line(late: Late, n: [u64; COUNTERS], frames: f64) -> String {
         per(WAITS),
         ms(WAIT_NS),
         per(WRAPS),
+        ms(LOOK_NS),
+        per(ASKED),
+        per(SPUN),
         n[LOOKS],
         n[MISSED]
     )

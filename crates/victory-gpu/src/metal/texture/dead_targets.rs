@@ -30,6 +30,16 @@
 //! no loss: the title may clear it first.) With `=count` one target counts
 //! again each time the title gives it up.
 //!
+//! Each one looked up again is a line of its own ([`Back`]; at most
+//! [`BACKS_A_MINUTE`], the rest are in the sums of the line above): its size,
+//! how long after its release, and what of the title's stands at its memory
+//! at that look, up to a round of [`super::evict_unused`] after the look-up:
+//! - a new texture resource of its size: the title made it anew there;
+//! - only a view placed there without a resource (of any size: such a one is
+//!   never released): the title may be reading the old picture;
+//! - nothing: a view or a list of the released resource may still be in use,
+//!   or a new one came and went between two looks.
+//!
 //! In a frame after a release the look goes through every map at once: not
 //! for runs that judge the evenness of the frames.
 
@@ -96,6 +106,8 @@ const RELEASES: usize = 16384;
 const WATCHED: usize = 4096;
 /// Milliseconds between two lines.
 const LINE_MS: u128 = 30_000;
+/// Lines a minute about single targets looked up again.
+const BACKS_A_MINUTE: u32 = 20;
 
 type Key = (MemoryKey, u64);
 /// Memory, width, height.
@@ -117,13 +129,97 @@ pub(crate) fn released(memory: u64, width: u64, height: u32) {
     released.push_back((memory as usize, width as u32, height));
 }
 
+/// One that went, or would have.
+struct Gone {
+    key: Key,
+    memory: usize,
+    width: u32,
+    height: u32,
+    bytes: u64,
+    /// The frame its release was seen in, and the one it went in.
+    released: u64,
+    went: u64,
+}
+
+/// One of them that was looked up at the same place again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Back {
+    memory: usize,
+    width: u32,
+    height: u32,
+    bytes: u64,
+    released: u64,
+    went: u64,
+    /// The last frame it was looked up in, as the look found it (the first may be some frames earlier).
+    used: u64,
+}
+
+/// What of the title's stands at the memory of a [`Back`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Now {
+    Resource,
+    PlacedView,
+    Nothing,
+}
+
+fn now_there(resource: bool, any: bool) -> Now {
+    match (resource, any) {
+        (true, _) => Now::Resource,
+        (false, true) => Now::PlacedView,
+        (false, false) => Now::Nothing,
+    }
+}
+
+impl Back {
+    fn line(&self, now: Now) -> String {
+        format!(
+            "metal: a render target the title had done with was looked up again (VICTORY_METAL_TARGET_EVICT): {}x{}, {:.1} MiB at {:#x}, \
+             {} frames after its release was seen (frame {}) and {} after it was counted gone; at its memory now: {}",
+            self.width,
+            self.height,
+            self.bytes as f64 / 1048576.0,
+            self.memory,
+            self.used.saturating_sub(self.released),
+            self.released,
+            self.used.saturating_sub(self.went),
+            match now {
+                Now::Resource => "a new texture of the title's of that size",
+                Now::PlacedView => "only a view without a resource",
+                Now::Nothing => "no texture of the title's",
+            }
+        )
+    }
+}
+
+/// At most `most` in the minute that begins with the first.
+#[derive(Default)]
+struct Limit {
+    from: Option<std::time::Instant>,
+    said: u32,
+}
+
+impl Limit {
+    fn may(&mut self, now: std::time::Instant, most: u32) -> bool {
+        if self.from.is_none_or(|from| now.saturating_duration_since(from).as_secs() >= 60) {
+            (self.from, self.said) = (Some(now), 0);
+        }
+        self.said += 1;
+        self.said <= most
+    }
+}
+
 /// What the looks have found.
 #[derive(Default)]
 pub(crate) struct State {
     /// Targets at a place of a release, with the frame it was seen in.
     given_up: HashMap<Key, (usize, u64)>,
-    /// Those that went (or, counting, would have), with the frame.
-    gone: VecDeque<(Key, usize, u64)>,
+    /// Those that went (or, counting, would have).
+    gone: VecDeque<Gone>,
+    /// Those of them this look found in use again; taken by [`Self::say_backs`].
+    backs: Vec<Back>,
+    /// All of those since the start, by [`Now`].
+    now: [u64; 3],
+    limit: Limit,
     /// For the line, since the start: targets and bytes gone, and those looked up there again.
     targets: u64,
     bytes: u64,
@@ -146,6 +242,10 @@ pub(super) fn look(frame: u64) {
     let evicted = state.look(frame, &released, mode == Mode::On, crate::resource::texture_stands_at);
     // (Dropped with no map's lock held: each buries its handles.)
     drop(evicted);
+    state.say_backs(|b| {
+        let (memory, resource) = (b.memory as u64, crate::resource::texture_resource_stands_at);
+        now_there(resource(memory, b.width, b.height), crate::resource::texture_stands_at(memory, b.width, b.height))
+    });
     state.say(frame, mode);
 }
 
@@ -174,13 +274,18 @@ impl State {
                 }
             }
         }
-        self.gone.retain(|(key, memory, since)| {
-            let back = find(key, *memory).is_some_and(|t| t.last_used.load(Ordering::Relaxed) > *since);
-            self.again += u64::from(back);
-            !back
+        self.gone.retain(|g| {
+            let used = find(&g.key, g.memory).map_or(0, |t| t.last_used.load(Ordering::Relaxed));
+            if used <= g.went {
+                return true;
+            }
+            self.again += 1;
+            let &Gone { memory, width, height, bytes, released, went, .. } = g;
+            self.backs.push(Back { memory, width, height, bytes, released, went, used });
+            false
         });
         // Those in use again, or let go of by another way, are out.
-        let mut old: Vec<(Key, usize, u32, u32)> = Vec::new();
+        let mut old: Vec<(Key, usize, u32, u32, u64)> = Vec::new();
         self.given_up.retain(|key, &mut (memory, since)| {
             let Some(t) = find(key, memory) else { return false };
             let used = t.last_used.load(Ordering::Relaxed);
@@ -188,12 +293,12 @@ impl State {
                 return false;
             }
             if frame.saturating_sub(used.max(since)) >= AGE {
-                old.push((*key, memory, t.width, t.height));
+                old.push((*key, memory, t.width, t.height, since));
             }
             true
         });
         let mut evicted = Vec::new();
-        for (key, memory, width, height) in old {
+        for (key, memory, width, height, released) in old {
             // (Asked with no map's lock held; one made there since is looked up in this frame, and stays by its age.)
             if stands(memory as u64, width, height) {
                 continue;
@@ -232,9 +337,20 @@ impl State {
             if self.gone.len() >= WATCHED {
                 self.gone.pop_front();
             }
-            self.gone.push_back((key, memory, frame));
+            self.gone.push_back(Gone { key, memory, width, height, bytes, released, went: frame });
         }
         evicted
+    }
+
+    /// A line for each found in use again; `now`: what stands at its memory (asked with no map's lock held).
+    fn say_backs(&mut self, now: impl Fn(&Back) -> Now) {
+        for back in std::mem::take(&mut self.backs) {
+            let there = now(&back);
+            self.now[there as usize] += 1;
+            if self.limit.may(std::time::Instant::now(), BACKS_A_MINUTE) {
+                tracing::info!("{}", back.line(there));
+            }
+        }
     }
 
     /// Tests: what is known of the textures at `memory`: why one has not gone.
@@ -267,11 +383,15 @@ impl State {
         self.line = Some(std::time::Instant::now());
         tracing::info!(
             "metal: render targets the title has done with (frame {frame}, VICTORY_METAL_TARGET_EVICT): since the start {} {}, {:.0} MiB; \
-             looked up at the same place again after that {}; given up and waiting {}",
+             looked up at the same place again after that {} (a new texture of the title's there {}, only a view without a resource {}, \
+             nothing {}); given up and waiting {}",
             self.targets,
             if mode == Mode::On { "let go" } else { "would have been let go" },
             self.bytes as f64 / 1048576.0,
             self.again,
+            self.now[Now::Resource as usize],
+            self.now[Now::PlacedView as usize],
+            self.now[Now::Nothing as usize],
             self.given_up.len()
         );
     }
@@ -285,6 +405,18 @@ mod tests {
     fn the_switch_is_off_but_for_its_two_values() {
         assert_eq!([None, Some(""), Some("0"), Some("yes")].map(parse), [Mode::Off; 4]);
         assert_eq!([Some("1"), Some(" count ")].map(parse), [Mode::On, Mode::Count]);
+    }
+
+    #[test]
+    fn a_line_says_what_stands_there_and_a_minute_has_so_many() {
+        assert_eq!([(true, true), (false, true), (false, false)].map(|(r, a)| now_there(r, a)), [Now::Resource, Now::PlacedView, Now::Nothing]);
+        let back = Back { memory: 0x1000, width: 1920, height: 1080, bytes: 8 << 20, released: 100, went: 430, used: 1_000 };
+        let line = back.line(Now::PlacedView);
+        assert!(line.contains("1920x1080, 8.0 MiB at 0x1000, 900 frames after its release was seen (frame 100) and 570 after"), "{line}");
+        assert!(line.ends_with("at its memory now: only a view without a resource"), "{line}");
+        let (mut limit, start) = (Limit::default(), std::time::Instant::now());
+        let at = |s: u64| start + std::time::Duration::from_secs(s);
+        assert_eq!([0, 1, 59, 60, 61, 62].map(|s| limit.may(at(s), 2)), [true, true, false, true, true, false]);
     }
 
     /// Of eight targets, one goes: the others were not released, are in use
@@ -338,6 +470,11 @@ mod tests {
             state.look(SEEN + 2 * AGE, &none, true, stands);
             assert_eq!(state.again, 1);
         }
+        // Its release was seen in the first look, it went in the third.
+        let back = Back { memory: at(0), width: 4, height: 4, bytes: 64, released: SEEN, went: SEEN + GRACE + AGE, used: SEEN + 2 * AGE };
+        assert_eq!(state.backs, [back]);
+        state.say_backs(|b| now_there(false, stands(b.memory as u64, b.width, b.height)));
+        assert_eq!((state.now, state.backs.len()), ([0, 0, 1], 0));
         for i in 0..8 {
             if let Some(m) = texture_shard(at(i)).write().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 m.remove(&keys[i]);

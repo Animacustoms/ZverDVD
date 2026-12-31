@@ -13,11 +13,10 @@ public struct Engine: Decodable, Equatable, Sendable {
         /// The one for a Mac: the ARM64 one from macOS 27 on, below it the other.
         public init(macOS major: Int) { self = major >= 27 ? .arm64 : .rosetta }
 
-        /// The one a run from a checkout gets: the ARM64 one where macOS can and ./setup.sh built it, as forjavi-play.sh
+        /// The one a run from a checkout gets: the ARM64 one where macOS can and ./setup.sh built it to its end, as forjavi-play.sh
         /// chooses. `prefix`: the Wine folder chosen by hand, which was made by the other Wine and stays with it.
         public init(checkout root: String, macOS major: Int, prefix: String) {
-            let wine = (root as NSString).appendingPathComponent(Kind.arm64.folder + "/bin/wine")
-            self = prefix.isEmpty && !root.isEmpty && Kind(macOS: major) == .arm64 && FileManager.default.isExecutableFile(atPath: wine) ? .arm64 : .rosetta
+            self = prefix.isEmpty && Kind(macOS: major) == .arm64 && ArmBuild.isReady(in: root) ? .arm64 : .rosetta
         }
 
         /// Its folder in the engine.
@@ -28,6 +27,7 @@ public struct Engine: Decodable, Equatable, Sendable {
         /// forjavi-play.sh's to say, and there alone).
         public var programs: [String] { [self == .arm64 ? Engine.native : nil, "target/x86_64-pc-windows-gnullvm/release/victory.exe"].compactMap { $0 } }
         public var bridge: String { self == .arm64 ? "target/metal-arm64" : "target/metal-forja" }
+        public var bridgeLibrary: String { bridge + "/x86_64-windows/victory_metal.dll" }
         public var bridgeHalf: String { bridge + (self == .arm64 ? "/aarch64-unix/victory_metal.so" : "/x86_64-unix/victory_metal.so") }
         public var converter: String { folder + "/lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib" }
     }
@@ -49,6 +49,14 @@ public struct Engine: Decodable, Equatable, Sendable {
               let data = FileManager.default.contents(atPath: at("target/engine/engine.json")) else { return nil }
         return try? JSONDecoder().decode(Engine.self, from: data)
     }
+
+    /// Whether the engine of `version` may take the place of what is in `root`: never of a newer one.
+    public static func mayInstall(_ version: String, in root: String) -> Bool {
+        installed(in: root).map { !isOlder(version, than: $0.version) } ?? true
+    }
+
+    /// The engine's file in a release, as install-engine.sh names it.
+    public static func archive(_ version: String, _ wine: Kind) -> String { "ZverDVD-engine-\(version)-\(wine.rawValue).tar.xz" }
 
     /// Where Setup keeps the engine and, apart from it, the Wine folder: an update changes the first and never the second.
     /// (No space in the path: Wine's own scripts are not fond of one.)
@@ -87,23 +95,24 @@ public struct Engine: Decodable, Equatable, Sendable {
     }
 }
 
-/// How far install-engine.sh is, from its lines.
+/// How far install-engine.sh is, or ./setup.sh --app, from its lines.
 public struct EngineProgress: Equatable, Sendable {
-    /// 0: not begun; 1 to 5 as the script counts them.
+    /// 0: not begun; 1 to `steps` as the script counts them.
     public var step = 0
+    public let steps: Int
     /// Of the download, 0 to 100.
     public var percent = 0
     /// The script's word for why it ended, and that it ended well.
     public var error: String?
     public var ready = false
 
-    public init() {}
+    public init(steps: Int = 5) { self.steps = steps }
 
     public mutating func read(_ line: String) {
         let parts = line.split(separator: " ", maxSplits: 3).map(String.init)
         guard let word = parts.first else { return }
         switch word {
-        case "STEP": if parts.count >= 3, let n = Int(parts[1]), (1...5).contains(n) { step = n }
+        case "STEP": if parts.count >= 3, let n = Int(parts[1]), (1...steps).contains(n) { step = n }
         case "PROGRESS": if parts.count == 2, let p = Int(parts[1]) { percent = min(100, max(0, p)) }
         case "ERROR": if parts.count == 2 { error = parts[1] }
         case "READY": ready = true
@@ -121,7 +130,8 @@ public struct EngineProgress: Equatable, Sendable {
 
 /// Apple's Game Porting Toolkit as install-engine.sh --look found it: "TOOLKIT ok 4.0 beta 4".
 public struct Toolkit: Equatable, Sendable {
-    public enum Kind: String, Sendable { case ok, old, other, broken }
+    /// busy: the file is whole, and macOS does not open it just now.
+    public enum Kind: String, Sendable { case ok, old, other, broken, busy }
     public var path: String
     public var kind: Kind
     /// From its name; empty where that says none.

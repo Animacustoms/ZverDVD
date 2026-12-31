@@ -45,6 +45,9 @@ def thunks(map_path, base, end, kind=THUNK):
         for line in f:
             if kind not in line:
                 continue
+            # (Microsoft's compiler names a thunk's records too, $unwind$$ientry_thunk$..: those are data, not thunks.)
+            if any(w + kind in line for w in ("$unwind$", "$pdata$")):
+                continue
             name = next((word for word in line.split() if kind in word), None)
             # An address of the image: 16 hexadecimal digits (the map's "Rva+Base"), or 8 of an RVA where it has no such.
             places = [int(word, 16) for word in re.findall(r"\b[0-9a-fA-F]{16}\b", line)]

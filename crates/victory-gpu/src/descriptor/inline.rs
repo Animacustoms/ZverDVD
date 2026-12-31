@@ -21,6 +21,7 @@
 #![cfg_attr(not(any(windows, test)), allow(dead_code))]
 
 use super::View;
+use super::shape_index::ShapeIndex;
 use super::shared::Shared;
 use crate::metal::memory_count::{Arrays, Counted};
 
@@ -61,6 +62,15 @@ struct Shapes {
     /// mac: the same index as a hash map, looked up with
     /// `VICTORY_FAST_KEYS=1` (`crate::fast_keys`); both are kept.
     hashed: ShapeMap,
+    /// mac (`VICTORY_SHAPES_LEAN=1`): in place of both, which stay empty.
+    numbers: ShapeIndex,
+}
+
+impl Shapes {
+    /// How many there are.
+    fn count(&self) -> usize {
+        self.index.len() + self.numbers.len()
+    }
 }
 
 type ShapeMap =
@@ -70,6 +80,7 @@ static SHAPE_TABLE: std::sync::RwLock<Shapes> = std::sync::RwLock::new(Shapes {
     list: Vec::new(),
     index: std::collections::BTreeMap::new(),
     hashed: ShapeMap::with_hasher(std::hash::BuildHasherDefault::new()),
+    numbers: ShapeIndex::new(),
 });
 
 thread_local! {
@@ -112,6 +123,29 @@ pub(super) fn shapes_shared() -> bool {
     })
 }
 
+/// mac (`VICTORY_SHAPES_LEAN=1`, off by default, read once; only with
+/// `VICTORY_SHAPES_SHARED=1` and `VICTORY_FAST_KEYS=1`): a shape's number is
+/// found by its hash alone and the shape compared in [`ALL_SHAPES`]
+/// (`super::shape_index`), where the tree and the hash map each keep every
+/// shape once more: 57 of the 84 MiB all of it took at 157,114 shapes (a
+/// drive of 29 December). No shape is let go of: its number stands in
+/// records in the title's memory, and nothing tells when the last is gone.
+fn lean() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if !crate::switch::on("VICTORY_SHAPES_LEAN") {
+            return false;
+        }
+        let on = shapes_shared() && crate::fast_keys::on();
+        if on {
+            tracing::info!("VICTORY_SHAPES_LEAN=1: placed views' shapes are kept once, and found by a table of their numbers");
+        } else {
+            tracing::warn!("VICTORY_SHAPES_LEAN does nothing without VICTORY_SHAPES_SHARED=1 and VICTORY_FAST_KEYS=1");
+        }
+        on
+    })
+}
+
 /// What the shapes take, in bytes, by capacity.
 #[cfg(windows)]
 pub(crate) struct Memory {
@@ -134,10 +168,10 @@ pub(crate) fn memory() -> Memory {
     let each = size_of::<(Shape, u32)>();
     let t = SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner());
     Memory {
-        shapes: t.index.len(),
+        shapes: t.count(),
         list: t.list.capacity() * size_of::<Shape>() + ALL_SHAPES.bytes(),
         // (Seven eighths of its places are used at most; a byte a place beside the entry.)
-        map: t.hashed.capacity() * 8 / 7 * (each + 1),
+        map: t.hashed.capacity() * 8 / 7 * (each + 1) + t.numbers.bytes(),
         tree: t.index.len() * each * 3 / 2,
         copies,
         threads,
@@ -373,8 +407,45 @@ fn shape_number(shape: Shape) -> Option<u32> {
     shape_number_in(shape, crate::fast_keys::on())
 }
 
-/// [`shape_number`], looked up the quick way (`fast`) or through the tree.
+/// [`shape_number`] with `VICTORY_SHAPES_LEAN=1`: the thread's last shape,
+/// then the table of numbers.
+fn lean_number(shape: Shape) -> Option<u32> {
+    use std::hash::BuildHasher;
+    if let Some((last, at)) = LAST_SHAPE.get()
+        && last == shape
+    {
+        return Some(at);
+    }
+    let hash = std::hash::BuildHasherDefault::<crate::fast_keys::WordHash>::new().hash_one(shape);
+    // (A number is in the table only after its shape is in the other, both under the lock.)
+    let is = |number: u32| ALL_SHAPES.get(number as usize) == Some(&shape);
+    let found = SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner()).numbers.find(hash, is);
+    let at = match found {
+        Some(at) => at,
+        None => {
+            let mut shapes = SHAPE_TABLE.write().unwrap_or_else(|e| e.into_inner());
+            match shapes.numbers.find(hash, is) {
+                Some(at) => at,
+                None if shapes.numbers.len() >= SHAPES => return None,
+                None => {
+                    let at = shapes.numbers.len() as u32;
+                    ALL_SHAPES.set(at as usize, shape);
+                    shapes.numbers.insert(hash, at);
+                    at
+                }
+            }
+        }
+    };
+    LAST_SHAPE.set(Some((shape, at)));
+    Some(at)
+}
+
+/// [`shape_number`], looked up the quick way (`fast`) or through the tree
+/// (with `VICTORY_SHAPES_LEAN=1` there is one way).
 fn shape_number_in(shape: Shape, fast: bool) -> Option<u32> {
+    if lean() {
+        return lean_number(shape);
+    }
     if fast {
         if let Some((last, at)) = LAST_SHAPE.get()
             && last == shape
@@ -503,7 +574,7 @@ pub(super) fn current(i: u32, generation: u32) -> bool {
 /// The shapes of placed views kept (for the views line).
 #[cfg(windows)]
 pub(super) fn shapes() -> usize {
-    SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner()).index.len()
+    SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner()).count()
 }
 
 #[cfg(test)]
@@ -761,6 +832,37 @@ mod tests {
         // A shape after a cached one is not taken for it.
         assert_eq!(shape_number_in(shape(7, false), true), shape_number_in(shape(7, false), false));
         assert_ne!(shape_number_in(shape(7, false), true), shape_number_in(shape(7, true), true));
+    }
+
+    /// `VICTORY_SHAPES_LEAN=1`: past the first table of numbers (393,216
+    /// shapes) every number still gives the shape it was given for, and every
+    /// shape its number, from another thread too. By itself, for it leaves
+    /// 400,000 shapes (some 50 MiB) in the process's table:
+    /// `VICTORY_SHAPES_LEAN=1 VICTORY_SHAPES_SHARED=1 VICTORY_FAST_KEYS=1 cargo test -p victory-gpu --lib lean_shapes_stay -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs three switches and a process of its own: run by name"]
+    fn lean_shapes_stay_themselves_past_the_first_table() {
+        if !lean() {
+            println!("SKIPPED lean_shapes_stay_themselves_past_the_first_table: needs VICTORY_SHAPES_LEAN, VICTORY_SHAPES_SHARED and VICTORY_FAST_KEYS=1");
+            return;
+        }
+        const ALL: u32 = 400_000;
+        let shape = |n: u32| -> Shape { (n % 3 == 0, std::array::from_fn(|k| if k == 4 { n } else { 0x5ee4_0000 }), [n / 7; 14]) };
+        let bytes = || SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner()).numbers.bytes();
+        let numbers: Vec<u32> = (0..ALL).map(|n| shape_number(shape(n)).expect("room")).collect();
+        assert!(bytes() > 4 << 20, "the table was to grow: {}", bytes());
+        let check = || {
+            for (n, &at) in (0..ALL).zip(&numbers) {
+                assert_eq!(shape_at(at as usize), Some(shape(n)), "number {at}");
+                assert_eq!(shape_number(shape(n)), Some(at), "shape {n}");
+            }
+        };
+        check();
+        std::thread::scope(|s| {
+            s.spawn(check);
+        });
+        let t = SHAPE_TABLE.read().unwrap_or_else(|e| e.into_inner());
+        assert_eq!((t.index.len(), t.hashed.len(), t.list.len()), (0, 0, 0), "no shape is kept a second time");
     }
 
     /// Other views are never named whole, and a table record's words read

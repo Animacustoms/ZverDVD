@@ -162,6 +162,13 @@ KNOWN = {
         ('1:6-18', "a table of Opus: libopus 1.5.2's (silk/tables_pulses_per_block.c, silk_pulses_per_block_iCDF, its first row; BSD-3-Clause), equal number for number"),
     ('crates/victory-hle/src/opus/silk/tables.rs', '020df106160933f38609ad311539032ecb6ebe7dac42dbb4abab2e688e9c11b5'):
         ('1:6-18', "a table of Opus: libopus 1.5.2's (silk/tables_pulses_per_block.c, silk_pulses_per_block_iCDF, its second row; BSD-3-Clause), equal number for number"),
+    # (These looked at on 31 December 2026.)
+    ('crates/victory-gpu/src/light_grow.rs', '0656ee43f37a429628c19469b617f943f1ce308e856685d933e9c46ef07e54d4'):
+        ('2:1-7', 'a test of ours: it counts up'),
+    ('crates/victory-gpu/src/light_grow.rs', '49658628021619b4c17b7b5327f66bee220e6d9425b45918d0a211af95023338'):
+        ('2:2-8', 'a test of ours: it counts up'),
+    ('tools/macos/tests/whole-primitives.sh', '40994d9dc61de32b8f4572a76cbcccb3a80a5314c9dd91376acdc6d658bcb8e2'):
+        ('2:5-11', 'a test of ours: it counts up'),
 }
 
 LARGEST = 2 << 30  # the title's packages are not to be read by mistake

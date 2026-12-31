@@ -137,6 +137,8 @@ pub struct OpusDecoder {
     /// Concealment scratch for the hybrid high band, which is summed onto the
     /// SILK concealment rather than replacing it (libopus `celt_accum`).
     w_plc_celt: Vec<f32>,
+    /// ZverDVD (`VICTORY_OPUS_LEAN`): see [`Self::set_lean`].
+    lean: bool,
 }
 
 /// Shows the decoder's configuration and omits its coding state, for the same
@@ -219,7 +221,25 @@ impl OpusDecoder {
             w_transition: Vec::new(),
             w_plc: Vec::new(),
             w_plc_celt: Vec::new(),
+            lean: false,
         })
+    }
+
+    /// ZverDVD (`VICTORY_OPUS_LEAN`): fewer clears and copies, and more numbers
+    /// at a time, for the same samples to the bit. For a new decoder only; kept
+    /// over [`Self::reset_state`].
+    pub fn set_lean(&mut self) {
+        self.lean = true;
+        self.celt_dec.set_lean();
+        self.set_lean_silk();
+    }
+
+    fn set_lean_silk(&mut self) {
+        for state in &mut self.silk_dec.channel_state {
+            state.lean = true;
+        }
+        self.silk_resampler.lean = true;
+        self.silk_resampler_r.lean = true;
     }
 
     /// Write one decoded SILK frame into `output`, resampling to the API rate.
@@ -706,6 +726,7 @@ impl OpusDecoder {
             w_transition,
             w_plc,
             w_plc_celt,
+            lean: _,
         } = self;
         #[cfg(feature = "probe")]
         {
@@ -743,6 +764,9 @@ impl OpusDecoder {
         w_transition.clear();
         w_plc.clear();
         w_plc_celt.clear();
+        if self.lean {
+            self.set_lean_silk();
+        }
         Ok(())
     }
 
@@ -1249,7 +1273,6 @@ impl OpusDecoder {
                     let f5 = (self.sampling_rate / 200) as usize;
                     let f2_5 = f5 / 2;
                     let red_end_band = celt_endband_for_bandwidth(bandwidth);
-                    let mut red_buf = [0.0f32; 480]; // F5 * <=2ch, planar
                     let mut red_bytes = 0usize;
                     if self.sampling_rate == 48000 && rc.tell() + 17 <= (plen as i32) * 8 {
                         redundancy = true;
@@ -1260,6 +1283,14 @@ impl OpusDecoder {
                             red_bytes = 0;
                         }
                     }
+                    let mut red_room: [f32; 480]; // F5 * <=2ch, planar
+                    // ZverDVD (`VICTORY_OPUS_LEAN`): only where it is used.
+                    let red_buf: &mut [f32] = if redundancy || !self.lean {
+                        red_room = [0.0f32; 480];
+                        &mut red_room
+                    } else {
+                        &mut []
+                    };
                     // A redundant frame already bridges the seam, so it replaces
                     // the cross-fade rather than stacking with it
                     // (opus_decoder.c:532). Conceal before the redundant frame
@@ -1321,12 +1352,12 @@ impl OpusDecoder {
                         let window = celt::modes::default_mode().window;
                         let region = &mut output[out_start..out_start + sub_output_len];
                         if celt_to_silk {
-                            redundancy_fade_start(region, &red_buf, f2_5, self.channels, window);
+                            redundancy_fade_start(region, red_buf, f2_5, self.channels, window);
                         } else {
                             redundancy_fade_end(
                                 region,
                                 sub_frame_size,
-                                &red_buf,
+                                red_buf,
                                 f2_5,
                                 self.channels,
                                 window,
@@ -1455,7 +1486,14 @@ impl OpusDecoder {
                     }
 
                     let silk_out_len = sub_frame_size * self.channels;
-                    self.w_silk_out[..silk_out_len].fill(0.0);
+                    // ZverDVD (`VICTORY_OPUS_LEAN`): not where SILK gave the
+                    // whole frame, which is then written over all of it.
+                    let whole = ret > 0
+                        && ret as i64 * self.sampling_rate as i64
+                            >= sub_frame_size as i64 * internal_sample_rate as i64;
+                    if !self.lean || !whole {
+                        self.w_silk_out[..silk_out_len].fill(0.0);
+                    }
                     if ret > 0 {
                         let decoded_samples = ret as usize;
                         if decoded_samples >= 2 {
@@ -1554,9 +1592,16 @@ impl OpusDecoder {
                     let f5 = (self.sampling_rate / 200) as usize;
                     let f2_5 = f5 / 2;
                     let red_end_band = celt_endband_for_bandwidth(bandwidth);
-                    let mut red_buf = [0.0f32; 480];
                     let mut redundant_rng = 0u32;
                     let do_red = redundancy && self.sampling_rate == 48000;
+                    let mut red_room: [f32; 480];
+                    // ZverDVD (`VICTORY_OPUS_LEAN`): only where it is used.
+                    let red_buf: &mut [f32] = if do_red || !self.lean {
+                        red_room = [0.0f32; 480];
+                        &mut red_room
+                    } else {
+                        &mut []
+                    };
                     // As in the SILK-only arm: a redundant frame replaces the
                     // mode-switch cross-fade (opus_decoder.c:532), and the
                     // concealment must run before the redundant frame or the
@@ -1621,12 +1666,12 @@ impl OpusDecoder {
                         let window = celt::modes::default_mode().window;
                         let region = &mut output[out_start..out_start + silk_out_len];
                         if celt_to_silk {
-                            redundancy_fade_start(region, &red_buf, f2_5, self.channels, window);
+                            redundancy_fade_start(region, red_buf, f2_5, self.channels, window);
                         } else {
                             redundancy_fade_end(
                                 region,
                                 sub_frame_size,
-                                &red_buf,
+                                red_buf,
                                 f2_5,
                                 self.channels,
                                 window,

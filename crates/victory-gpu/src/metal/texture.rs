@@ -1424,6 +1424,45 @@ fn check_untracked(viewed: &[ViewedEntry], untracked: &[usize], out: &mut Vec<Ar
     }
 }
 
+/// mac (`VICTORY_METAL_LATE_TEXTURES=1`, log only): the viewed textures
+/// uploaded before whose memory the write watch says was written since a look
+/// last took it join `out`. Nothing is marked or taken.
+pub(crate) fn written_since_look(out: &mut Vec<Arc<MetalTexture>>) {
+    written_since(&VIEWED.read().unwrap_or_else(|e| e.into_inner()), out);
+}
+
+fn written_since(viewed: &[ViewedEntry], out: &mut Vec<Arc<MetalTexture>>) {
+    for e in viewed {
+        if e.kept_clean(|bit| crate::watch::clean_bit(Some(bit))) == Some(true) {
+            continue;
+        }
+        let t = &e.tex;
+        let bit = t.tracked_bit.load(Ordering::Relaxed);
+        if t.late_counted() && bit != u32::MAX && !crate::watch::clean_bit(Some(bit)) {
+            out.push(t.clone());
+        }
+    }
+}
+
+/// mac (`VICTORY_METAL_LATE_TEXTURES=1`, log only): how many viewed textures
+/// that go by the title's memory have a write watch and how many have none,
+/// then the same of those `size` wide and high.
+pub(crate) fn viewed_with_watch(size: (u32, u32)) -> [usize; 4] {
+    let mut out = [0; 4];
+    for e in VIEWED.read().unwrap_or_else(|e| e.into_inner()).iter() {
+        let t = &e.tex;
+        if t.live_slots.load(Ordering::Relaxed) == 0 || t.gpu_written.load(Ordering::Relaxed) {
+            continue;
+        }
+        let without = usize::from(t.tracked_state.load(Ordering::Relaxed) != 1);
+        out[without] += 1;
+        if (t.width, t.height) == size {
+            out[2 + without] += 1;
+        }
+    }
+    out
+}
+
 pub(crate) fn refresh_viewed(frame: u64, stream: &mut Stream) -> Vec<Staging> {
     refresh_viewed_as(frame, stream, false)
 }
@@ -1519,6 +1558,7 @@ fn refresh_viewed_as(frame: u64, stream: &mut Stream, background: bool) -> Vec<S
     // mac (`VICTORY_METAL_BG_NO_WAIT=1`): what a submission needs to know of
     // this look to leave it running, before any dirty page is taken.
     if background {
+        super::late_textures::look(frame, &todo);
         background::scanned(&todo);
     }
     let taking = std::time::Instant::now();
@@ -2061,7 +2101,7 @@ fn made_of_keyed(memory: usize, desc: &ResourceDesc, key: crate::resource::Memor
     // mac (`VICTORY_METAL_ALIAS_SHARE`): one placed for a placement of the
     // pool the title gave back is not this resource's ([`texture_of`]'s
     // write path takes it out and makes this placement's).
-    if needed & !t.usage & !t.may_lack() != 0 || of_old_pool(t) {
+    if t.lacks(needed) != 0 || of_old_pool(t) {
         return None;
     }
     if desc.flags & (RENDER_TARGET | DEPTH_FLAG | UNORDERED) != 0 {
@@ -2097,7 +2137,7 @@ fn texture_of_keyed(memory: usize, desc: &ResourceDesc, key: crate::resource::Me
     let needed = usage_for(desc);
     // What `t` lacks of it: a lazily made texture gets pixel format views
     // only when a view needs them (`MetalTexture::view`).
-    let missing = |t: &MetalTexture| needed & !t.usage & !t.may_lack();
+    let missing = |t: &MetalTexture| t.lacks(needed);
     // The key's memory is `memory`: its map.
     let shard = texture_shard(memory);
     // Read-only fast path: parallel heap-sync threads avoid serializing on TEXTURES.
@@ -2216,6 +2256,13 @@ fn usage_for(desc: &ResourceDesc) -> u64 {
     1 | 0x10
         | if desc.flags & (RENDER_TARGET | DEPTH_FLAG) != 0 { 4 } else { 0 }
         | if desc.flags & UNORDERED != 0 && writable { 2 } else { 0 }
+        // mac (`VICTORY_METAL_ATOMIC_LAYERS`, off unless set).
+        | super::atomic_layers::usage(raw, desc.flags & UNORDERED != 0, desc.sample_count, || layered(desc))
+}
+
+/// Whether a texture of `desc` has more than one slice or level.
+fn layered(desc: &ResourceDesc) -> bool {
+    desc.depth_or_array_size > 1 || crate::resource::mip_count(desc) > 1
 }
 
 /// A texture for `desc` at `memory`, with `more` usage than it needs; made
@@ -2275,6 +2322,7 @@ pub(super) fn described(desc: &ResourceDesc, more: u64) -> Option<Described> {
     if !format::shader_writable(format) {
         usage &= !2;
     }
+    let usage = super::atomic_layers::kept(usage, raw_format, format, samples, layered(desc));
     Some(Described { format, samples, layers, kind, target, usage })
 }
 
@@ -2469,10 +2517,12 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, key: Option<(MemoryKey
     if !format::shader_writable(format) {
         usage &= !2;
     }
+    usage = super::atomic_layers::kept(usage, raw_format, format, samples, layered(desc));
     let candidate = super::rt_usage::candidate(desc.flags, samples, raw_format, more);
     // mac (`VICTORY_METAL_RT_LAZY_UNORDERED`): one the title may write from a shader, of a shape it was never seen to.
     let unordered = card.is_none()
         && desc.dimension == TEXTURE_2D
+        && usage & super::atomic_layers::ATOMIC == 0
         && super::rt_unordered::wanted(desc.flags, samples, layers, (desc.width as u32, desc.height.max(1), format), more);
     let lazy = key.filter(|_| candidate && lazy_on() || unordered).map(|key| Lazy { key, desc: *desc });
     if lazy.is_some() {
@@ -2552,8 +2602,23 @@ fn make_as(memory: usize, desc: &ResourceDesc, more: u64, key: Option<(MemoryKey
     let (made, pool, apart) = match placed {
         Some((made, pool)) => (made, Some(pool), None),
         // mac (`VICTORY_METAL_ATOMIC_ROOM`, off unless set): with room behind it, if it needs any.
-        None => super::atomic_room::texture(m, args).map(|(made, apart)| (made, None, apart))?,
+        None => match super::atomic_room::texture(m, args) {
+            Some((made, apart)) => (made, None, apart),
+            // mac (`VICTORY_METAL_ATOMIC_LAYERS`): refused with atomics: without, as before.
+            None if usage & super::atomic_layers::ATOMIC != 0 => {
+                usage &= !super::atomic_layers::ATOMIC;
+                args.usage = usage;
+                let (made, apart) = super::atomic_room::texture(m, args)?;
+                super::atomic_layers::refused(format, [desc.width as u32, desc.height.max(1), depth.max(layers), mips]);
+                (made, None, apart)
+            }
+            None => return None,
+        },
     };
+    if desc.flags & UNORDERED != 0 {
+        let shape = [desc.width as u32, desc.height.max(1), depth.max(layers), mips];
+        super::atomic_layers::made(crate::resource::pc_format(desc.format), desc.dimension == TEXTURE_3D, shape, usage, pool.is_some());
+    }
     if super::wide_r8::is(format, desc.format) {
         super::wide_r8::made(desc);
     }
@@ -3404,7 +3469,11 @@ fn promote_in(
         }
         None
     };
-    let full = old.usage | 0x10 | if format::shader_writable(old.format) { 2 } else { 0 };
+    let full = old.usage
+        | 0x10
+        | if format::shader_writable(old.format) { 2 } else { 0 }
+        // mac (`VICTORY_METAL_ATOMIC_LAYERS`): else it would be made again for them, its texels lost.
+        | super::atomic_layers::usage(pixel(&lazy.desc), true, lazy.desc.sample_count, || layered(&lazy.desc));
     let Some(new) = make(old.memory, &lazy.desc, full, None) else {
         return refuse("no texture");
     };
@@ -3575,6 +3644,18 @@ impl MetalTexture {
             Some(lazy) if lazy.desc.flags & UNORDERED != 0 => 0x10 | 2,
             Some(_) => 0x10,
         }
+    }
+
+    /// What it lacks of the usage `needed` of a resource at its memory. One
+    /// made for an RGB9E5 resource gets no atomics
+    /// (`VICTORY_METAL_ATOMIC_LAYERS`) and is not made again for them alone:
+    /// that would lose what is in it, at every look.
+    fn lacks(&self, needed: u64) -> u64 {
+        let lacks = needed & !self.usage & !self.may_lack();
+        if lacks == super::atomic_layers::ATOMIC && format::pixel(crate::resource::pc_format(self.console_format)) == mtl::RGB9E5_FLOAT {
+            return 0;
+        }
+        lacks
     }
 
     /// mac (`VICTORY_METAL_RT_LAZY_UNORDERED`): whether it is one of those the switch makes without shader write, and
@@ -3879,6 +3960,13 @@ impl MetalTexture {
         staging
     }
 
+    /// Whether the title's memory is still uploaded into it: no target, and
+    /// nothing of the GPU's in it. The depth side of such a depth texture can
+    /// have changed without its twin's knowing: uploads tell the twin nothing.
+    pub(crate) fn title_fed(&self) -> bool {
+        !self.target && !self.gpu_written.load(Ordering::Relaxed)
+    }
+
     /// The GPU wrote the texture (a copy into it): mark it GPU-written so
     /// stale CPU memory is never uploaded over it (matching D3D12's `host_written`).
     pub(crate) fn gpu_wrote(&self) {
@@ -3939,6 +4027,27 @@ impl MetalTexture {
     fn take_dirty_inner(&self, frame: u64, force_check: bool) -> Option<(bool, bool, Vec<(usize, usize)>, Vec<(usize, usize)>, u64)> {
         let look = self.look_begin(frame, force_check)?;
         self.take_dirty_looked(&look)
+    }
+
+    /// mac (`VICTORY_METAL_LATE_TEXTURES=1`, log only): whether it is one of
+    /// those counted: shown by a slot, fed from the title's memory, uploaded
+    /// before and with a write watch.
+    pub(crate) fn late_counted(&self) -> bool {
+        self.live_slots.load(Ordering::Relaxed) > 0
+            && !self.gpu_written.load(Ordering::Relaxed)
+            && self.tried.load(Ordering::Relaxed)
+            && self.tracked_state.load(Ordering::Relaxed) == 1
+    }
+
+    /// The same: what it is, and the bytes of memory a look asks about.
+    pub(crate) fn late_what(&self) -> (super::late_textures::What, usize) {
+        let size = (self.width, self.height, self.depth_or_layers);
+        (super::late_textures::What { size, format: self.format }, self.watched.1)
+    }
+
+    /// The same: the frame of the last look at it.
+    pub(crate) fn look_frame(&self) -> u64 {
+        self.checked.load(Ordering::Relaxed)
     }
 
     /// The start of a look at the texture's memory in frame `frame`: none
@@ -4353,6 +4462,11 @@ impl MetalTexture {
         ensure_tiled(&mut tiled_vec);
         {
             let tiled = &mut tiled_vec[..len];
+            // mac (`VICTORY_METAL_UPLOAD_ONCE=1|2`, from WinMac #874): what the
+            // compare above knows already.
+            let compared = super::upload_once::Compared::of(&changed_pages, direct.is_none(), memory, len, |pi| {
+                st.unmapped.contains(&(first_page + pi))
+            });
             // Read only the tiled bytes actually needed by the plan.
             let mut read_spans: Vec<(usize, usize)> = Vec::new();
             for &(sub, ref band) in &plan {
@@ -4360,7 +4474,7 @@ impl MetalTexture {
                     Some((_, tr)) => (tr.start.min(len), tr.end.min(len)),
                     None => span(sub),
                 };
-                if a < b && !read_spans.contains(&(a, b)) {
+                if a < b && !read_spans.contains(&(a, b)) && !compared.has_read(a, b) {
                     let t = clock();
                     read_span(tiled, memory, a, b, &st.unmapped, direct, &mut reads);
                     step(Step::Copy, t, b - a);
@@ -4465,6 +4579,8 @@ impl MetalTexture {
                     }
                     super::streaming::add(super::streaming::C::PagesOnePass, sub_pages.len() as u64);
                     hash_sub_and_pages(&tiled[a..b], &sub_pages, &mut sub_hashes)
+                } else if tried && !first_sub && compared.differs(a, b) {
+                    2 // (not known, as after some rows alone)
                 } else {
                     hash_bytes(&tiled[a..b])
                 };
@@ -4494,7 +4610,7 @@ impl MetalTexture {
                 // SAFETY: `batch.alloc(sub_bytes)` returned a unique slice of at least `sub_bytes`.
                 let linear = unsafe { std::slice::from_raw_parts_mut(ptr, sub_bytes) };
                 let t = clock();
-                let detile_res = if depth == 1 && sub_bytes >= (512 << 10) && info.height >= 128 && row > 0 {
+                let detile_res = if depth == 1 && sub_bytes >= super::upload_once::split_from() && info.height >= 128 && row > 0 {
                     // Split large 2D frames (e.g. 1920x1088 video textures) across rayon workers.
                     // mac (`VICTORY_METAL_DETILE_MACRO=1`): each band begins on a micro tile
                     // (16 rows at most), so that it is detiled block by block (64 KiB blocks
@@ -5378,7 +5494,7 @@ mod tests {
             println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
             return;
         }
-        use crate::metal::streaming::{C, Switch, counted, test_set};
+        use crate::metal::streaming::{C, Switch, counted_here as counted, test_set};
         const RGBA8_UNORM: u32 = 28;
         let (_, mut desc) = crate::resource::texture_memory(crate::resource::test_texture(1024, 1024, RGBA8_UNORM, 1)).expect("desc");
         desc.mip_levels = 6;
@@ -5790,12 +5906,12 @@ mod tests {
         assert_eq!(super::super::metal().expect("the bridge").errors(), 0);
     }
 
-    /// mac (`VICTORY_METAL_SMALL_PASSES=1` with `VICTORY_METAL_ALIAS_SHARE=1`
-    /// and `VICTORY_METAL_RT_LAZY_USAGE=1`, by which the pool is laid out, in the
-    /// shell's environment; skipped without the last two): a target
+    /// mac (`VICTORY_METAL_ALIAS_SHARE=1` and `VICTORY_METAL_RT_LAZY_USAGE=1`,
+    /// by which the pool is laid out, in the shell's environment; skipped
+    /// without them): a target
     /// that shares memory with another in the title's pool gets shader write in
     /// memory of its own, with its texels, and keeps them when the other is
-    /// written. Without the first the bridge refuses it and it stays as it is.
+    /// written, whatever `VICTORY_METAL_SMALL_PASSES` is.
     /// Both without room behind a small texture that shaders write and with it
     /// (`super::atomic_room`): then the new one lies in a heap of its own.
     #[test]
@@ -5880,20 +5996,14 @@ mod tests {
         clear(&t, 0.5);
         assert!(reads(&t, HALF));
         let own = with_shader_write(t.clone());
-        if shared.is_none() || std::env::var("VICTORY_METAL_SMALL_PASSES").is_ok_and(|v| v == "1") {
-            assert!(own.usage & 2 != 0 && !own.in_pool(), "{name}: room {room}: not made again with shader write");
-            assert!(Arc::ptr_eq(&texture_of(first, &desc).expect("target"), &own), "the table still has the old one");
-            assert_eq!(own.room_apart().is_some_and(|bytes| bytes > 0), room != 0, "{name}: room {room}: {:?} behind it", own.room_apart());
-            if let Some(other) = &other {
-                clear(other, 1.0);
-                assert!(reads(other, ONE), "{name}: room {room}: the other one is not written");
-            }
-            assert!(reads(&own, HALF), "{name}: room {room}: its texels are not its own");
-        } else {
-            assert!(Arc::ptr_eq(&own, &t) && t.usage & 2 == 0, "without the switch it stays as it is");
-            clear(other.as_ref().expect("in the pool"), 1.0);
-            assert!(reads(&t, ONE), "{name}: the two do not share memory");
+        assert!(own.usage & 2 != 0 && !own.in_pool(), "{name}: room {room}: not made again with shader write");
+        assert!(Arc::ptr_eq(&texture_of(first, &desc).expect("target"), &own), "the table still has the old one");
+        assert_eq!(own.room_apart().is_some_and(|bytes| bytes > 0), room != 0, "{name}: room {room}: {:?} behind it", own.room_apart());
+        if let Some(other) = &other {
+            clear(other, 1.0);
+            assert!(reads(other, ONE), "{name}: room {room}: the other one is not written");
         }
+        assert!(reads(&own, HALF), "{name}: room {room}: its texels are not its own");
         assert_eq!(m.errors(), 0);
         m.release(out.handle);
         atomic_room::FORCED.set(None);
@@ -6095,6 +6205,255 @@ mod tests {
         crate::watch::tests::free(pool_b);
     }
 
+    /// A title texture of DXGI format `format`, 40 x 23, as D3D12 describes it.
+    fn of_shape(dimension: u32, format: u32, depth_or_layers: u16, levels: u16, samples: u32, flags: u32) -> ResourceDesc {
+        // SAFETY: numbers only.
+        let mut d: ResourceDesc = unsafe { std::mem::zeroed() };
+        (d.dimension, d.format, d.width, d.height) = (dimension, format, 40, if dimension == TEXTURE_1D { 1 } else { 23 });
+        (d.depth_or_array_size, d.mip_levels, d.sample_count, d.flags) = (depth_or_layers, levels, samples, flags);
+        d
+    }
+
+    /// `VICTORY_METAL_ATOMIC_LAYERS` on (or off) for this thread's textures while it lives.
+    struct AtomicLayers;
+    impl AtomicLayers {
+        fn set(on: bool) -> Self {
+            super::super::atomic_layers::FORCED.set(Some(on));
+            Self
+        }
+    }
+    impl Drop for AtomicLayers {
+        fn drop(&mut self) {
+            super::super::atomic_layers::FORCED.set(None);
+        }
+    }
+
+    /// mac (`VICTORY_METAL_ATOMIC_LAYERS=1`, from HybridMac e6d74b9, as the
+    /// two tests after it): Metal ends the process where a texture asks for
+    /// atomics it cannot have: whatever the title makes, and whatever usage
+    /// the texture before it at its memory had, only the formats that take
+    /// them come out with them; and none does without the switch.
+    #[test]
+    fn atomics_are_asked_for_with_no_format_that_has_none() {
+        use crate::metal::atomic_layers::ATOMIC;
+        for on in [false, true] {
+            let _switch = AtomicLayers::set(on);
+            let mut with = 0;
+            for (dimension, samples) in [(TEXTURE_1D, 1), (TEXTURE_2D, 1), (TEXTURE_2D, 0), (TEXTURE_2D, 4), (TEXTURE_3D, 1)] {
+                for (dxgi, slices, levels) in (1..=191).flat_map(|f| [(f, 1, 1), (f, 6, 1), (f, 1, 3), (f, 4, 2)]) {
+                    for (flags, more) in (0..8).flat_map(|f| [(f, 0), (f, if on { ATOMIC } else { 0 }), (f, if on { 0x17 | ATOMIC } else { 0x17 })]) {
+                        let d = of_shape(dimension, dxgi, slices, levels, samples, flags);
+                        let Some(made) = described(&d, more) else { continue };
+                        let layered = slices > 1 || levels > 1;
+                        let what = format!("dxgi {dxgi} as {} of kind {}, {slices} slices, {levels} levels, flags {flags}, {more:#x}", made.format, made.kind);
+                        if made.usage & ATOMIC != 0 {
+                            with += 1;
+                            assert!(made.samples == 1 && layered && matches!(made.format, mtl::R32_UINT | mtl::R32_SINT), "{what}");
+                            assert_eq!(format::pixel(crate::resource::pc_format(dxgi)), made.format, "{what}");
+                        }
+                        if more == 0 && layered && samples <= 1 && flags & UNORDERED != 0 && matches!(dxgi, 42 | 43) {
+                            // `usage_for` asks and `described` keeps, else it would be made again at every look.
+                            assert_eq!(made.usage & ATOMIC, usage_for(&d) & ATOMIC, "{what}");
+                        }
+                    }
+                }
+            }
+            assert_eq!(with > 0, on, "{with} textures with atomics");
+        }
+    }
+
+    /// The textures `VICTORY_METAL_ATOMIC_LAYERS` asks atomics for are made by
+    /// both ways a title texture is, alone and at a place in a heap, and viewed
+    /// in the formats the title views such memory in.
+    #[test]
+    fn textures_with_atomics_are_made_alone_and_in_a_heap() {
+        let name = "textures_with_atomics_are_made_alone_and_in_a_heap";
+        let Some(m) = super::super::metal() else {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        };
+        let _switch = AtomicLayers::set(true);
+        let kinds = [(TEXTURE_3D, 192, 1), (TEXTURE_3D, 8, 3), (TEXTURE_2D, 6, 1), (TEXTURE_2D, 1, 4), (TEXTURE_2D, 1, 1)];
+        for ((dimension, slices, levels), dxgi, flags) in kinds.into_iter().flat_map(|k| [(k, 42, 4), (k, 42, 5), (k, 43, 4)]) {
+            let d = of_shape(dimension, dxgi, slices, levels, 1, flags);
+            let made = described(&d, 0).expect("a Metal format");
+            let alone = for_handle(&d, 0).expect("a texture of its own memory");
+            assert_eq!(alone.usage, made.usage);
+            let args = TextureArgs {
+                kind: made.kind,
+                format: made.format,
+                width: d.width,
+                height: u64::from(d.height),
+                depth: if dimension == TEXTURE_3D { u64::from(slices) } else { 1 },
+                layers: u64::from(made.layers),
+                levels: u64::from(levels),
+                samples: 1,
+                usage: made.usage,
+                storage: 2,
+                ..Default::default()
+            };
+            let (size, _) = m.heap_texture_size(&args).expect("a size in a heap");
+            let (plain, _) = m.heap_texture_size(&TextureArgs { usage: args.usage & !0x20, ..args }).expect("a size in a heap");
+            let (heap, _) = m.placement_heap(size).expect("a heap");
+            let (placed, _) = m.placed_texture(heap, 0, &args).expect("a texture in the heap");
+            let views = if dimension == TEXTURE_3D { 1 } else { u32::from(slices) };
+            for (format, level) in [(mtl::R32_FLOAT, 0), (mtl::R32_SINT, 0), (mtl::RGB9E5_FLOAT, 0), (mtl::R32_UINT, u32::from(levels) - 1)] {
+                assert!(alone.view((format, made.kind, level, 1, 0, views, 0)).is_some(), "a view in format {format}");
+            }
+            println!("{name}: dxgi {dxgi} kind {} x{slices} levels {levels}: usage {:#x}, {size} bytes ({plain} without atomics)", made.kind, made.usage);
+            crate::metal::memory::bury(placed.handle);
+            crate::metal::memory::bury(heap);
+        }
+    }
+
+    /// With `VICTORY_METAL_ATOMIC_LAYERS` a volume of whole numbers at another
+    /// title texture's memory has it made again for atomics, once, and both use
+    /// that one. One made for RGB9E5 stays as it is, and so does every flat one.
+    #[test]
+    fn a_texture_is_made_again_for_atomics_only_where_they_need_it() {
+        let name = "a_texture_is_made_again_for_atomics_only_where_they_need_it";
+        if super::super::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        }
+        // Made-up addresses: the GPU alone writes such textures, nothing is read at them.
+        let at = |n: usize| 0x7100_0000_0000 + n * (16 << 20);
+        for on in [false, true] {
+            let _switch = AtomicLayers::set(on);
+            let mut keys = Vec::new();
+            let mut get = |memory: usize, d: &ResourceDesc| {
+                keys.push((memory, (crate::resource::memory_key(memory as u64, d).expect("a texture's key"), 0)));
+                texture_of(memory, d).expect("a texture")
+            };
+            let [colors, marks, light] = [28, 42, 67].map(|dxgi| of_shape(TEXTURE_3D, dxgi, 16, 1, 1, 4));
+            let atomics = |t: &MetalTexture| t.usage & crate::metal::atomic_layers::ATOMIC != 0;
+
+            let first = get(at(0), &colors);
+            let both = get(at(0), &marks);
+            assert_eq!((atomics(&first), atomics(&both), Arc::ptr_eq(&first, &both)), (false, on, !on));
+            assert_eq!(both.usage & first.usage, first.usage, "what the first could do, the second can");
+            assert!(Arc::ptr_eq(&both, &get(at(0), &colors)) && Arc::ptr_eq(&both, &get(at(0), &marks)));
+
+            let first = get(at(1), &light);
+            assert!(!atomics(&first) && Arc::ptr_eq(&first, &get(at(1), &marks)), "RGB9E5 is made again");
+            // The other way round it is viewed as RGB9E5 all the same.
+            let first = get(at(2), &marks);
+            assert!(atomics(&first) == on && Arc::ptr_eq(&first, &get(at(2), &light)));
+            assert!(first.view((mtl::RGB9E5_FLOAT, kind::THREE, 0, 1, 0, 1, 0)).is_some());
+
+            let flat = |dxgi| of_shape(TEXTURE_2D, dxgi, 1, 1, 1, 4);
+            let first = get(at(3), &flat(28));
+            assert!(!atomics(&first) && Arc::ptr_eq(&first, &get(at(3), &flat(42))), "a flat one is made again");
+            for (memory, key) in keys {
+                let mut map = texture_shard(memory).write().unwrap_or_else(|e| e.into_inner());
+                drop(map.as_mut().and_then(|m| m.remove(&key)));
+            }
+        }
+    }
+
+    /// mac (`VICTORY_METAL_UPLOAD_ONCE=1|2`, from WinMac #874): a texture
+    /// written again uploads the same bytes as without the switch, read
+    /// through the kernel and in place, whole and by rows, also where the
+    /// title let a page or a level go meanwhile (which nothing puts into the
+    /// look's buffer: the bytes of the look before lie there). In the title's
+    /// 64 KiB blocks a level has its pages to itself and is not hashed; in a
+    /// linear texture levels share pages and every one still is.
+    #[test]
+    fn with_upload_once_a_texture_written_again_uploads_the_same_bytes() {
+        let name = "with_upload_once_a_texture_written_again_uploads_the_same_bytes";
+        if super::super::metal().is_none() {
+            println!("SKIPPED {name}: no Metal bridge (VICTORY_METAL_DLL, WINEDLLPATH)");
+            return;
+        }
+        // (SW_64KB_S: four levels in blocks of their own, four in the tail's one.)
+        written_again_uploads_the_same(0x100 | 9, 8, true);
+        written_again_uploads_the_same(1, 5, false);
+    }
+
+    /// The test above for a texture of 1024x1024 in layout `layout`; `apart`: its levels share no page.
+    fn written_again_uploads_the_same(layout: u32, mips: u16, apart: bool) {
+        use crate::metal::upload_once::with_level;
+        const RGBA8_UNORM: u32 = 28;
+        let (_, mut desc) = crate::resource::texture_memory(crate::resource::test_texture(1024, 1024, RGBA8_UNORM, 1)).expect("desc");
+        desc.layout = layout;
+        desc.mip_levels = mips;
+        let size = crate::resource::texture_layout(&desc).expect("layout").planes[0].layout.size as usize;
+        let page = crate::watch::PAGE;
+        let pool = crate::watch::tests::pool(size.div_ceil(page));
+        let fill = |from: usize, to: usize, seed: usize| {
+            // SAFETY: inside the pool, which nothing guards (the looks below are given their pages).
+            let bytes = unsafe { std::slice::from_raw_parts_mut((pool + from) as *mut u8, to - from) };
+            for (i, b) in bytes.iter_mut().enumerate() {
+                *b = (((i + from).wrapping_mul(37) ^ (i >> 5)).wrapping_add(seed * 91) | 1) as u8;
+            }
+        };
+        // What a look hands to the GPU: level, slice, origin, size, and the bytes.
+        type Uploads = Vec<(u32, u32, [u32; 3], [u32; 3], Vec<u8>)>;
+        let wraps = [(pool, pool + size)];
+        let look = |t: &MetalTexture, level: u8, tried: bool, copy: &[(usize, usize)], zero: &[(usize, usize)], in_place: bool| -> Uploads {
+            let (mut cmds, mut batch) = (Vec::new(), StagingBatch::default());
+            with_level(level, || {
+                t.detile_dirty_inner(true, tried, copy, zero, 0, &mut cmds, &mut batch, in_place.then_some(&wraps[..]));
+            });
+            let chunks: Vec<(Handle, *mut u8)> =
+                batch.done.iter().chain(batch.current.as_ref().map(|c| &c.0)).map(|c| (c.raw().handle, c.raw().at)).collect();
+            let uploads = cmds
+                .iter()
+                .map(|c| {
+                    let at = chunks.iter().find(|(handle, _)| *handle == c.buf).expect("its chunk").1;
+                    // SAFETY: the look wrote these bytes of the chunk, which `batch` still holds.
+                    let bytes = unsafe { std::slice::from_raw_parts(at.add(c.offset as usize), (c.image * u64::from(c.size[2])) as usize) };
+                    (c.mip, c.slice, c.origin, c.size, bytes.to_vec())
+                })
+                .collect();
+            drop(batch.finish());
+            uploads
+        };
+        let not_known = |t: &MetalTexture| t.state.lock().unwrap_or_else(|e| e.into_inner()).hashes.iter().filter(|&&h| h == 2).count();
+        let pages_of = |t: &MetalTexture| t.state.lock().unwrap_or_else(|e| e.into_inner()).page_hashes.clone();
+        let all = [(pool, pool + size)];
+        for level in [1, 2] {
+            for in_place in [false, true] {
+                let what = format!("layout {layout:#x}, level {level}, {}", if in_place { "in place" } else { "through the kernel" });
+                let [plain, once] = [0, 1].map(|_| make(pool, &desc, 0, None).expect("a texture in the pool"));
+                let same = |tried: bool, copy: &[(usize, usize)], zero: &[(usize, usize)], step: &str| -> Uploads {
+                    let a = look(&plain, 0, tried, copy, zero, in_place);
+                    let b = look(&once, level, tried, copy, zero, in_place);
+                    assert!(!a.is_empty(), "{what}, {step}: nothing uploaded");
+                    assert!(a == b, "{what}, {step}: not the uploads made without the switch");
+                    assert_eq!(pages_of(&plain), pages_of(&once), "{what}, {step}");
+                    a
+                };
+                fill(0, size, 1);
+                same(false, &all, &[], "the first upload");
+                // All of it written again: levels with pages of their own are not hashed.
+                fill(0, size, 2);
+                same(true, &all, &[], "written whole");
+                assert_eq!(not_known(&plain), 0, "{what}: hashed without the switch");
+                assert_eq!(not_known(&once), if apart { usize::from(mips) } else { 0 }, "{what}: levels not hashed a second time");
+                // And again, but the title let its third page go.
+                fill(0, size, 3);
+                let gone = (pool + 2 * page, pool + 3 * page);
+                let uploads = same(true, &[(pool, gone.0), (gone.1, pool + size)], &[gone], "a page let go");
+                assert!(uploads.iter().any(|u| u.4.contains(&0)), "{what}: the page let go is not zeros (every other byte is not)");
+                // One page of it, there again: some rows.
+                fill(2 * page, 3 * page, 4);
+                same(true, &[gone], &[], "one page");
+                // The levels at the end, of which some share a page.
+                let last = (pool + (size - 1) / page * page, pool + size);
+                fill(last.0 - pool, size, 5);
+                same(true, &[last], &[], "the last page");
+                // A whole level let go (in blocks, level 3 is the second page): zeros, once.
+                let level_gone = (pool + page, pool + 2 * page);
+                same(true, &[], &[level_gone], "a level let go");
+                for (t, level) in [(&plain, 0), (&once, level)] {
+                    assert!(look(t, level, true, &[], &[level_gone], in_place).is_empty(), "{what}: zeros uploaded twice");
+                }
+            }
+        }
+        crate::watch::tests::free(pool);
+    }
+
     /// mac (`VICTORY_METAL_VIEWED_FAST=1`, from macbox-gdk 9344fd0): an
     /// entry's kept bit is asked alone, and is forgotten when its texture is
     /// found no longer passable: never uploaded or waiting for a finer mip,
@@ -6180,7 +6539,14 @@ mod tests {
         write(pool + page + 8);
         scan_kept(&viewed, &mut out);
         assert!(out.len() == 1 && Arc::ptr_eq(&out[0], &textures[1]), "the written texture is not the one looked at");
+        // (`VICTORY_METAL_LATE_TEXTURES`: it is the one behind its memory, until then.)
+        let mut late = Vec::new();
+        written_since(&viewed, &mut late);
+        assert!(late.len() == 1 && Arc::ptr_eq(&late[0], &textures[1]), "the written texture is not the late one");
         take(&textures[1], pool + page);
+        late.clear();
+        written_since(&viewed, &mut late);
+        assert!(late.is_empty(), "late with its pages taken");
         out.clear();
         scan_kept(&viewed, &mut out);
         assert!(out.is_empty(), "looked at again with its pages taken");

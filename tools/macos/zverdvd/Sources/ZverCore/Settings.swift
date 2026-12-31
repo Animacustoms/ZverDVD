@@ -282,9 +282,8 @@ public enum EnvBuilder {
         }
         if let v = s.controls.value, env[Controls.variable] == nil { env[Controls.variable] = v }
         if s.hdr, hdrScreen, env["VICTORY_HDR"] == nil { env["VICTORY_HDR"] = "1" }
-        if s.frameGen {
-            for (k, v) in frameGeneration where env[k] == nil { env[k] = v }
-        }
+        // (Off: the switch alone is left out, as in `PlayNow.environment`.)
+        for (k, v) in frameGeneration where env[k] == nil && (s.frameGen || k != PlayNow.frameSwitch) { env[k] = v }
         // The size of the output and of the interface's layout: both always named, never left to a default
         // of the scripts (the mode's own where nothing is chosen; a size set by hand in Advanced through the flags
         // wins).

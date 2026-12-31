@@ -334,6 +334,11 @@ pub fn find(file: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
         if let Some(total) = size(&pack).filter(|&t| pack.len() >= t) {
             return (pack.len() == total).then_some(std::borrow::Cow::Owned(pack));
         }
+        // (Its whole size at once: grown bit by bit it takes twice as much. A
+        // size no pack has is left to the growing, which ends at a bad stream.)
+        if let Some(total) = size(&pack).filter(|&t| t <= 1 << 30 && t > pack.capacity()) {
+            let _ = pack.try_reserve_exact(total - pack.len());
+        }
         at = at.next_multiple_of(16);
         let (out, used) = inflate(at)?;
         pack.extend(out);

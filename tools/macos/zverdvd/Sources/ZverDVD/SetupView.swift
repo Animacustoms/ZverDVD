@@ -50,10 +50,12 @@ struct SetupView: View {
         .underTheTitle()
         .preferredColorScheme(.dark)
         .environment(\.locale, model.lang.locale)
-        .task(id: setup.step) {
+        .task(id: "\(setup.step) \(setup.building)") {
             // What the player does elsewhere is seen by itself: the .dmg in Downloads, Rosetta 2 once its window was asked for.
             while Snapshot.folder == nil, setup.open, !Task.isCancelled, [.mac, .toolkit].contains(setup.step) {
-                if setup.step == .toolkit { await setup.lookForToolkit() } else if setup.askedForRosetta { setup.look() }
+                if setup.step == .toolkit { await setup.lookForToolkit() }
+                else if setup.building { if setup.buildCheck?.lacks.isEmpty != true { setup.lookForBuilding() } }
+                else if setup.askedForRosetta { setup.look() }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -62,7 +64,8 @@ struct SetupView: View {
     // MARK: The steps
 
     private func tape(_ s: Step, _ t: Loc) -> some View {
-        let done = s.rawValue < step.rawValue || (setup.updating && s != .engine && s != step), on = s == step && !done, bad = on && trouble != nil
+        let refused = s == .toolkit && step == .engine && setup.toolkitRefused
+        let done = (s.rawValue < step.rawValue && !refused) || (setup.updating && s != .engine && s != step && !refused) || (setup.building && s == .game && !model.settings.exePath.isEmpty), on = s == step && !done, bad = on && trouble != nil
         return HStack(spacing: 14) {
             Tape(stripe: Tape.steps[s.rawValue]).opacity(done || on ? 1 : 0.45)
             VStack(alignment: .leading, spacing: 3) {
@@ -86,13 +89,16 @@ struct SetupView: View {
         switch s {
         case .mac:
             if done { return "\(model.mac.chip.replacingOccurrences(of: "Apple ", with: "")), \(t("setup.gb", "\(gib)")), macOS \(system)" }
+            if setup.building { return t(setup.buildCheck.map { !$0.lacks.isEmpty } ?? setup.tooOld ? "setup.note.mac.missing" : "setup.note.mac.ok") }
             return t(setup.check?.ok == false ? "setup.note.mac.missing" : "setup.note.mac.ok")
         case .toolkit:
             if done { return setup.toolkit.map { $0.version.isEmpty ? t("setup.done") : t("setup.note.toolkit.version", $0.version) } ?? t("setup.done") }
+            if step == .engine, setup.toolkitRefused { return t(trouble == "toolkit_old" ? "setup.note.toolkit.old" : "setup.toolkit.bad") }
             if on { return t(setup.toolkit?.kind == .old ? "setup.note.toolkit.old" : "setup.note.toolkit.waiting") }
             return t("setup.note.toolkit")
         case .engine:
             if done { return t("setup.note.engine.done") }
+            if setup.building { return t(!on ? "setup.note.build" : trouble != nil ? "setup.note.engine.stopped" : setup.frozen ? "setup.note.engine.paused" : "setup.note.build.now") }
             if offers { return t("setup.note.engine.new", Release.version) }
             guard on else { return t("setup.note.engine") }
             if let trouble { return t(trouble == "start" ? "setup.note.engine.no_start" : "setup.note.engine.stopped") }
@@ -112,6 +118,7 @@ struct SetupView: View {
     private func foot(_ t: Loc) -> String {
         if preparing { return t("setup.foot.shaders") }
         if setup.updating { return t("setup.foot.update") }
+        if setup.building { return t("setup.foot.build") }
         return step == .ready ? t("setup.foot.ready") : t("setup.foot.step", step.rawValue + 1, 4)
     }
 
@@ -120,9 +127,9 @@ struct SetupView: View {
     @ViewBuilder
     private func page(_ t: Loc) -> some View {
         switch step {
-        case .mac: macPage(t)
+        case .mac: if setup.building { lacksPage(t) } else { macPage(t) }
         case .toolkit: toolkitPage(t)
-        case .engine: if offers { updatePage(t) } else if let trouble { troublePage(trouble, t) } else { enginePage(t) }
+        case .engine: if offers { updatePage(t) } else if let trouble { troublePage(trouble, t) } else if setup.building { buildPage(t) } else { enginePage(t) }
         case .game: gamePage(t)
         case .ready: if let share = model.preparing { shadersPage(share, t) } else { readyPage(t) }
         }
@@ -162,14 +169,55 @@ struct SetupView: View {
         }
     }
 
+    /// What building needs of this Mac, with what is not there named; the keys under it see to that.
+    @ViewBuilder
+    private func lacksPage(_ t: Loc) -> some View {
+        if let check = setup.buildCheck {
+            title(t(check.lacks.isEmpty ? "setup.build.title" : "setup.mac.missing"))
+            row(t("setup.mac.space"), t("setup.gb", "\(check.free)"), ok: check.free >= check.needs)
+            row("Rosetta 2", t(check.lacks.contains(.rosetta) ? "setup.mac.rosetta.none" : "setup.mac.rosetta.there"), ok: !check.lacks.contains(.rosetta))
+            row(t("setup.build.tools"), self.t(Set(check.lacks).isDisjoint(with: [.tools, .licence, .toolsOld])), ok: Set(check.lacks).isDisjoint(with: [.tools, .licence, .toolsOld]))
+            row("Homebrew", self.t(!check.lacks.contains(.brew)), ok: !check.lacks.contains(.brew), line: false)
+            Text(check.lacks.first.map { t("setup.build.lack.\($0.rawValue)", check.needs) } ?? t("setup.build.help"))
+                .padding(.top, 9).fixedSize(horizontal: false, vertical: true)
+        } else if setup.tooOld {
+            title(t("setup.build.old"))
+            Text(t(setup.notABuild ? "setup.mac.not_a_build" : "setup.build.old.why")).fixedSize(horizontal: false, vertical: true)
+        } else {
+            title(t("setup.build.title"))
+            LookingDots(moving: model.windowSeen && !still)
+        }
+    }
+
+    /// How far the building is: its six stages and the time so far. No percentage: it has none to give.
+    @ViewBuilder
+    private func buildPage(_ t: Loc) -> some View {
+        let n = max(1, setup.progress.step)
+        HStack(alignment: .top, spacing: 18) {
+            BigTape(share: Double(n - 1) / 6, stripe: Look.aqua)
+            VStack(alignment: .leading, spacing: 0) {
+                (Text(verbatim: "\(n)").font(Look.font(38, bold: true)).foregroundStyle(.white)
+                    + Text(verbatim: "/6").font(Look.font(20, bold: true)).foregroundStyle(Look.soft))
+                Text(t(setup.frozen ? "setup.build.frozen" : "setup.build.now.\(n)")).foregroundStyle(Look.warm).padding(.top, 9)
+                TimelineView(.periodic(from: .now, by: 15)) { line in
+                    Text(t("setup.build.minutes", max(0, Int(line.date.timeIntervalSince(setup.began ?? line.date) / 60)))).font(Look.font(10.5)).foregroundStyle(Look.dim).padding(.top, 5)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.top, 9)
+        .accessibilityElement(children: .combine)
+        Text(t("setup.build.meanwhile")).padding(.top, 12).fixedSize(horizontal: false, vertical: true)
+    }
+
     @ViewBuilder
     private func toolkitPage(_ t: Loc) -> some View {
         if let found = setup.toolkit, found.kind != .ok {
-            title(t(found.kind == .old ? "setup.toolkit.old" : "setup.toolkit.bad"))
+            title(t(found.kind == .old ? "setup.toolkit.old" : found.kind == .busy ? "setup.toolkit.busy" : "setup.toolkit.bad"))
             why(found.kind == .old ? t("setup.toolkit.old.why", found.version.isEmpty ? (found.path as NSString).lastPathComponent : found.version, system,
                                        SetupModel.wine == .arm64 ? "4.0 beta 4" : "4.0 beta 3")
-                : t("setup.toolkit.bad.why", (found.path as NSString).lastPathComponent))
-            Text(t("setup.toolkit.again")).padding(.top, 11).fixedSize(horizontal: false, vertical: true)
+                : found.kind == .busy ? t("setup.toolkit.busy.why") : t("setup.toolkit.bad.why", (found.path as NSString).lastPathComponent))
+            Text(t(found.kind == .busy ? "setup.toolkit.busy.again" : "setup.toolkit.again")).padding(.top, 11).fixedSize(horizontal: false, vertical: true)
         } else {
             title(t("setup.toolkit.title"))
             Text(t("setup.toolkit.about")).fixedSize(horizontal: false, vertical: true)
@@ -238,19 +286,24 @@ struct SetupView: View {
     }
 
     /// The script's words that have a text of their own; the rest is told as "something went wrong".
-    static let words: Set<String> = ["network", "missing", "space", "checksum", "start", "running", "toolkit", "toolkit_old", "rosetta", "macos", "folder"]
+    static let buildWords: Set<String> = ["brew_tools", "busy", "copy", "start", "build", "silent"]
+    static let words: Set<String> = ["network", "silent", "missing", "space", "checksum", "start", "running", "toolkit", "toolkit_old", "image", "rosetta", "macos", "folder"]
+
+    /// The download is what failed, not the building: "silent" is no answer at all, as behind a network filter.
+    static let netWords: Set<String> = ["network", "silent"]
 
     @ViewBuilder
     private func troublePage(_ word: String, _ t: Loc) -> some View {
+        let net = Self.netWords.contains(word)
         HStack(spacing: 11) {
             DotIcon(rows: DotIcon.warn, color: Look.amber)
-            title(t(word == "start" ? "setup.trouble.title.start" : word == "network" ? "setup.trouble.title.network" : "setup.trouble.title"))
+            title(t(setup.building && !net ? "setup.build.trouble" : word == "start" ? "setup.trouble.title.start" : net ? "setup.trouble.title.network" : "setup.trouble.title"))
         }
-        why(t(Self.words.contains(word) ? "setup.trouble.\(word)" : "setup.trouble.other"))
+        why(t(setup.building && Self.buildWords.contains(word) ? "setup.build.trouble.\(word)" : Self.words.contains(word) ? "setup.trouble.\(word)" : "setup.trouble.other"))
         VStack(alignment: .leading, spacing: 7) {
-            if word == "network", setup.progress.percent > 0 { Text(t("setup.trouble.kept", setup.progress.percent)) }
+            if net, setup.progress.percent > 0 { Text(t("setup.trouble.kept", setup.progress.percent)) }
             Text(t("setup.trouble.nothing_changed"))
-            if word != "network" { Text(t("setup.trouble.details")) }
+            if !net { Text(t("setup.trouble.details")) }
         }
         .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
     }
@@ -284,6 +337,7 @@ struct SetupView: View {
         row(t("setup.step.engine"), model.engine?.version ?? "?")
         row(t("setup.step.toolkit"), setup.toolkit.map { $0.version.isEmpty ? t("setup.done") : $0.version } ?? t("setup.done"))
         row(t("setup.ready.game"), t("setup.ready.found"))
+        if let hint = model.filesHint { Text(hint).font(Look.font(12)).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true) }
         if let n = model.saves, n > 0 { row(t("setup.ready.saves"), t("setup.ready.saves.found"), line: false) } else { row(t("setup.ready.saves"), t("setup.ready.saves.none"), ok: nil, line: false) }
         Text(model.canPlay ? t("setup.ready.shaders") : t("setup.ready.blocked", model.blockers.first?.name ?? "")).foregroundStyle(model.canPlay ? Look.soft : Look.color(0xffb0a0))
             .padding(.top, 9).fixedSize(horizontal: false, vertical: true)
@@ -322,6 +376,17 @@ struct SetupView: View {
     @ViewBuilder
     private func keys(_ t: Loc) -> some View {
         switch step {
+        case .mac where setup.building:
+            if let lack = setup.buildCheck?.lacks.first {
+                main(t("setup.build.do.\(lack.rawValue)")) { setup.see(to: lack) }
+            } else if setup.tooOld {
+                main(t("setup.key.folder")) { if let p = model.choose(file: false, start: model.repo) { setup.take(build: p) } }
+            } else {
+                main(t("setup.key.next")) { setup.goOn() }.disabled(setup.buildCheck == nil)
+            }
+            // (It needs no tools and no building: only where it is really there to be had.)
+            if setup.engineIsOut { Button(t("setup.build.key.ready_made")) { setup.openByHand() } }
+            Button(t("setup.key.later")) { setup.close() }
         case .mac:
             if setup.check?.ok != false {
                 main(t("setup.key.next")) { setup.step = .toolkit }.disabled(setup.check == nil)
@@ -341,8 +406,16 @@ struct SetupView: View {
                 main(t("setup.key.update")) { setup.startInstall() }
                 Button(t("setup.key.later")) { setup.close() }
             } else if let trouble {
-                main(t("setup.key.again")) { if ["toolkit", "toolkit_old"].contains(trouble) { setup.step = .toolkit } else { setup.startInstall() } }
-                if trouble != "network" { CopyKey(name: t("setup.key.details"), done: t("setup.key.copied")) { setup.copyDetails() } }
+                main(t(setup.toolkitRefused ? "setup.key.toolkit" : "setup.key.again")) {
+                    if setup.toolkitRefused { setup.chooseAnotherToolkit() } else if setup.building { setup.startBuild() } else { setup.startInstall() }
+                }
+                // (Its archive is loaded by macOS's own program, from one address.)
+                if setup.building, setup.engineIsOut, Self.netWords.contains(trouble) { Button(t("setup.build.key.ready_made")) { setup.openByHand() } }
+                if !Self.netWords.contains(trouble) { CopyKey(name: t("setup.key.details"), done: t("setup.key.copied")) { setup.copyDetails() } }
+                Button(t("setup.key.log")) { setup.showLog() }
+            } else if setup.building {
+                main(t("setup.build.key.back")) { setup.close() }
+                Button(t("setup.build.key.stop")) { setup.stopBuild() }
                 Button(t("setup.key.log")) { setup.showLog() }
             } else if setup.install == .paused {
                 main(t("setup.key.continue")) { setup.startInstall() }

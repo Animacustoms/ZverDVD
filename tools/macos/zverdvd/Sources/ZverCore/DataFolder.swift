@@ -14,6 +14,13 @@ public enum DataFolder {
         return earlier
     }
 
+    /// Whether `earlier` stays the data folder where only the Wine folder is changed: it has something in it, and it is not that
+    /// `new` alone has saves.
+    public static func stays(_ earlier: String, new: String) -> Bool {
+        guard earlier != new, (try? FileManager.default.contentsOfDirectory(atPath: earlier))?.contains(where: { !$0.hasPrefix(".") }) == true else { return false }
+        return (saves(in: earlier) ?? 0) > 0 || (saves(in: new) ?? 0) == 0
+    }
+
     /// Earlier saves that a run would not use, to be told of while they are there: the game saves in its new folder too as
     /// soon as it has begun anew, and who then heard no more of the old ones would think them gone. nil: none, or a folder was
     /// chosen by hand.

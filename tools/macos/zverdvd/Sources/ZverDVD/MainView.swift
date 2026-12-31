@@ -120,11 +120,12 @@ struct MainView: View {
                 onOff(t, model.hdr, name: "HDR", said: t(model.hdr ? "value.hdr.on" : "value.hdr.off")) { model.hdr = $0 }
                     .disabled(!model.hdrScreen || model.running)
             }
-            row(t("main.controls"), dim: false, line: false) {
+            row(t("main.controls"), dim: false, line: model.runs != nil) {
                 Choice(options: controls(t), chosen: model.controls, lit: Look.aqua) { model.controls = $0 }
                     .disabled(model.running)
                     .accessibilityElement(children: .contain).accessibilityLabel(t("main.controls"))
             }
+            if let runs = model.runs { self.runs(t, runs) }
             note(t).padding(.top, 4)
             if model.hasOwnSettings { own(t).padding(.top, 6) }
             Text(about(t)).foregroundStyle(Look.soft).padding(.top, 6)
@@ -135,6 +136,40 @@ struct MainView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background { Key.board }
         .accessibilityElement(children: .contain).accessibilityLabel(t("main.settings"))
+    }
+
+    /// ARM or x86, right under what may change it; and where it is x86 without need, why, with the key that changes it.
+    @ViewBuilder
+    private func runs(_ t: Loc, _ runs: HowItRuns) -> some View {
+        row(t("main.runs"), dim: false, line: false) {
+            Text(verbatim: runs.kind.title).font(Look.font(12.5)).foregroundStyle(runs.kind == .arm ? Look.aqua : runs.why == nil ? Look.value : Look.amber)
+        }
+        .accessibilityElement(children: .combine)
+        if model.setup.building, model.setup.install != .idle {
+            // A building that goes on, or did not end well, behind this window.
+            said(t(model.setup.install == .running ? "runs.building" : "runs.not_built", model.setup.progress.step), t("runs.show")) { model.setup.openBuild() }
+        } else if runs.kind != .rosetta, model.asRuns == nil, model.lacksBuild {
+            // (Its Wine is there and a part of ours is not, as after a setup from before the ARM64 program.)
+            said(t("runs.why.built"), t("setup.build.key")) { model.setup.openBuild() }
+        } else if let why = runs.why {
+            let text = t("runs.why.\(why.rawValue)")
+            switch why {
+            case .built where model.canBuild || model.asRuns != nil: said(text, t("setup.build.key")) { model.setup.openBuild() }
+            case .folder: said(text, t("runs.do.folder")) { model.useOwnWineFolder() }
+            case .exe: said(text, t("runs.do.exe")) { model.outerExe = nil }
+            case .engine where SetupModel.offersEngine: said(text, t("runs.do.engine")) { model.setup.openByHand() }
+            default: Text(text).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// A line and, beside it, the key that sees to it.
+    private func said(_ text: String, _ key: String, _ act: @escaping () -> Void) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text).foregroundStyle(Look.amber).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Button(key, action: act).buttonStyle(QuietButton(color: Look.value)).fixedSize().disabled(model.running)
+        }
     }
 
     /// The kinds of control to choose from: the mouse and keyboard only where the game of the checkout knows them.
@@ -219,9 +254,9 @@ struct MainView: View {
                 }
             }
             .buttonStyle(PlayButton()).keyboardShortcut(model.running ? nil : .defaultAction)
-            // (Amber while there is something to see to there: a missing file, a data folder with no saves, or earlier saves beside it.)
+            // (Amber while there is something to see to there: a missing file, files of the game that do not look whole, a data folder with no saves, or earlier saves beside it.)
             Button(t("main.folders")) { foldersOpen = true }
-                .buttonStyle(SteelButton(height: 52, mark: model.blockers.isEmpty && (model.saves ?? 0) > 0 && model.otherSaves == nil ? Look.color(0xeaddfb) : Look.amber))
+                .buttonStyle(SteelButton(height: 52, mark: model.blockers.isEmpty && model.filesHint == nil && (model.saves ?? 0) > 0 && model.otherSaves == nil ? Look.color(0xeaddfb) : Look.amber))
             if has(.benchmark) { Button(t("main.benchmark")) { benchmarkOpen = true }.disabled(model.running) }
             Button { model.settings.music.toggle() } label: {
                 HStack(spacing: 9) {

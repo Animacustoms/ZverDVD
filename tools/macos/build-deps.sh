@@ -45,7 +45,7 @@ for entry in $DEPS; do
   for mirror in ${parts[3,-1]}; do
     if [[ -f $file ]] && echo "$sum  $file" | shasum -a 256 -c --quiet 2> /dev/null; then ok=1; break; fi
     echo "downloading $name from ${mirror}"
-    curl -fL --retry 5 --retry-all-errors --connect-timeout 20 -C - -o "$file.part" "$mirror/$name" || { rm -f "$file.part"; continue; }
+    curl -q -fL --retry 5 --retry-all-errors --connect-timeout 20 -C - -o "$file.part" "$mirror/$name" || { rm -f "$file.part"; continue; }
     mv "$file.part" "$file"
     if echo "$sum  $file" | shasum -a 256 -c --quiet 2> /dev/null; then ok=1; break; fi
     echo "checksum mismatch for $name from this mirror, trying the next one"

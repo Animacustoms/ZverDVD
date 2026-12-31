@@ -34,6 +34,13 @@ built() {
     cp "$exe.stamp" "$c/target/metal-forja/build.stamp"
     touch -t 209901010001 "$exe.stamp" "$c/target/metal-forja/build.stamp"
 }
+# (This Mac's chip, where a test names another: CHIP.)
+mkdir "$t/bin"; cat > "$t/bin/sysctl" <<'S'
+#!/bin/sh
+[ "$*" != "-n machdep.cpu.brand_string" ] || [ -z "${CHIP:-}" ] || { echo "$CHIP"; exit; }
+exec /usr/sbin/sysctl "$@"
+S
+chmod +x "$t/bin/sysctl"; export PATH="$t/bin:$PATH"
 fails=0
 # `run <name> <expected exit> <text the output must have> [<text it must not have>] [VAR=value ...]`
 run() {
@@ -51,6 +58,13 @@ run() {
 head=$(gc rev-parse HEAD)
 built "$head" clean
 run "built from HEAD, clean" 0 "sources of victory.exe: clean; of the bridge: clean" "WARNING"
+run "how it runs is said for the launcher" 0 "forjavi-play: runs as: victory.exe x86_64, Wine rosetta" "Wine arm64"
+# What a setup left to be put in its place, with a stand-in for what does it. (No dry run, for that one moves nothing: the script ends there.)
+: > "$c/target/setup-place"
+printf '#!/bin/sh\nexit ${PLACED:-0}\n' > "$c/tools/macos/setup-place.sh"
+run "a build that does not end holds the place: not waited for, and said" 4 "forjavi-play: NOT STARTED: a build is putting what it made in its place" "" FORJAVI_DRY_RUN=0 PLACED=75
+run "neither forth nor back: not started" 4 "forjavi-play: NOT STARTED: what ./setup.sh built could not be put in its place" "" FORJAVI_DRY_RUN=0 PLACED=1
+rm "$c/target/setup-place"; gc checkout -q -- tools/macos/setup-place.sh
 # The time step: no default sets it (the title's own 1/15 s); a value given from outside is passed and said.
 run "time step unset: the title's own, not passed" 0 "time step: the title's own 1/15 s (VICTORY_TIME_STEP_MAX unset)" "VICTORY_TIME_STEP_MAX="
 run "time step 0.25 given: passed and said" 0 "time step: up to 0.25 s (VICTORY_TIME_STEP_MAX=0.25)" "the title's own" VICTORY_TIME_STEP_MAX=0.25
@@ -104,6 +118,24 @@ for one in VICTORY_OUTPUT=1664x936 VICTORY_UI_SIZE=1664x936 VICTORY_PRESENT_SCAL
 done
 run "the fastest mode: its size over zverdvd_eco's" 0 "VICTORY_FFX_SCALE=896x504" "VICTORY_FFX_SCALE=1024x576" VICTORY_FFX_SCALE=896x504
 run "the fastest mode: the output of zverdvd_eco" 0 "VICTORY_OUTPUT=1664x936" "VICTORY_FFX_SCALE=0.5" VICTORY_FFX_SCALE=896x504
+# The fastest mode as someone gives its list in a Terminal: all that reaches the game on a Max chip and on another. Two lines are
+# for a Max alone; elsewhere they are zverdvd_eco's, and nothing else differs. The unpacking helper is there on every chip.
+speed_on() {
+    (cd "$c" && env WINE="$t/wine/bin/wine" FORJAVI_DRY_RUN=1 "CHIP=$1" $(grep '^VICTORY_' "$R/tools/macos/zverdvd/speed.txt") sh tools/macos/forjavi-play.sh zverdvd_eco X 2>/dev/null) |
+        grep '^VICTORY_' | grep -v '^VICTORY_GIVEN='
+}
+of() { printf '%s\n' "$1" | sed -nE 's/^(VICTORY_THREAD_CLASS|VICTORY_HEAP_SYNC_PRIORITY|VICTORY_DSTORAGE_UNPACK)=/&/p' | tr '\n' ' '; }
+rest() { printf '%s\n' "$1" | grep -vE '^(VICTORY_THREAD_CLASS|VICTORY_HEAP_SYNC_PRIORITY)='; }
+max=$(speed_on "Apple M1 Max")
+for chip in "Apple M1 Max" "Apple M3 Ultra" "Apple M1" "Apple M4 Pro" "Apple A18 Pro"; do
+    case $chip in *Max|*Ultra) want="VICTORY_DSTORAGE_UNPACK=arm VICTORY_HEAP_SYNC_PRIORITY=high VICTORY_THREAD_CLASS=submit=49,completion=49,xma=45 " ;;
+        *) want="VICTORY_DSTORAGE_UNPACK=arm VICTORY_HEAP_SYNC_PRIORITY=0 VICTORY_THREAD_CLASS=0 " ;; esac
+    got=$(speed_on "$chip")
+    if [ "$(of "$got")" = "$want" ] && [ "$(rest "$got")" = "$(rest "$max")" ] && [ "$(printf '%s\n' "$got" | wc -l)" -gt 50 ] && ! printf '%s' "$got" | grep -q '=max:'; then echo "ok   the fastest mode on $chip"
+    else echo "FAIL the fastest mode on $chip: $(of "$got")"; fails=$((fails + 1)); fi
+done
+PROFILE=zverdvd_eco
+run "a value of one's own counts on any chip" 0 "VICTORY_THREAD_CLASS=submit=49" "VICTORY_THREAD_CLASS=0" "CHIP=Apple M1" VICTORY_THREAD_CLASS=submit=49
 # What the lists ask to be drawn is a size the game takes: of the output's shape, and half of it or more (parse_ffx_scale); the
 # width a multiple of 16 (WinMac saw coloured spots on water at the right edge with others). A
 # refused one is only a line in the log, and the game draws at its own 2/3.
@@ -133,7 +165,7 @@ PROFILE=zverdvd_eco run "zverdvd_eco: the test's keys as well" 0 "VICTORY_KEYS=m
 PROFILE=zverdvd
 run "zverdvd: rayon's threads reach the game" 0 "RAYON_NUM_THREADS=4" ""
 run "zverdvd: the arena with the thread it needs" 0 "VICTORY_METAL_RESIDENCY_KEEP=250" "VICTORY_PAGER_ARENA=0"
-PROFILE=zverdvd_eco run "zverdvd_eco: no unpacking helper" 0 "VICTORY_DSTORAGE_UNPACK=0" "VICTORY_DSTORAGE_UNPACK=arm"
+for p in zverdvd zverdvd_eco; do PROFILE=$p run "$p: the unpacking helper on a small chip" 0 "VICTORY_DSTORAGE_UNPACK=arm" "VICTORY_DSTORAGE_UNPACK=0" "CHIP=Apple M1"; done
 # The switches of the main list that Pro said 0 for until 27 December 2026: it takes them over now.
 for key in VICTORY_METAL_PULL_ONCE VICTORY_METAL_STEP_PLACE VICTORY_SLOT_NULLS VICTORY_ARGS_PLAN VICTORY_FAULT_PRIORITY VICTORY_METAL_PULL_IN_TITLE; do
     PROFILE=zverdvd_eco run "zverdvd_eco: $key on" 0 "$key=1" "$key=0"

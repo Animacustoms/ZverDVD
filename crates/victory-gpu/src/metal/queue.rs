@@ -94,6 +94,8 @@ struct PendingEntry {
     /// Title memory its copies are to write (`Segment::copies_to`).
     copies: Vec<(usize, usize)>,
     signals: Vec<(usize, u64)>,
+    /// mac (`VICTORY_METAL_COMPUTE_APART=1`; empty without it): of each of `writes`, whose list makes it.
+    places: Vec<super::apart::Place>,
 }
 
 impl PendingEntry {
@@ -119,14 +121,19 @@ static UNPAID: AtomicU64 = AtomicU64::new(0);
 static UNPAID_LESS: Condvar = Condvar::new();
 
 fn record_pending(writes: Vec<(u64, Written, usize)>, signals: Vec<(usize, u64)>) -> u64 {
-    record_pending_with(writes, Vec::new(), signals)
+    record_pending_with(writes, Vec::new(), signals, Vec::new())
 }
 
-fn record_pending_with(writes: Vec<(u64, Written, usize)>, copies: Vec<(usize, usize)>, signals: Vec<(usize, u64)>) -> u64 {
+fn record_pending_with(
+    writes: Vec<(u64, Written, usize)>,
+    copies: Vec<(usize, usize)>,
+    signals: Vec<(usize, u64)>,
+    places: Vec<super::apart::Place>,
+) -> u64 {
     let mut p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
     // (With the lock held: a later one has a greater id.)
     let id = NEXT_PENDING_ID.fetch_add(1, Ordering::Relaxed);
-    let entry = PendingEntry { id, writes, copies, signals };
+    let entry = PendingEntry { id, writes, copies, signals, places };
     UNPAID.fetch_add(u64::from(entry.writes_memory()), Ordering::Release);
     p.push_back(entry);
     id
@@ -207,6 +214,18 @@ fn pending_leaves_check(wait: &crate::hold::ValueWait) -> Option<Option<bool>> {
     None
 }
 
+/// mac (`VICTORY_METAL_COMPUTE_APART=1`): whose lists make the writes `wait` reads that are not known to be finished,
+/// all of them: those of `here` (a submission's so far, with their places) and those sent before.
+fn unfinished_writes(wait: &crate::hold::ValueWait, here: (&[(u64, Written, usize)], &[super::apart::Place])) -> Vec<super::apart::Place> {
+    let of = |writes: &[(u64, Written, usize)], places: &[super::apart::Place]| -> Vec<super::apart::Place> {
+        writes.iter().zip(places).filter(|((at, _, n), _)| wait.reads(*at, *n as u64)).map(|(_, &place)| place).collect()
+    };
+    let mut found = of(here.0, here.1);
+    let p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+    p.iter().for_each(|e| found.extend(of(&e.writes, &e.places)));
+    found
+}
+
 fn pending_fence_value(f: usize) -> u64 {
     let mut v = crate::fence::value(f as This);
     let p = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -224,6 +243,8 @@ struct State {
     /// The frame whose viewed textures were brought up to date.
     refreshed: u64,
     held: Held<Arc<Segment>>,
+    /// mac (`VICTORY_METAL_COMPUTE_APART=1`; empty without it): queues that waited for a fence, with no list since.
+    fenced: Vec<usize>,
 }
 
 /// Jobs handed from `execute` / `pump` / `upload_viewed` / `signal` to the
@@ -336,7 +357,7 @@ struct CompletionState {
 /// nothing paid under it takes a lock of this queue but that and [`PENDING`].
 static PAYING: Mutex<()> = Mutex::new(());
 
-static STATE: Mutex<State> = Mutex::new(State { refreshed: u64::MAX, held: Held::new() });
+static STATE: Mutex<State> = Mutex::new(State { refreshed: u64::MAX, held: Held::new(), fenced: Vec::new() });
 static SUBMIT: Mutex<VecDeque<SubmitJob>> = Mutex::new(VecDeque::new());
 static SUBMIT_CV: Condvar = Condvar::new();
 static PENDING_PRESENTS: Mutex<u64> = Mutex::new(0);
@@ -491,6 +512,7 @@ pub(crate) fn present(
     // mac: and those that throw a texture's contents away (log only, `VICTORY_DISCARD_FLAGS=count`).
     crate::discard_flags::presented();
     super::geometry_wait::presented();
+    super::pass_use::presented();
     // mac (`VICTORY_RECORD_PASS`): whether a dispatch is asked for.
     crate::pass_record::presented(frame);
     // mac (`VICTORY_HOLE_LISTS=1`, log only): the frame's calls are counted anew.
@@ -698,6 +720,11 @@ fn pump(s: &mut State) -> u32 {
         }
         let mut any_commands = false;
         let mut pending_barrier = false;
+        // mac (`VICTORY_METAL_COMPUTE_APART=1`): the lists' order in two chains, the chain said last in these words,
+        // and whose each of `o.writes` is.
+        let mut order = super::apart::on().then(super::apart::order);
+        let mut said = None;
+        let mut places = Vec::new();
         // Hold `BUILDING.read()` across `move_epoch` / address resolution AND
         // `enqueue_submit` so any concurrent `unwrap_deferred` (which takes
         // `BUILDING.write()` before sampling `pending_token()`) is guaranteed to
@@ -713,6 +740,21 @@ fn pump(s: &mut State) -> u32 {
         // mac: how long it is held shared here (`crate::mirror_cover`, log only).
         let _held = crate::mirror_cover::SharedHold::begin(crate::mirror_cover::Shared::Submission);
         for (segment, need_barrier) in items {
+            let mut place = None;
+            if let Some(order) = &mut order {
+                let chain = super::apart::Chain::of(segment.compute_queue.load(Ordering::Relaxed));
+                if segment.behind_fence.swap(false, Ordering::Relaxed) {
+                    order.owe(chain, super::apart::Why::Fence);
+                }
+                let why = segment.waits.iter().find_map(|w| order.wait(chain, w.address, unfinished_writes(w, (&o.writes, &places))));
+                if let Some(why) = why {
+                    order.owe(chain, why);
+                }
+                let at = order.next(chain);
+                segment.after.iter().for_each(|&(address, ..)| order.writes(address));
+                places.resize(places.len() + segment.after.len(), at);
+                place = Some(at);
+            }
             o.writes.extend_from_slice(&segment.after);
             // mac (`VICTORY_METAL_OCCLUSION_QUERIES`): before the GPU can have it.
             segment.counts_sent();
@@ -720,6 +762,15 @@ fn pump(s: &mut State) -> u32 {
             let mut own_words = 0;
             if step_barrier(any_commands, &mut pending_barrier, need_barrier, has_commands) {
                 batch_words.barrier();
+            }
+            if has_commands
+                && let (Some(order), Some(place)) = (&mut order, place)
+            {
+                let join = order.begins(place);
+                if join || said != Some(place.chain) {
+                    batch_words.extend(&super::apart::words(place.chain, join));
+                    said = Some(place.chain);
+                }
             }
             if has_commands {
                 // Depth/stencil textures with compute-writable twins: bring the side
@@ -805,7 +856,8 @@ fn pump(s: &mut State) -> u32 {
                 let (call, queue) = (segment.call.load(Ordering::Relaxed), segment.queue.load(Ordering::Relaxed));
                 // (No list is held apart with this switch: all are in the tail.)
                 let words = if has_commands { &mut batch_words.tail()[own_words..] } else { &mut [] };
-                super::barrier_journal::submitted(&segment.journal, words, call, queue, !segment.waits.is_empty());
+                let compute = segment.compute_queue.load(Ordering::Relaxed);
+                super::barrier_journal::submitted(&segment.journal, words, call, (queue, compute), !segment.waits.is_empty());
             }
             o.segments.push(segment);
         }
@@ -814,7 +866,7 @@ fn pump(s: &mut State) -> u32 {
         }
         let copies: Vec<(usize, usize)> = o.segments.iter().flat_map(|s| s.copies_to()).collect();
         if !o.writes.is_empty() || !copies.is_empty() {
-            let pid = record_pending_with(o.writes.clone(), copies, Vec::new());
+            let pid = record_pending_with(o.writes.clone(), copies, Vec::new(), places);
             o.pending_ids.push(pid);
         }
         if super::queue_stats::on() {
@@ -863,15 +915,29 @@ fn pump(s: &mut State) -> u32 {
             submit_chunk(piece, chunk);
         }
     };
+    fn given(s: &Arc<Segment>) -> super::queue_order::Given<'_> {
+        let value = |&(at, what, bytes): &(u64, Written, usize)| match what {
+            Written::Value(v) => Some((at, v, bytes)),
+            _ => None,
+        };
+        super::queue_order::Given { id: Arc::as_ptr(s) as usize, waits: &s.waits, writes: s.after.iter().filter_map(value).collect(), commands: !s.stream.is_empty() }
+    }
     let mut run = |queue: usize, segments: Vec<Arc<Segment>>| {
         if super::queue_stats::on() {
             super::queue_stats::piece(Some(crate::queue::kind(queue)));
+        }
+        // mac (`VICTORY_QUEUE_ORDER`, log only; one load without it).
+        if super::queue_order::on() {
+            super::queue_order::given(Some(queue), segments.iter().map(given));
         }
         submit_batch(segments.into_iter().map(|s| (s, false)).collect());
     };
     let mut run_joined = |queue: Option<usize>, segments: Vec<(Arc<Segment>, bool)>| {
         if super::queue_stats::on() {
             super::queue_stats::piece(queue.map(crate::queue::kind));
+        }
+        if super::queue_order::on() {
+            super::queue_order::given(queue, segments.iter().map(|(s, _)| given(s)));
         }
         submit_batch(segments);
     };
@@ -911,6 +977,9 @@ fn pump(s: &mut State) -> u32 {
             super::queue_stats::segment_waited(crate::queue::kind(queue));
         }
         super::queue_stats::holding(held.holding().map(|(queue, items, waited)| (crate::queue::kind(queue), items, waited)));
+    }
+    if super::queue_order::on() {
+        super::queue_order::report();
     }
     if held_poll() {
         let holding = !held.is_empty();
@@ -970,8 +1039,20 @@ enum Lists<'a> {
     Taken(Vec<Arc<Segment>>, usize),
 }
 
+/// mac: `VICTORY_METAL_WAKE=1` (off by default; the library does nothing with it but on Metal 4).
+fn wakes() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_METAL_WAKE"))
+}
+
 /// The submission of a call that `began` then.
 fn run(queue: This, submitted: Lists, began: std::time::Instant) {
+    // mac (`VICTORY_METAL_WAKE=1`; one load without it): the GPU is woken while the heaps are synced.
+    if wakes()
+        && let Some(m) = super::metal()
+    {
+        m.wake_soon();
+    }
     // (What reads the lists themselves is log only, and then none is `Taken`: `super::submit_ahead::on`.)
     let lists: &[This] = if let Lists::Title(lists) = submitted { lists } else { &[] };
     // mac: one begun while another runs is counted (`VICTORY_MIRROR_PUT_OFF=1`).
@@ -1065,16 +1146,44 @@ fn run(queue: This, submitted: Lists, began: std::time::Instant) {
     // which queue. (Of a list executed again before the first time is submitted, the later call.)
     if super::fence_causes::on() {
         let call = super::barrier_journal::next_call();
+        let compute = crate::queue::kind(queue as usize) == 2; // D3D12_COMMAND_LIST_TYPE_COMPUTE
         for segment in &segments {
             segment.call.store(call, Ordering::Relaxed);
             segment.queue.store(queue as usize, Ordering::Relaxed);
+            segment.compute_queue.store(compute, Ordering::Relaxed);
         }
+    }
+    // mac (`VICTORY_METAL_COMPUTE_APART=1`; one load without it): whose work they are.
+    if super::apart::on() {
+        let compute = crate::queue::kind(queue as usize) == 2; // D3D12_COMMAND_LIST_TYPE_COMPUTE
+        segments.iter().for_each(|s| s.compute_queue.store(compute, Ordering::Relaxed));
     }
     if let Some((call, _)) = &hole_call {
         segments.iter().for_each(|s| s.send_by(call));
     }
+    // mac (`VICTORY_QUEUE_ORDER`, log only; one load without it): what the segments touch, at 2 and 3.
+    let order = super::queue_order::level();
+    let sides: Vec<_> = if order >= 2 {
+        let of = |&list: &This| crate::list::queue_reads::sides(crate::list::metal::seam_log(list).as_ref(), crate::list::metal::segments(list).len());
+        let began = std::time::Instant::now();
+        let sides = lists.iter().flat_map(of).collect();
+        super::queue_order::sides_took(began.elapsed().as_nanos() as u64);
+        sides
+    } else {
+        Vec::new()
+    };
     let mut s = state();
-    for segment in segments {
+    // mac (`VICTORY_METAL_COMPUTE_APART=1`): the queue's first since it waited for a fence.
+    if let Some(first) = segments.first()
+        && let Some(k) = s.fenced.iter().position(|&q| q == queue as usize)
+    {
+        s.fenced.swap_remove(k);
+        first.behind_fence.store(true, Ordering::Relaxed);
+    }
+    for (k, segment) in segments.into_iter().enumerate() {
+        if order != 0 {
+            super::queue_order::pushed(queue as usize, crate::queue::kind(queue as usize), Arc::as_ptr(&segment) as usize, began, sides.get(k).cloned());
+        }
         let waits = segment.waits.clone();
         s.held.push(queue as usize, Item::Segment(segment, waits));
     }
@@ -1130,6 +1239,7 @@ fn upload_viewed() {
     // mac (`VICTORY_METAL_BG_NO_WAIT=1`): a look left running stands for the
     // frame's whole look all the same; a later submission takes it.
     let taken = !matches!(background, Taken::None);
+    let mut running = matches!(background, Taken::Running);
     if let Taken::Uploads(stream, staging) = background {
         UPLOAD_NS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
         if !stream.is_empty() {
@@ -1147,7 +1257,15 @@ fn upload_viewed() {
     };
     // The background look stands for the frame's whole look; the textures
     // bound since it began are looked at here, as on a later submission.
+    let first = full;
     let full = full && !taken;
+    // mac (`VICTORY_METAL_LATE_TEXTURES=1`, log only): counted once this
+    // submission's uploads are all queued, at each way out from here.
+    let count_late = |running: bool| {
+        if first && super::late_textures::on() {
+            super::late_textures::submitted(frame, running);
+        }
+    };
     // Slots' late entries (`crate::descriptor::metal::take_late`) go in front
     // of this submission's lists.
     // So do the mip handles' uploads, copies and exchanges
@@ -1158,6 +1276,7 @@ fn upload_viewed() {
     }
     let late = (crate::descriptor::metal::late_pending() || super::mipcard::pending()).then(hold_late);
     if !full && late.is_none() && !super::texture::has_untried() {
+        count_late(running);
         return;
     }
     if super::metal().is_none() {
@@ -1180,9 +1299,11 @@ fn upload_viewed() {
     // go first.
     if background::no_wait()
         && let Some((stream, staging)) = background::take_done()
-        && !stream.is_empty()
     {
-        enqueue_submit(SubmitJob::Uploads { seq: 0, stream, staging, since: super::hole_lists::uploads() });
+        running = false;
+        if !stream.is_empty() {
+            enqueue_submit(SubmitJob::Uploads { seq: 0, stream, staging, since: super::hole_lists::uploads() });
+        }
     }
     let mut staging = staging;
     let taken = late.as_ref().map(|_| {
@@ -1199,6 +1320,7 @@ fn upload_viewed() {
         super::mipcard::drained(drained);
         crate::descriptor::metal::late_queued(taken);
     }
+    count_late(running);
 }
 
 /// A queue's `call` with `fence` and `value` in its turn on
@@ -1255,6 +1377,10 @@ pub(crate) fn wait(queue: This, fence: This, value: u64) {
     complete();
     let mut s = state();
     s.held.push(queue as usize, Item::FenceWait(fence as usize, value));
+    // mac (`VICTORY_METAL_COMPUTE_APART=1`): a Signal sent and not finished lets it go too, and says nothing of whose it is.
+    if super::apart::on() && !s.fenced.contains(&(queue as usize)) {
+        s.fenced.push(queue as usize);
+    }
     pump(&mut s);
 }
 
@@ -1353,6 +1479,7 @@ fn next_job(
             let Some(SubmitJob::Batch { seq: b_seq, words, keep_bytes, mut owed }) = q.pop_front() else {
                 unreachable!()
             };
+            super::apart::uploads();
             let combined = words.behind(stream.sealed());
             owed.staging.extend(staging);
             SubmitJob::Batch { seq: up_seq.max(b_seq), words: combined, keep_bytes, owed }
@@ -1495,6 +1622,7 @@ fn workers() {
                         record_committed_token(seq, s);
                     }
                     SubmitJob::Uploads { seq, mut stream, staging, since } => {
+                        super::apart::uploads();
                         let res = m.submit_words_since(stream.sealed(), since);
                         let s = {
                             let mut c = COMPLETION.lock().unwrap_or_else(|e| e.into_inner());
@@ -1795,7 +1923,7 @@ mod tests {
         // (Addresses no other test's writes have.)
         const AT: usize = 0x7000_0000_0000;
         let marks = record_pending(vec![((AT + 0x10004) as u64, Written::Value(0x200c), 4)], Vec::new());
-        let copies = record_pending_with(Vec::new(), vec![(AT + 0x30000, AT + 0x31000)], Vec::new());
+        let copies = record_pending_with(Vec::new(), vec![(AT + 0x30000, AT + 0x31000)], Vec::new(), Vec::new());
         let signal = record_pending(Vec::new(), vec![(1, 2)]);
         let meets = |lo: usize, hi: usize| unpaid_to(AT + lo, AT + hi).is_some();
         assert!(any_unpaid());
@@ -1805,7 +1933,7 @@ mod tests {
         assert!(!meets(0x10000, 0x20000) && meets(0x30000, 0x30001));
         // One that comes after the unmapping looked is the new memory's.
         let unpaid = unpaid_to(AT + 0x30000, AT + 0x40000).expect("the copy");
-        let later = record_pending_with(Vec::new(), vec![(AT + 0x30000, AT + 0x31000)], Vec::new());
+        let later = record_pending_with(Vec::new(), vec![(AT + 0x30000, AT + 0x31000)], Vec::new(), Vec::new());
         finish_pending(&[copies]);
         let started = Instant::now();
         unpaid.wait();

@@ -48,6 +48,8 @@ pub(crate) struct Raster {
     /// (`crate::list::metal::small_passes::of`; 0: not in it), and the first target's blend word.
     pub(crate) small: u8,
     pub(crate) blend: u64,
+    /// mac (`VICTORY_METAL_PASS_USE`, log only): what it does with its targets.
+    pub(crate) uses: crate::metal::pass_use::Uses,
 }
 
 /// A title pipeline on Metal.
@@ -380,6 +382,7 @@ fn graphics(g: &GraphicsState) -> Result<(RenderTargets, DepthArgs, bool, Raster
         scene_wire: scene_wire(g, &blend, stencil_on),
         small: 0,
         blend: t.blend[0],
+        uses: Default::default(),
     };
     Ok((t, depth, depth_on || stencil_on, raster))
 }
@@ -543,6 +546,11 @@ impl MetalPipeline {
             Ok(t) => t,
             Err(why) => return refuse(2, why, shaders),
         };
+        // mac (log only, `crate::light_grow`): which side of the lamps' shapes the title draws, as it asks for it (the Metal
+        // pipeline itself may be shared by several of the title's).
+        if !merged && let (Some(vs), Some(ps)) = (find("vertex"), find("pixel")) {
+            crate::light_grow::pipeline(&vs.hash, &ps.hash, [raster.cull, raster.winding, raster.clip]);
+        }
         // mac (`VICTORY_MASK_COUNT=1`, log only).
         if crate::mask_count::on() && !merged {
             let hash = |stage| find(stage).and_then(|s| u64::from_str_radix(&s.hash, 16).ok()).unwrap_or(0);
@@ -630,6 +638,7 @@ impl MetalPipeline {
         // programs write no memory, heap or root UAV (counters are not scene geometry), and that is no merged
         // variant, gets its overlay variant here. Counted either way while the switch is on.
         let mut raster = raster;
+        raster.uses = crate::metal::pass_use::uses((mesh.or(find("vertex")).map(Arc::as_ref), find("pixel").map(Arc::as_ref)), &targets.blend, targets.alpha_to_coverage, (depth_used, &depth_args));
         if let (Some(ps), Some(vs), None) = (find("pixel"), find("vertex"), mesh) {
             raster.small = crate::list::metal::small_passes::of(&ps.hash, &vs.hash);
             crate::list::metal::small_passes::prepare(raster.small);
@@ -1524,6 +1533,13 @@ fn second_half(m: &crate::metal::Metal, cs: &Shader, plain: &crate::metal::Compu
     }
 }
 
+/// Whether a line is written per pipeline made: with `VICTORY_METAL_GPU_TIMES`, or
+/// `VICTORY_METAL_WIRED_WHO=1`, whose lines name a pipeline by its handle.
+fn names_said() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("VICTORY_METAL_GPU_TIMES").is_some() || std::env::var("VICTORY_METAL_WIRED_WHO").is_ok_and(|v| v == "1"))
+}
+
 /// mac: with `VICTORY_METAL_GPU_TIMES` set, a line per compute pipeline made
 /// naming its shader: the console hash (as "shader translated" gives it), the
 /// handle and the hash of the container the bridge's lines give ("compute
@@ -1531,8 +1547,7 @@ fn second_half(m: &crate::metal::Metal, cs: &Shader, plain: &crate::metal::Compu
 /// converter read. A group larger than the bridge's "max threads" is bound by
 /// registers. Log only.
 fn note_compute(hash: &str, handle: Handle, container: &[u8], threads: [u64; 3]) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_METAL_GPU_TIMES").is_some()) {
+    if !names_said() {
         return;
     }
     tracing::info!(
@@ -1551,8 +1566,7 @@ fn note_compute(hash: &str, handle: Handle, container: &[u8], threads: [u64; 3])
 /// pipeline it sets); `kind` is how it draws (vertex, mesh, the geometry
 /// emulation), `merged` a merged run's variant. Log only.
 fn note_graphics(shaders: &[Arc<Shader>], handle: Handle, kind: &str, merged: bool) {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if !*ON.get_or_init(|| std::env::var_os("VICTORY_METAL_GPU_TIMES").is_some()) {
+    if !names_said() {
         return;
     }
     let hashes: Vec<&str> = shaders.iter().map(|s| s.hash.as_str()).collect();

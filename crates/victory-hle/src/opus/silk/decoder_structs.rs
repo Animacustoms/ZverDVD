@@ -73,6 +73,8 @@ pub struct SilkDecoderState {
     pub loss_cnt: i32,
     pub prev_signal_type: i32,
     pub s_plc: SilkPLCState,
+    /// ZverDVD (`VICTORY_OPUS_LEAN`): `silk::lean`'s ways. Kept over a reset.
+    pub lean: bool,
 }
 
 impl Default for SilkDecoderState {
@@ -108,6 +110,7 @@ impl Default for SilkDecoderState {
             loss_cnt: 0,
             prev_signal_type: TYPE_NO_VOICE_ACTIVITY,
             s_plc: SilkPLCState::default(),
+            lean: false,
         }
     }
 }

@@ -465,12 +465,16 @@ pub(super) struct Pointer {
     cursor: Option<(f32, f32)>,
     /// `VICTORY_MOUSE=full` read it at the last poll.
     full: bool,
+    /// The menu over the game has the mouse, or had it when the buttons
+    /// that are down went down.
+    rest: bool,
 }
 
 impl Pointer {
     /// One poll: asks the title and the bridge, does what comes of it.
     /// `pad_last`: the pad is in use. With no window yet the mouse did nothing.
-    pub(super) fn read(&mut self, pad_last: bool, keys: &[KeyState]) -> Direct {
+    /// `rest`: the menu over the game has the input, the title nothing.
+    pub(super) fn read(&mut self, pad_last: bool, keys: &[KeyState], rest: bool) -> Direct {
         self.full = false;
         let screens = screens::look_again();
         let map = map::open();
@@ -487,6 +491,11 @@ impl Pointer {
                 ..Direct::default()
             };
         };
+        if self.resting(rest, Some(&mouse)) {
+            self.leave();
+            (self.full, self.rest) = (false, true);
+            return Direct { driver, command: mouse.command, ..Direct::default() };
+        }
         let wheel_key = keys.iter().any(|k| k.virtual_key == 0x09);
         let literal = !screens.world
             || screens.menu
@@ -564,7 +573,7 @@ impl Pointer {
     /// One poll of `VICTORY_MOUSE=full`: the mouse goes to `crate::full`, and
     /// no stand-in pad has anything of it. `focused`: the title's window has
     /// the keyboard.
-    pub(super) fn read_full(&mut self, pad_last: bool, focused: bool) -> Direct {
+    pub(super) fn read_full(&mut self, pad_last: bool, focused: bool, rest: bool) -> Direct {
         let mouse = victory_gpu::metal_poll_mouse(MouseScreen {
             menu: crate::full::pointer_wanted(),
             pad: pad_last,
@@ -573,13 +582,21 @@ impl Pointer {
         if !std::mem::replace(&mut self.full, true) {
             self.leave();
         }
-        crate::full::input::note(mouse.as_ref(), focused);
+        let rest = self.resting(rest, mouse.as_ref());
+        crate::full::input::note(mouse.as_ref(), focused && !rest);
         Direct {
             used: mouse.is_some_and(|m| self.used(&m)),
             command: mouse.is_some_and(|m| m.command),
             full: true,
             ..Direct::default()
         }
+    }
+
+    /// Whether the title gets nothing of the mouse: `rest`, and then until
+    /// the buttons that are down are let go.
+    fn resting(&mut self, rest: bool, mouse: Option<&MousePoll>) -> bool {
+        self.rest = rest || self.rest && mouse.is_some_and(|m| m.buttons != 0);
+        self.rest
     }
 
     /// The first poll of `VICTORY_MOUSE=full` after this module's own:

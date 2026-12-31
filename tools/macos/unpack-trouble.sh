@@ -2,19 +2,21 @@
 # Reads through the unpacking helper (VICTORY_DSTORAGE_UNPACK=arm) under Wine, without the game, while the helper is given
 # trouble: every byte read is compared (the test `reads_through_the_helper_are_right_whatever_becomes_of_it`).
 #
-# tools/macos/unpack-trouble.sh [none|rests|stops|kills|hangs|all] [seconds, 30 unless said] [threads that only spin, 0 unless said]
+# tools/macos/unpack-trouble.sh [none|rests|stops|kills|hangs|all|full] [seconds, 30 unless said] [threads that only spin, 0 unless said]
 #   rests: nothing is read for 6 s after every 2 s of reading (the helper has nothing to do: it is to stay);
 #   stops: the helper stands still for 0.4 s every 3 s (late: it is to be paused, not ended);
 #   kills: it is killed every 5 s (a new one is to be started);
 #   hangs: it stands still for good, once, after 5 s, and is let run again 9 s later (silent: a new one is to be started;
 #          the old one wakes with the new one at work);
-#   all:   the three, one after the other.
+#   all:   the three, one after the other;
+#   full:  by itself, a second or two: a disk (an image of 64 MiB) without room for the shared memory. Nothing is read: the
+#          helper is not to start (the test `under_wine_a_full_disk_gives_no_helper`).
 # HELPER: the helper to use (built here unless set). The environment test-wine.sh takes holds here too.
 set -u
 cd "$(dirname "$0")/../.."
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 trouble="${1:-none}" seconds="${2:-30}" spin="${3:-0}"
-case "$trouble" in none|rests|stops|kills|hangs|all) ;; *) sed -n '2,15p' "$0"; exit 2 ;; esac
+case "$trouble" in none|rests|stops|kills|hangs|all|full) ;; *) sed -n '2,17p' "$0"; exit 2 ;; esac
 if [ -z "${HELPER:-}" ]; then
     cargo build --quiet --release -p victory-unpack --bin victory-unpack-host --target aarch64-apple-darwin || exit 1
     HELPER="$PWD/target/aarch64-apple-darwin/release/victory-unpack-host"
@@ -25,12 +27,27 @@ host="$own/unpack-host-$$"
 cp "$HELPER" "$host" || exit 1
 mark="unpack-host-$$ batch "
 spinning=()
+disk=
 end() {
+    [ -z "$disk" ] || hdiutil detach -quiet -force "$disk"
     [ ${#spinning[@]} -eq 0 ] || kill "${spinning[@]}" 2>/dev/null
     pkill -CONT -f "$mark" 2>/dev/null
     rm -rf "$own"
 }
 trap end EXIT
+if [ "$trouble" = full ]; then
+    mkdir "$own/disk" && hdiutil create -quiet -size 64m -fs APFS -volname victory-trouble "$own/small.dmg" &&
+        hdiutil attach -quiet -nobrowse -mountpoint "$own/disk" "$own/small.dmg" || exit 1
+    disk="$own/disk"
+    under_wine() { printf 'Z:%s' "$1" | tr / '\\'; }
+    VICTORY_UNPACK_HOST=$(under_wine "$host") VICTORY_UNPACK_FULL=$(under_wine "$disk")
+    export VICTORY_UNPACK_HOST VICTORY_UNPACK_FULL
+    tools/macos/test-wine.sh -p victory-unpack --lib -- --ignored --nocapture --exact \
+        batch::room_tests::under_wine_a_full_disk_gives_no_helper | tee "$own/out"
+    # (A name that is no test's any more is no error to cargo.)
+    [ "${PIPESTATUS[0]}" -eq 0 ] && grep -q "1 passed" "$own/out"
+    exit
+fi
 # The helper started last; without one there is no trouble to give, and the run says nothing.
 of_ours() {
     for ((of = 0; of < 100; of++)); do

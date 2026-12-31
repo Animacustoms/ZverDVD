@@ -7,7 +7,10 @@
 //! a block of about 1 MiB or more is a `VirtualAlloc` and `VirtualFree` of
 //! its own, each under Wine's one virtual-memory lock (which every page
 //! fault of fault tracking takes too). mimalloc keeps its free blocks per
-//! thread and its pages in reservations it reuses.
+//! thread and its pages in reservations it reuses. It has to be told that the
+//! process started and that a thread ends, which its TLS callbacks do; they
+//! are in the program only if its C is compiled with `-fms-extensions`
+//! (`.cargo/config.toml`, for each target). [`Kept::arenas`] is 0 without.
 //!
 //! The choice is made at the first allocation and kept: a block always goes
 //! back to the allocator that made it. Each binary that installs [`Alloc`]
@@ -24,9 +27,10 @@
 //! `VICTORY_MEMORY_COUNT=1` (off by default): the bytes and blocks our code
 //! holds are counted as it takes and frees them, by the size of the block
 //! ([`held`]); [`line`] says them with what mimalloc itself keeps
-//! ([`kept`]), and [`large_line`] which places in the program made the
-//! blocks of 4 MiB or more. Without it an allocation has one test more, of
-//! the byte the choice is read from.
+//! ([`kept`]), [`large_line`] which places in the program made the
+//! blocks of 4 MiB or more, and [`tiny_line`] the sizes of those below
+//! 1 KiB. Without it an allocation has one test more, of the byte the choice
+//! is read from.
 //!
 //! `VICTORY_OWN_COPY=1` (off by default): the program's `memcpy`, `memmove`,
 //! `memset` and `memcmp` are functions of its own, not the C library's
@@ -149,20 +153,47 @@ mod imp {
             + usize::from(size >= large::AT_LEAST)
     }
 
+    /// The blocks below 1 KiB once more, by the bytes asked for in steps of
+    /// 32: 1 to 32, 33 to 64, and so on to 1023. By thread as [`COUNTS`].
+    #[repr(align(128))]
+    struct Tiny {
+        bytes: [AtomicI64; TINY],
+        blocks: [AtomicI64; TINY],
+    }
+
+    const TINY: usize = 32;
+    const TINY_STEP: usize = 32;
+    static TINIES: [Tiny; CELLS] = [const {
+        Tiny { bytes: [const { AtomicI64::new(0) }; TINY], blocks: [const { AtomicI64::new(0) }; TINY] }
+    }; CELLS];
+
+    /// `blocks` more (or fewer) of `size` bytes, if that is below 1 KiB.
     #[inline]
-    fn cell() -> &'static Cell {
+    fn count_tiny(cell: usize, size: usize, blocks: i64) {
+        if size_class(size) == 0 {
+            let step = size.saturating_sub(1) / TINY_STEP;
+            TINIES[cell].bytes[step].fetch_add(blocks * size as i64, Relaxed);
+            TINIES[cell].blocks[step].fetch_add(blocks, Relaxed);
+        }
+    }
+
+    /// This thread's place in [`COUNTS`] and [`TINIES`].
+    #[inline]
+    fn cell() -> usize {
         // SAFETY: no premise.
         let thread = unsafe { GetCurrentThreadId() };
         // (Windows' thread numbers go by fours.)
-        &COUNTS[thread as usize / 4 % CELLS]
+        thread as usize / 4 % CELLS
     }
 
     #[inline(never)]
     fn count_made(at: usize, size: usize) {
-        let (c, class) = (cell(), size_class(size));
+        let (cell, class) = (cell(), size_class(size));
+        let c = &COUNTS[cell];
         c.bytes[class].fetch_add(size as i64, Relaxed);
         c.blocks[class].fetch_add(1, Relaxed);
         c.made.fetch_add(1, Relaxed);
+        count_tiny(cell, size, 1);
         if size >= large::AT_LEAST {
             large::made(at, size);
         }
@@ -171,9 +202,11 @@ mod imp {
     /// The block at `at` is about to be freed.
     #[inline(never)]
     fn count_freed(at: usize, size: usize) {
-        let (c, class) = (cell(), size_class(size));
+        let (cell, class) = (cell(), size_class(size));
+        let c = &COUNTS[cell];
         c.bytes[class].fetch_sub(size as i64, Relaxed);
         c.blocks[class].fetch_sub(1, Relaxed);
+        count_tiny(cell, size, -1);
         if size >= large::AT_LEAST {
             large::gone(at);
         }
@@ -181,7 +214,10 @@ mod imp {
 
     #[inline(never)]
     fn count_resized(at: usize, from: usize, to: usize) {
-        let (c, was, is) = (cell(), size_class(from), size_class(to));
+        let (cell, was, is) = (cell(), size_class(from), size_class(to));
+        let c = &COUNTS[cell];
+        count_tiny(cell, from, -1);
+        count_tiny(cell, to, 1);
         if was == is {
             c.bytes[is].fetch_add(to as i64 - from as i64, Relaxed);
         } else {
@@ -211,6 +247,29 @@ mod imp {
     /// hold, in words; none without `VICTORY_MEMORY_COUNT=1`.
     pub fn large_line() -> Option<String> {
         (choice() & COUNTED != 0).then(large::line)
+    }
+
+    /// The blocks below 1 KiB by the bytes asked for, (bytes, blocks) for
+    /// each 32 bytes more; none without `VICTORY_MEMORY_COUNT=1`.
+    pub fn tiny() -> Option<[(i64, i64); TINY]> {
+        (choice() & COUNTED != 0).then(|| {
+            std::array::from_fn(|step| {
+                TINIES.iter().fold((0, 0), |(bytes, blocks), t| (bytes + t.bytes[step].load(Relaxed), blocks + t.blocks[step].load(Relaxed)))
+            })
+        })
+    }
+
+    /// [`tiny`] in words, each step by the most bytes in it.
+    pub fn tiny_line() -> Option<String> {
+        use std::fmt::Write;
+        tiny().map(|steps| {
+            let mut line = "MiB in blocks of up to".to_owned();
+            for (step, (bytes, blocks)) in steps.into_iter().enumerate().filter(|(_, sum)| *sum != (0, 0)) {
+                let _ = write!(line, " {}: {:.2} in {blocks},", (step + 1) * TINY_STEP, bytes as f64 / 1048576.0);
+            }
+            line.truncate(line.trim_end_matches(',').len());
+            line
+        })
     }
 
     /// The counts' sum; none without `VICTORY_MEMORY_COUNT=1`. Threads go on
@@ -244,6 +303,14 @@ mod imp {
     /// The second and the third count, `reserved` and `committed`: now.
     const RESERVED_NOW: usize = 2 + 3 + 2;
     const COMMITTED_NOW: usize = 2 + 2 * 3 + 2;
+    /// Counts of one word: after the first three counts `reset` and
+    /// `purged`; after six counts more `mmap_calls`, `commit_calls`,
+    /// `reset_calls`, `purge_calls`, `arena_count`, four of blocks and of
+    /// what was taken back, and `arena_purges`.
+    const PURGED: usize = 2 + 3 * 3 + 1;
+    const PURGE_CALLS: usize = 2 + 3 * 3 + 2 + 6 * 3 + 3;
+    const ARENAS: usize = PURGE_CALLS + 1;
+    const ARENA_PURGES: usize = ARENAS + 5;
 
     unsafe extern "C" {
         fn mi_subproc_current() -> Subproc;
@@ -252,11 +319,19 @@ mod imp {
 
     /// What mimalloc keeps, whoever holds its blocks: bytes it asked the
     /// system to commit and did not give back, and the address space it
-    /// reserved.
+    /// reserved. And how it gave back, since the start: a round goes over
+    /// all that lies free in an arena, on the thread that frees a page when
+    /// one is due (at most one a second and arena), with a call to the
+    /// system for each stretch.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Kept {
         pub committed: i64,
         pub reserved: i64,
+        /// 0: mimalloc does not know that the process started, nor sees threads end.
+        pub arenas: u64,
+        pub purged: u64,
+        pub purge_calls: u64,
+        pub purge_rounds: u64,
     }
 
     /// mimalloc's own figures: a copy of its counts, no walk of its heaps.
@@ -274,6 +349,10 @@ mod imp {
         ok.then(|| Kept {
             committed: stats[COMMITTED_NOW] as i64,
             reserved: stats[RESERVED_NOW] as i64,
+            arenas: stats[ARENAS],
+            purged: stats[PURGED],
+            purge_calls: stats[PURGE_CALLS],
+            purge_rounds: stats[ARENA_PURGES],
         })
     }
 
@@ -292,7 +371,10 @@ mod imp {
             None => "our code's blocks are not counted".to_owned(),
         };
         let kept = match kept() {
-            Some(k) => format!("mimalloc keeps {:.1} MiB committed of {:.0} reserved", mib(k.committed), mib(k.reserved)),
+            Some(k) => format!(
+                "mimalloc keeps {:.1} MiB committed of {:.0} reserved, in {} arenas; it gave back {:.1} MiB so far, in {} calls and {} rounds",
+                mib(k.committed), mib(k.reserved), k.arenas, mib(k.purged as i64), k.purge_calls, k.purge_rounds
+            ),
             None if name() == "system" => "the Windows heap is used, which says nothing".to_owned(),
             None => "mimalloc does not say what it keeps (another version of its counts)".to_owned(),
         };
@@ -381,7 +463,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{Alloc, Held, Kept, held, kept, large_line, line, name};
+pub use imp::{Alloc, Held, Kept, held, kept, large_line, line, name, tiny, tiny_line};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use own::on as own_copy;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -400,7 +482,7 @@ mod tests {
     use std::alloc::{GlobalAlloc, Layout};
     use std::time::{Duration, Instant};
 
-    use super::{Alloc, held, kept, large_line, line, name};
+    use super::{Alloc, held, kept, large_line, line, name, tiny, tiny_line};
 
     #[global_allocator]
     static TEST_ALLOC: Alloc = Alloc;
@@ -427,6 +509,7 @@ mod tests {
     fn blocks_are_counted_only_when_asked() {
         alone("counts_come_back_to_what_they_were", "1");
         alone("large_blocks_are_known_by_size_and_place", "1");
+        alone("small_blocks_are_known_by_size", "1");
         assert!(alone("says_whether_it_counts", "1").contains("our code holds "));
         assert!(alone("says_whether_it_counts", "0").contains("not counted"));
         assert!(alone("says_whether_it_counts", "").contains("not counted"));
@@ -438,6 +521,41 @@ mod tests {
         println!("{}", line());
         assert_eq!(held().is_some(), line().contains("our code holds"));
         assert_eq!(held().is_some(), large_line().is_some());
+        assert_eq!(held().is_some(), tiny_line().is_some());
+    }
+
+    /// A block below 1 KiB is in the step of its size, moves with it as it is
+    /// resized, and leaves it when freed, also by another thread.
+    #[test]
+    #[ignore = "run by blocks_are_counted_only_when_asked, in a process of its own"]
+    fn small_blocks_are_known_by_size() {
+        const N: i64 = 5_000;
+        // (The test's own runner may take or free a little meanwhile.)
+        let near = |a: i64, b: i64, by: i64| (a - b).abs() <= by;
+        for (step, size) in [(0, 1usize), (0, 32), (1, 33), (6, 210), (31, 993), (31, 1_023)] {
+            let before = tiny().unwrap();
+            let mut blocks: Vec<Vec<u8>> = (0..N).map(|_| Vec::with_capacity(size)).collect();
+            let with = tiny().unwrap();
+            assert!(near(with[step].1 - before[step].1, N, 64), "{size}: {before:?} {with:?}");
+            assert!(near(with[step].0 - before[step].0, N * size as i64, 64 << 10), "{size}: {before:?} {with:?}");
+            // Grown to 500 bytes (step 15), then out of these sizes.
+            blocks.iter_mut().for_each(|b| b.reserve_exact(500));
+            let grown = tiny().unwrap();
+            if size < 500 {
+                assert!(near(grown[step].1, before[step].1, 64), "{size}: {before:?} {grown:?}");
+                assert!(near(grown[15].1 - before[15].1, N, 64), "{size}: {before:?} {grown:?}");
+            }
+            blocks.iter_mut().for_each(|b| b.reserve_exact(1 << 10));
+            let left = tiny().unwrap();
+            assert!((0..left.len()).all(|s| near(left[s].1, before[s].1, 64)), "{size}: {before:?} {left:?}");
+            std::thread::spawn(move || drop(blocks)).join().unwrap();
+        }
+        let held = held().unwrap().by_size[0];
+        let sum = tiny().unwrap().iter().fold((0, 0), |a, s| (a.0 + s.0, a.1 + s.1));
+        assert!(near(sum.0, held.0, 64 << 10) && near(sum.1, held.1, 64), "{sum:?} {held:?}");
+        let _one = vec![1u8; 210];
+        assert!(tiny_line().unwrap().starts_with("MiB in blocks of up to ") && tiny_line().unwrap().contains(" 224: "), "{:?}", tiny_line());
+        println!("{}", tiny_line().unwrap());
     }
 
     /// A block is in the class of its size and moves with it; one of 4 MiB
@@ -561,6 +679,54 @@ mod tests {
         let with = kept().unwrap();
         assert!(with.committed - before.committed >= 32 * MIB, "{before:?} {with:?}");
         drop(blocks);
+    }
+
+    /// What threads took and gave back, or handed to others who freed it,
+    /// is there for the threads after them. (The native ARM64 build without
+    /// `-fms-extensions` for mimalloc kept some 4 MiB for each that ended:
+    /// this test is to fail there.)
+    #[test]
+    fn threads_that_ended_leave_little_kept() {
+        if name() == "system" {
+            return;
+        }
+        println!("{}", alone("ended_threads_pages_are_used_again", ""));
+    }
+
+    #[test]
+    #[ignore = "run by threads_that_ended_leave_little_kept, in a process of its own"]
+    fn ended_threads_pages_are_used_again() {
+        // A page of each size mimalloc has: 64 KiB (three of them), 512 KiB, 4 MiB.
+        const SIZES: [usize; 5] = [48, 1_000, 8_000, 40_000, 300_000];
+        const THREADS: i64 = 64;
+        // One thread's life; `hand`: half its blocks are freed here, after its end.
+        let life = |hand: bool| {
+            let handed = std::thread::spawn(move || {
+                let mut blocks: Vec<Vec<u8>> = SIZES.iter().flat_map(|&size| (0..4).map(move |_| vec![1u8; size])).collect();
+                let mut i = 0;
+                blocks.retain(|_| {
+                    i += 1;
+                    hand && i % 2 == 0
+                });
+                blocks
+            })
+            .join()
+            .unwrap();
+            assert_eq!(handed.len(), if hand { 2 * SIZES.len() } else { 0 });
+            assert!(handed.iter().all(|b| b.iter().all(|&x| x == 1)));
+        };
+        let now = || kept().expect("mimalloc's counts");
+        for hand in [false, true] {
+            // (The first ones take what the later ones are to find.)
+            (0..8).for_each(|_| life(hand));
+            let before = now();
+            (0..THREADS).for_each(|_| life(hand));
+            let after = now();
+            let grown = after.committed - before.committed;
+            println!("blocks handed on {hand}: {THREADS} threads, committed {:+.1} MiB: {before:?}, {after:?}", grown as f64 / MIB as f64);
+            assert!(grown < THREADS * MIB / 2, "handed on {hand}: {:.1} MiB more after {THREADS} threads", grown as f64 / MIB as f64);
+        }
+        assert!(now().arenas > 0, "mimalloc was not told that the process started: {:?}", now());
     }
 
     /// `cargo test --release -p victory-alloc what_mimalloc_keeps -- --ignored --nocapture --test-threads=1`

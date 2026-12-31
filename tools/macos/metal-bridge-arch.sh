@@ -49,6 +49,10 @@ static void on_queue(dispatch_queue_t q, dispatch_block_t b) { dispatch_async(q,
 static void on_queue_after(dispatch_time_t when, dispatch_queue_t q, dispatch_block_t b) { dispatch_after(when, q, ^{ x86_order(); b(); }); }
 static void on_done(id<MTLCommandBuffer> c, MTLCommandBufferHandler b) { [c addCompletedHandler:^(id<MTLCommandBuffer> done) { x86_order(); b(done); }]; }
 static void on_shown(id<MTLDrawable> d, MTLDrawablePresentedHandler b) { [d addPresentedHandler:^(id<MTLDrawable> shown) { x86_order(); b(shown); }]; }
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 260000
+static void on_fed(MTL4CommitOptions *o, MTL4CommitFeedbackHandler b) API_AVAILABLE(macos(26.0));
+static void on_fed(MTL4CommitOptions *o, MTL4CommitFeedbackHandler b) { [o addFeedbackHandler:^(id<MTL4CommitFeedback> f) { x86_order(); b(f); }]; }
+#endif
 struct own_thread_args { void *(*f)(void *); void *arg; };
 static void *own_thread_begins(void *p)
 {
@@ -141,6 +145,7 @@ __attribute__((visibility("hidden"))) void *order_test_thread(void *p)
 #define on_queue_after(when, q, ...) dispatch_after(when, q, __VA_ARGS__)
 #define on_done(c, ...) [c addCompletedHandler:__VA_ARGS__]
 #define on_shown(d, ...) [d addPresentedHandler:__VA_ARGS__]
+#define on_fed(o, ...) [o addFeedbackHandler:__VA_ARGS__]
 #define own_thread(t, attr, f, arg) pthread_create(t, attr, f, arg)
 #define on_main(...) macdrv->on_main_thread(__VA_ARGS__)
 #define ENTRY_FN(f)

@@ -44,6 +44,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 pub(crate) mod lift;
 mod parts;
+pub(crate) mod shared_writes;
 mod subpages;
 use parts::{Kept, Over, Sole, pieces};
 
@@ -869,6 +870,11 @@ fn guards_read(over: Over) -> Look {
     if !crate::nmt_copies::locks() {
         return Look::Sole(guards(over));
     }
+    Look::Shared(guards_shared(over))
+}
+
+/// The guard lock for a lookup, shared with others whatever the switches say.
+fn guards_shared(over: Over) -> Shared {
     if parts::split() {
         HOLDING.with(|h| h.set(true));
     }
@@ -883,7 +889,7 @@ fn guards_read(over: Over) -> Look {
         mask = all;
     };
     HOLDING.with(|h| h.set(true));
-    Look::Shared(Shared(held))
+    Shared(held)
 }
 
 impl std::ops::Deref for Held {
@@ -2694,16 +2700,35 @@ pub struct Writing {
     last: usize,
     /// The bytes written, `[start, end)` (`crate::dirty_why`, log only).
     bytes: (usize, usize),
-    /// [`since_opening`] at the opening (log only).
+    /// [`since_opening`] at the opening.
     opened: [u64; 3],
+    /// mac (`VICTORY_WRITING_SHARED`): where it is known to be under way, if not by the guards' own lists.
+    place: Option<usize>,
 }
 
 impl Drop for Writing {
     fn drop(&mut self) {
         let _as = crate::delivery_log::taking_as(crate::delivery_log::Who::Writing);
+        if let Some(place) = self.place {
+            // First: a take that still found a page busy left it changed, and one after this finds its bytes written.
+            shared_writes::end(place);
+            if lean() == Lean::On {
+                let g = guards_shared(Over::runs(&[(self.first, self.last)]));
+                let same = since_opening() == self.opened;
+                drop(g);
+                if same {
+                    write_ended(self.opened);
+                    LEAN_ENDS[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    shared_writes::count(shared_writes::ENDED);
+                    return;
+                }
+            }
+        }
         // (The parts are found anew: a link may have come since the opening.)
         let mut g = guards(Over::runs(&[(self.first, self.last)]));
-        end_busy(&mut g, self.first, self.last);
+        if self.place.is_none() {
+            end_busy(&mut g, self.first, self.last);
+        }
         let _why = crate::memory_kinds::marking(crate::memory_kinds::Why::Write);
         let _bytes = crate::dirty_why::range(self.bytes.0, self.bytes.1);
         end_write(&mut g, self.first, self.last, self.opened);
@@ -2723,13 +2748,31 @@ pub fn writing(at: usize, len: usize) -> Writing {
     let (first, last) = (at / PAGE, at.saturating_add(len).div_ceil(PAGE));
     let bytes = (at, at.saturating_add(len));
     let _as = crate::delivery_log::taking_as(crate::delivery_log::Who::Writing);
+    // mac (`VICTORY_WRITING_SHARED`; one load without it): known to be under way first, then the look.
+    let place = if shared_writes::on() { shared_writes::begin(first, last) } else { None };
+    if place.is_some() {
+        #[cfg(test)]
+        shared_writes_tests::before_the_look();
+        let g = guards_shared(Over::runs(&[(first, last)]));
+        let some = g.0.any(first, last, |part, a, b| {
+            part.protected.range(a..b).next().is_some() || part.holders.range(a..b).next().is_some() || part.alias_of.range(a..b).next().is_some()
+        });
+        let opened = since_opening();
+        drop(g);
+        if !some {
+            shared_writes::count(shared_writes::QUIET);
+            return Writing { first, last, bytes, opened, place };
+        }
+    }
     let mut g = guards(Over::runs(&[(first, last)]));
-    begin_busy(&mut g, first, last);
+    if place.is_none() {
+        begin_busy(&mut g, first, last);
+    }
     let _why = crate::memory_kinds::marking(crate::memory_kinds::Why::Write);
     let _bytes = crate::dirty_why::range(bytes.0, bytes.1);
     changed(&mut g, first, last, true);
     // (The counts while the parts are held: a take of these pages is before or after both.)
-    Writing { first, last, bytes, opened: since_opening() }
+    Writing { first, last, bytes, opened: since_opening(), place }
 }
 
 /// mac (`VICTORY_LANDER=verify`'s detail lines, `crate::host::lander`): what
@@ -3337,6 +3380,9 @@ impl Drop for WritingRuns {
 
 #[cfg(test)]
 mod parts_tests;
+
+#[cfg(test)]
+mod shared_writes_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

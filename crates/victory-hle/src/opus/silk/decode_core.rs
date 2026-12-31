@@ -1,5 +1,6 @@
 use crate::opus::silk::decoder_structs::{SilkDecoderControl, SilkDecoderState};
 use crate::opus::silk::define::*;
+use crate::opus::silk::lean;
 use crate::opus::silk::macros::*;
 use crate::opus::silk::sigproc_fix::silk_lpc_analysis_filter;
 use crate::opus::silk::tables::SILK_QUANTIZATION_OFFSETS_Q10;
@@ -81,7 +82,14 @@ pub fn silk_decode_core(
         [ps_dec.indices.quant_offset_type as usize] as i32;
 
     let mut rand_seed = ps_dec.indices.seed as i32;
-    for i in 0..ps_dec.frame_length as usize {
+    let frame = ps_dec.frame_length as usize;
+    let one_by_one = if ps_dec.lean {
+        lean::excitation(&mut ps_dec.exc_q14[..frame], &pulses[..frame], offset_q10, rand_seed);
+        0
+    } else {
+        frame
+    };
+    for i in 0..one_by_one {
         rand_seed = silk_rand(rand_seed);
         ps_dec.exc_q14[i] = (pulses[i] as i32) << 14;
         if ps_dec.exc_q14[i] > 0 {
@@ -111,10 +119,19 @@ pub fn silk_decode_core(
     const MAX_S_LTP: usize = 320;
     debug_assert!(s_ltp_q15_len <= MAX_S_LTP_Q15);
     debug_assert!(s_ltp_len <= MAX_S_LTP);
-    let mut s_ltp_q15_buf = [0i32; MAX_S_LTP_Q15];
-    let s_ltp_q15 = &mut s_ltp_q15_buf[..s_ltp_q15_len];
-    let mut s_ltp_buf = [0i16; MAX_S_LTP];
-    let s_ltp = &mut s_ltp_buf[..s_ltp_len];
+    let mut s_ltp_q15_buf: [i32; MAX_S_LTP_Q15];
+    let mut s_ltp_buf: [i16; MAX_S_LTP];
+    // ZverDVD (`VICTORY_OPUS_LEAN`): cleared only where a subframe may be voiced (the frame, or its first half after a
+    // concealed voiced one); no other reads or writes them.
+    let voiced = ps_dec.indices.signal_type as i32 == TYPE_VOICED
+        || (ps_dec.loss_cnt > 0 && ps_dec.prev_signal_type == TYPE_VOICED);
+    let (s_ltp_q15, s_ltp): (&mut [i32], &mut [i16]) = if voiced || !ps_dec.lean {
+        s_ltp_q15_buf = [0i32; MAX_S_LTP_Q15];
+        s_ltp_buf = [0i16; MAX_S_LTP];
+        (&mut s_ltp_q15_buf[..s_ltp_q15_len], &mut s_ltp_buf[..s_ltp_len])
+    } else {
+        (&mut [], &mut [])
+    };
 
     for k in 0..ps_dec.nb_subfr as usize {
         // "Avoid abrupt transition from voiced PLC to unvoiced normal decoding"
@@ -180,14 +197,23 @@ pub fn silk_decode_core(
 
                 let filter_input_offset = start_idx as usize + k * ps_dec.subfr_length as usize;
                 let filter_len = (ps_dec.ltp_mem_length - start_idx) as usize;
-                silk_lpc_analysis_filter(
-                    &mut s_ltp[start_idx as usize..],
-                    &ps_dec.out_buf[filter_input_offset..],
-                    a_q12,
-                    filter_len,
-                    ps_dec.lpc_order as usize,
-                    0,
-                );
+                if ps_dec.lean && ps_dec.lpc_order == 16 {
+                    lean::lpc_analysis_16(
+                        &mut s_ltp[start_idx as usize..],
+                        &ps_dec.out_buf[filter_input_offset..],
+                        a_q12,
+                        filter_len,
+                    );
+                } else {
+                    silk_lpc_analysis_filter(
+                        &mut s_ltp[start_idx as usize..],
+                        &ps_dec.out_buf[filter_input_offset..],
+                        a_q12,
+                        filter_len,
+                        ps_dec.lpc_order as usize,
+                        0,
+                    );
+                }
 
                 if k == 0 {
                     inv_gain_q31 =
@@ -207,9 +233,10 @@ pub fn silk_decode_core(
             }
         }
 
-        let mut res_q14: [i32; MAX_SUB_FRAME_LENGTH] = [0; MAX_SUB_FRAME_LENGTH];
+        let mut res_q14: [i32; MAX_SUB_FRAME_LENGTH];
 
-        if eff_signal_type == TYPE_VOICED {
+        let res: &[i32] = if eff_signal_type == TYPE_VOICED {
+            res_q14 = [0; MAX_SUB_FRAME_LENGTH];
             let pred_lag_ptr_start = (s_ltp_buf_idx - lag + LTP_ORDER as i32 / 2) as usize;
             for i in 0..ps_dec.subfr_length as usize {
                 let mut ltp_pred_q13: i32 = 2;
@@ -226,11 +253,16 @@ pub fn silk_decode_core(
                 s_ltp_q15[s_ltp_buf_idx as usize] = res_q14[i] << 1;
                 s_ltp_buf_idx += 1;
             }
+            &res_q14
+        } else if ps_dec.lean {
+            &ps_dec.exc_q14[pexc_q14_idx..]
         } else {
+            res_q14 = [0; MAX_SUB_FRAME_LENGTH];
             res_q14[..(ps_dec.subfr_length as usize)].copy_from_slice(
                 &ps_dec.exc_q14[pexc_q14_idx..(ps_dec.subfr_length as usize + pexc_q14_idx)],
             );
-        }
+            &res_q14
+        };
 
         let subfr_length = ps_dec.subfr_length as usize;
         let gain_q10 = ps_dec_ctrl.gains_q16[k] >> 6;
@@ -239,7 +271,7 @@ pub fn silk_decode_core(
         if ps_dec.lpc_order == 16 {
             lpc_synthesis::<16>(
                 &mut s_lpc_q14,
-                &res_q14[..subfr_length],
+                &res[..subfr_length],
                 a_q12,
                 &mut xq[pxq_idx..pxq_idx + subfr_length],
                 gain_q10,
@@ -247,7 +279,7 @@ pub fn silk_decode_core(
         } else {
             lpc_synthesis::<10>(
                 &mut s_lpc_q14,
-                &res_q14[..subfr_length],
+                &res[..subfr_length],
                 a_q12,
                 &mut xq[pxq_idx..pxq_idx + subfr_length],
                 gain_q10,

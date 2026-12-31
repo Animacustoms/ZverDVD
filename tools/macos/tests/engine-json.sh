@@ -72,11 +72,13 @@ if [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 27 ]; then
     inarm "a thinner crowd: the native one" 0 "$e/$native" "$e/$exe" VICTORY_CROWD_DENSITY=0.7
     inarm "... with the wide unpacking" 0 "VICTORY_BCPACK_FAST=wide" "" VICTORY_TRAFFIC_DENSITY=0.5
     inarm "the title's own crowd: the native one" 0 "$e/$native" "" VICTORY_CROWD_DENSITY=1 VICTORY_TRAFFIC_DENSITY=100%
-    inarm "the mouse: the x86-64 one" 0 "$e/$exe" "$e/$native" VICTORY_MOUSE=direct
-    inarm "... with the list's unpacking" 0 "VICTORY_BCPACK_FAST=1" "VICTORY_BCPACK_FAST=wide" VICTORY_MOUSE=direct
-    inarm "the mouse and the keyboard: the x86-64 one" 0 "is not ready to serve the mouse yet" "$e/$native" VICTORY_MOUSE=full
-    inarm "no mouse: the native one" 0 "$e/$native" "" VICTORY_MOUSE=0
-    inarm "the native one asked for" 0 "$e/$native" "" VICTORY_MOUSE=direct FORJAVI_EXE=native
+    inarm "the mouse: the native one" 0 "$e/$native" "$e/$exe" VICTORY_MOUSE=direct
+    inarm "... with the wide unpacking" 0 "VICTORY_BCPACK_FAST=wide" "" VICTORY_MOUSE=direct
+    inarm "the mouse and the keyboard: the native one" 0 "$e/$native" "$e/$exe" VICTORY_MOUSE=full
+    inarm "no mouse: the native one" 0 "$e/$native" "$e/$exe" VICTORY_MOUSE=0
+    inarm "the native one asked for" 0 "$e/$native" "$e/$exe" VICTORY_MOUSE=full FORJAVI_EXE=native
+    inarm "the x86-64 one asked for" 0 "$e/$exe" "$e/$native" VICTORY_MOUSE=full FORJAVI_EXE=x86_64
+    inarm "... with the list's unpacking" 0 "VICTORY_BCPACK_FAST=1" "VICTORY_BCPACK_FAST=wide" FORJAVI_EXE=x86_64
     out=$(cd "$e" && env FORJAVI_DRY_RUN=1 FORJAVI_WINE=arm64 FORJAVI_ARM64_PREFIX="$t/pfx" VICTORY_MSC_LIB="$e/$a/${msc#target/wine-cx/}" sh tools/macos/forjavi-play.sh zverdvd_eco 'Z:\none.exe' 2>&1)
     if printf '%s' "$out" | grep -qF "$e/$native"; then echo "ok   zverdvd_eco: the native one"; else echo "FAIL zverdvd_eco: the native one"; fails=$((fails + 1)); fi
     describe "$e" arm64ec,x86_64 "$exe" "$adll" "$aso"
@@ -128,7 +130,10 @@ built wine-cx
 which "macOS 27, the ARM64 one was not built" "forjavi-play: in the Wine under Rosetta 2: on macOS 27" "$arm" A=1
 which "macOS 26: nothing said" "$rosetta" "in the Wine under" OS=26.2
 built wine-arm64; mkdir "$w/target/wine-arm64/lib/wine" "$w/target/wine-arm64/lib/wine/aarch64-unix"
-which "macOS 27, both, no Wine folder yet" "there is no Wine folder at $w/target/wineprefix-arm64 yet" "" A=1
+# (Such a build is not finished: the other Wine goes on meanwhile, and only who asks for this one is told what it lacks.)
+which "macOS 27, both, no Wine folder yet" "$rosetta" "$arm" A=1
+which "and why is said" "the ARM64 one is built, but its Wine folder" "builds the ARM64 one" A=1
+which "macOS 27, both, no Wine folder yet, the ARM64 one asked for" "there is no Wine folder at $w/target/wineprefix-arm64 yet" "" FORJAVI_WINE=arm64
 mkdir "$w/target/wineprefix-arm64"; echo '@="libcrossarchitecture.dll"' > "$w/target/wineprefix-arm64/system.reg"
 which "macOS 27, both" "$arm" "no saved games" A=1
 which "the ARM64 Wine wants the native victory.exe" "the native victory.exe for the ARM64 Wine is missing (target/arm64ec-pc-windows-msvc)" "" A=1

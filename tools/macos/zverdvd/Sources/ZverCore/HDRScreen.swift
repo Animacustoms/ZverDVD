@@ -20,15 +20,15 @@ public struct HDRScreen: Equatable, Sendable {
 
     /// The screen the game's window opens on: the first one (with the menu bar), or the one `secondary`
     /// (VICTORY_WINDOW_SECONDARY) names: "1" the only other one, "x,y" the one that holds that point, counted down from
-    /// the first screen's upper left corner. The same rule as `hdr_screen_of` in the bridge.
+    /// the first screen's upper left corner. Where it names none the window opens on the first. The same rule as `hdr_screen_of` in the bridge.
     public static func ofTheGame(_ screens: [HDRScreen], secondary: String? = nil) -> HDRScreen? {
         guard let first = screens.first else { return nil }
-        if secondary == "1" { return screens.count == 2 ? screens[1] : nil }
+        if secondary == "1" { return screens.count == 2 ? screens[1] : first }
         let point = (secondary ?? "").split(separator: ",", omittingEmptySubsequences: false).map { Double($0.trimmingCharacters(in: .whitespaces)) }
         guard point.count == 2, let x = point[0], let y = point[1] else { return first }
         return screens.first {
             let top = first.frame.height - $0.frame.maxY
             return x >= $0.frame.minX && x < $0.frame.maxX && y >= top && y < top + $0.frame.height
-        }
+        } ?? first
     }
 }

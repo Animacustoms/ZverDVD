@@ -455,8 +455,8 @@ mod host {
         fn mouse(&mut self) -> PadState {
             self.inner.mouse()
         }
-        fn direct(&mut self, pad: bool, keys: &[KeyState]) -> Option<super::super::pointer::Direct> {
-            self.inner.direct(pad, keys)
+        fn direct(&mut self, pad: bool, keys: &[KeyState], rest: bool) -> Option<super::super::pointer::Direct> {
+            self.inner.direct(pad, keys, rest)
         }
     }
 

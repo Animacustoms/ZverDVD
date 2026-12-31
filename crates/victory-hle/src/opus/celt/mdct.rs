@@ -2,7 +2,7 @@ use crate::opus::celt::kiss_fft::{KissCpx, KissFftState, opus_fft_impl};
 use std::f32::consts::PI;
 
 const MAX_N2: usize = 960;
-const MAX_N4: usize = 480;
+pub(super) const MAX_N4: usize = 480;
 
 pub struct MdctLookup {
     pub n: usize,
@@ -176,6 +176,22 @@ impl MdctLookup {
         shift: usize,
         stride: usize,
     ) {
+        let mut f2_buf = [KissCpx { r: 0.0, i: 0.0 }; MAX_N4];
+        self.backward_in(&mut f2_buf, input, output, window, overlap, shift, stride);
+    }
+
+    /// ZverDVD: [`Self::backward`] with the caller's `f2_buf`, of `MAX_N4`;
+    /// what it holds does not matter, for each place used is written first.
+    pub(super) fn backward_in(
+        &self,
+        f2_buf: &mut [KissCpx],
+        input: &[f32],
+        output: &mut [f32],
+        window: &[f32],
+        overlap: usize,
+        shift: usize,
+        stride: usize,
+    ) {
         // A malformed frame can carry an out-of-range `shift` or a `stride`/size
         // inconsistent with the input buffer; bail gracefully rather than panic on
         // the FFT-state index or the (checked) pre/post-rotation reads. Inert for
@@ -192,8 +208,6 @@ impl MdctLookup {
         }
 
         let (trig, _) = self.get_trig(shift);
-
-        let mut f2_buf = [KissCpx { r: 0.0, i: 0.0 }; MAX_N4];
 
         let f2 = &mut f2_buf[..n4];
 

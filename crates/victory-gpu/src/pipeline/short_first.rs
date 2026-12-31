@@ -85,12 +85,18 @@ pub(super) struct Taken {
     passed: bool,
     /// Since when the next large one waits.
     next_large: Option<Instant>,
+    /// From the quiet ones: [`Lines::quiet_done`] once it is made.
+    pub(super) quiet: bool,
 }
 
 /// The queues of one kind of workers: the small ones draws wait for (`=1` alone; else empty), the others draws wait
 /// for, and those started early.
 pub(super) struct Lines {
     queues: [VecDeque<Entry>; 3],
+    /// mac (`VICTORY_RESOLVE_NO_WAIT`, [`super::no_wait`]): asked for, and nobody waits for them: taken when the queues
+    /// are empty, one at a time; and whether a worker has one.
+    quiet: VecDeque<Entry>,
+    quiet_busy: bool,
     /// Small ones taken in a row while a larger one waited.
     in_row: u32,
     /// How many came in so far.
@@ -99,7 +105,7 @@ pub(super) struct Lines {
 
 impl Lines {
     pub(super) const fn new() -> Self {
-        Self { queues: [VecDeque::new(), VecDeque::new(), VecDeque::new()], in_row: 0, came: 0 }
+        Self { queues: [VecDeque::new(), VecDeque::new(), VecDeque::new()], quiet: VecDeque::new(), quiet_busy: false, in_row: 0, came: 0 }
     }
 
     /// `p` is to be made, for a draw that waits for it (`now`) or early.
@@ -115,7 +121,20 @@ impl Lines {
         self.queues[queue].push_back(Entry { p, small, asked, number: self.came });
     }
 
-    /// The next one to make. (With no small ones apart: the first a draw waits for, else the first started early.)
+    /// `p` is to be made, and nobody waits for it: behind all others.
+    pub(super) fn push_quiet(&mut self, p: Arc<Pending>) {
+        self.came += 1;
+        self.quiet.push_back(Entry { p, small: false, asked: None, number: self.came });
+    }
+
+    /// The quiet one a worker took is made (or was made before): the next may be taken. Whether there is one.
+    pub(super) fn quiet_done(&mut self) -> bool {
+        self.quiet_busy = false;
+        !self.quiet.is_empty()
+    }
+
+    /// The next one to make. (With no small ones apart: the first a draw waits for, else the first started early, else
+    /// a quiet one, if no worker has one.)
     pub(super) fn take(&mut self) -> Option<Taken> {
         let [small, others, early] = &mut self.queues;
         let ahead = !small.is_empty() && (others.is_empty() || self.in_row < IN_ROW);
@@ -123,8 +142,12 @@ impl Lines {
             small
         } else if !others.is_empty() {
             &mut *others
-        } else {
+        } else if !early.is_empty() || self.quiet_busy {
             early
+        } else {
+            let Entry { p, small, asked, .. } = self.quiet.pop_front()?;
+            (self.quiet_busy, self.in_row) = (true, 0);
+            return Some(Taken { p, small, asked, passed: false, next_large: None, quiet: true });
         };
         let Entry { p, small, asked, number } = queue.pop_front()?;
         // (One a worker has already, from its other entry, is nobody's turn.)
@@ -134,7 +157,7 @@ impl Lines {
         // (The first of them, but with `=count`: there small ones may stand before it.)
         let next = others.iter().find(|e| !e.small);
         let passed = ahead && next.is_some_and(|large| large.number < number);
-        Some(Taken { p, small, asked, passed, next_large: next.and_then(|e| e.asked) })
+        Some(Taken { p, small, asked, passed, next_large: next.and_then(|e| e.asked), quiet: false })
     }
 }
 
@@ -294,6 +317,33 @@ mod tests {
         let mut want = vec![5; taken.len()];
         (want[turn], want[2 * turn + 1]) = (LARGE, LARGE + 1);
         assert_eq!(taken, want);
+    }
+
+    /// mac (`VICTORY_RESOLVE_NO_WAIT`): a quiet one comes after all others, those started early too; while a worker has
+    /// one the next waits, and holds up nothing that comes meanwhile.
+    #[test]
+    fn quiet_ones_come_last_and_one_at_a_time() {
+        for mode in [Mode::Off, Mode::On] {
+            let mut lines = Lines::new();
+            let next = |lines: &mut Lines| lines.take().map(|t| (t.p.program_bytes(), t.quiet));
+            lines.push_quiet(sized_for_test(&[11]));
+            lines.push_quiet(sized_for_test(&[12]));
+            lines.push(sized_for_test(&[1]), false, mode);
+            asked(&mut lines, &[LARGE], mode);
+            assert_eq!(next(&mut lines), Some((LARGE, false)), "{mode:?}");
+            assert_eq!(next(&mut lines), Some((1, false)));
+            assert_eq!(next(&mut lines), Some((11, true)));
+            assert_eq!(next(&mut lines), None, "a worker has one");
+            asked(&mut lines, &[LARGE + 1], mode);
+            lines.push(sized_for_test(&[2]), false, mode);
+            assert_eq!(next(&mut lines), Some((LARGE + 1, false)));
+            assert_eq!(next(&mut lines), Some((2, false)));
+            assert_eq!(next(&mut lines), None);
+            assert!(lines.quiet_done(), "a worker is to be woken for the next");
+            assert_eq!(next(&mut lines), Some((12, true)));
+            assert!(!lines.quiet_done(), "none is left");
+            assert_eq!(next(&mut lines), None);
+        }
     }
 
     /// Small ones taken while no large one waits do not count against those that come later.

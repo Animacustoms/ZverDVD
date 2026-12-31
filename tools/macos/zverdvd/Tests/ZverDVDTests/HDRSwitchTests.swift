@@ -91,6 +91,29 @@ final class HDRSwitchTests: XCTestCase {
         XCTAssertEqual(model.others, "12 34")
     }
 
+    /// A game's file that is not there is told of, and stops nothing; what was found beside one program is not told of another.
+    @MainActor
+    func testTheHintAboutTheGamesFilesStopsNothing() async throws {
+        let game = base + "/game"
+        try FileManager.default.createDirectory(atPath: game, withIntermediateDirectories: true)
+        for file in ["game.exe", "big.rpf"] { FileManager.default.createFile(atPath: game + "/" + file, contents: Data()) }
+        // (The checks after the first are made only where the launch script is.)
+        try FileManager.default.createDirectory(atPath: (model.scriptPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: model.scriptPath, contents: Data())
+        model.settings.exePath = game + "/game.exe"
+        XCTAssertNil(model.filesHint, "not looked yet")
+        let before = model.blockers.map(\.name)
+        await model.lookAtGameFiles()
+        XCTAssertEqual(model.gameFiles?.found?.cut, ["big.rpf"])
+        XCTAssertNotNil(model.filesHint)
+        XCTAssertEqual(model.checks.filter { $0.name == model.t("check.files") }.map(\.warning), [true])
+        XCTAssertEqual(model.blockers.map(\.name), before)
+        model.settings.exePath = "/no/such/folder/game.exe"
+        XCTAssertNil(model.filesHint)
+        await model.lookAtGameFiles()
+        XCTAssertNil(model.filesHint)
+    }
+
     /// A monitor connected or changed is seen at once; the choice outlives a screen without HDR.
     func testTheScreenDecidesAndTheChoiceStays() {
         change(to: [xdr])
@@ -130,7 +153,7 @@ final class HDRSwitchTests: XCTestCase {
         model.mode = .play
         XCTAssertFalse(model.hdr || model.frameGen)
         XCTAssertEqual([model.shownRender, model.shownOutput, model.serial], ["1280x720", "1664x936", "ZV06-BALA-0936-NOFG-HDR0"])
-        for name in ["VICTORY_HDR", "VICTORY_FRAMEGEN", "VICTORY_LOD_SCALE"] { XCTAssertFalse(model.command.contains(name), name) }
+        for name in ["VICTORY_HDR=", "VICTORY_FRAMEGEN=", "VICTORY_LOD_SCALE"] { XCTAssertFalse(model.command.contains(name), name) }
         XCTAssertEqual(model.benchmark.own, 0)
         model.hdr = true
         XCTAssertTrue(model.command.contains("VICTORY_HDR=1 "))
@@ -146,7 +169,7 @@ final class HDRSwitchTests: XCTestCase {
         model.mode = .play
         XCTAssertTrue(model.hdr && model.frameGen)
         model.frameGen = false
-        XCTAssertFalse(model.frameGen || model.command.contains("VICTORY_FRAMEGEN"))
+        XCTAssertFalse(model.frameGen || model.command.contains("VICTORY_FRAMEGEN="))
         XCTAssertEqual(model.serial, "ZV06-BALA-0936-NOFG-HDR1")
         model.mode = .max
         model.frameGen = true
@@ -188,7 +211,7 @@ final class HDRSwitchTests: XCTestCase {
         }
         XCTAssertFalse(model.command.contains("VICTORY_CONSOLE"))
         model.frameGen = false
-        XCTAssertFalse(model.frameGen || model.command.contains("VICTORY_FRAMEGEN"))
+        XCTAssertFalse(model.frameGen || model.command.contains("VICTORY_FRAMEGEN="))
         XCTAssertEqual([model.shownRender, model.serial], ["1024x576", "ZV06-BALA-0936-NOFG-HDR1"])
         model.frameGen = true
         // "Speed" goes by its own list, and as a Series S, though a Series X is chosen.

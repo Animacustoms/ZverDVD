@@ -19,7 +19,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 63;
+pub(crate) const ABI: u64 = 68;
 
 /// `GraphicsArgs::kind` flag (mac, `VICTORY_WIRE_OVERLAY`, `super::wire_overlay`): the library's wire
 /// coverage fragment program in place of the title's; not kept in the pipeline archive.
@@ -104,8 +104,39 @@ pub(crate) enum Call {
     /// mac (`VICTORY_RAIN_LAYER`; ABI 62, `VICTORY_WIRE_OVERLAY`'s too: ABI 63): makes the kernels that put the
     /// raindrops' layer, or the wires, over an output.
     RainReady = 48,
+    /// mac (`VICTORY_METAL_WAKE`; ABI 65): a submission begins; the GPU is woken for it if it has nothing to do.
+    WakeSoon = 49,
+    /// The pre-build of `victory translate --cache --pipelines`; the title's run never calls it (ABI 67): [`ArchiveArgs`].
+    Archive = 50,
+    /// mac: the menu over the game and what it changes while the title runs (ABI 68): [`MenuArgs`].
+    MenuLive = 51,
     /// mac: of the arm64 library alone, after all the others ([`ArmSide`]).
-    ArmSide = 49,
+    ArmSide = 52,
+}
+
+/// `menu_live` (tools/macos/metal-bridge-menu.sh has the ops): the menu's
+/// words in `text` (`bytes` of UTF-8), or option `slot` and its `value`.
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct MenuArgs {
+    pub(crate) op: u64,
+    pub(crate) slot: u64,
+    pub(crate) value: u64,
+    pub(crate) ok: u64,
+    pub(crate) text: u64,
+    pub(crate) bytes: u64,
+    pub(crate) width: u64,
+    pub(crate) height: u64,
+}
+
+impl MenuArgs {
+    pub(crate) const SAYS: u64 = 0;
+    pub(crate) const GONE: u64 = 1;
+    pub(crate) const SET: u64 = 2;
+    #[cfg(test)]
+    pub(crate) const TEST: u64 = 3;
+    pub(crate) const LOOK: u64 = 4;
+    pub(crate) const SWITCH: u64 = 5;
 }
 
 /// `poll_mouse` (tools/macos/metal-bridge-mouse.sh): what the mouse did
@@ -257,6 +288,12 @@ pub(crate) struct UpClampTestArgs {
 /// goes to `out`; that and `b` as the window would show them, under the
 /// interface `ui`, to `shown` and `shown_own` (blue in the low bits).
 /// `flags`: the generator's rules turned off. `ok` is 2 when all is there.
+/// With `frames` (even) instead: so many pictures in a row at `a`, each with
+/// its depth (floats of `rw` x `rh`), motion vectors (two half floats a word)
+/// and jitter (two floats), as the title's frames come, by MetalFX's frame
+/// interpolator with `mfx`; `out` and the two shown are the last one's.
+/// `ways`: copies, frames made and pictures shown, each by the Metal 3 queue
+/// and by Metal 4's.
 #[cfg(test)]
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
@@ -281,6 +318,14 @@ pub(crate) struct FgFrameTestArgs {
     pub(crate) tw: u64,
     pub(crate) th: u64,
     pub(crate) hud: u64,
+    pub(crate) frames: u64,
+    pub(crate) rw: u64,
+    pub(crate) rh: u64,
+    pub(crate) depth: u64,
+    pub(crate) motion: u64,
+    pub(crate) jitter: u64,
+    pub(crate) mfx: u64,
+    pub(crate) ways: [u64; 6],
 }
 
 /// `thread_level` (`VICTORY_THREAD_PRIORITY=record_fixed`): `how` 0 gives
@@ -528,6 +573,14 @@ pub(crate) struct FgPaceTestArgs {
     pub(crate) shorter: f64,
     pub(crate) rest_was: u64,
     pub(crate) rest: u64,
+    /// `VICTORY_FRAMEGEN_GRID`: how often the display, refreshed every `step`
+    /// seconds, showed a frame at a half refresh, before (`grid_was`) and
+    /// after one held for `base` that came after `came`; and whether holds are
+    /// counted in half refreshes then, `fine_was` the answer before.
+    pub(crate) grid_was: f64,
+    pub(crate) grid: f64,
+    pub(crate) fine_was: u64,
+    pub(crate) fine: u64,
 }
 
 /// Tests (`VICTORY_METAL_SKIP_DISPATCH`, the bridge's `skip_has`): `op` 0
@@ -925,13 +978,37 @@ pub(crate) const ORDER_COUNTS: usize = 17;
 /// `q[0]` counted (`VICTORY_METAL_PASS_JOINTS`, `VICTORY_METAL_COPY_RUNS`),
 /// into the [`ORDER_COUNTS`] words at `q[1]`; `out` 0: it is not kept. 3: the
 /// copies a submit found to meet one under another buffer so far, and the
-/// barriers it put before them (`q[0]`). 4: whether, of the `q[1]`
+/// barriers it put before them (`q[0]`), and those among Metal 4's own copies
+/// (`q[1]`); `e`: the cuts of Metal 4's command buffers so far, and the
+/// tails left out (`VICTORY_METAL4_EARLY`). 4: whether, of the `q[1]`
 /// stream words at `q[0]`, the pass behind pass `q[3]` (from 0) would go on
 /// in that one's encoder at level `q[2]` of `VICTORY_METAL_MERGE_PASSES`:
 /// 0 no, 1 yes, 2 it would but for the barrier between them. 5: the thread
 /// group size Metal was told for compute pipeline `q[0]`, or for its second
 /// one of the kinds `q[1]` has bits of (`q[0]` 1 where it has one): x, y and
 /// z, 16 bits each, 0 where it was told none (`VICTORY_METAL_GROUP_SIZE`).
+/// 6: the upscalings so far, by their way, in `q`: only enlarged, by MetalFX
+/// on Metal 3, handed over to that queue from Metal 4, in Metal 4's command
+/// buffer (`VICTORY_METAL4_FX`). 7: two textures in one place of a placement
+/// heap are written in turns and the last one read, `q[2]` rounds of it, by
+/// way `q[0]` (0 pass after pass, 1 each write in a command buffer of its
+/// own, 2 a kernel's then a pass's, 3 a pass's then a kernel's, 4 two kernels
+/// of one encoder), with `q[1]` 1 ordered by the fences alone: `out` 1 it
+/// ran; `e`: texels that were not the last write's, 1 on Metal 4, the
+/// barriers for shared memory, the rounds sent. 10: `VICTORY_METAL_WAKE`'s
+/// counts since the start, in `e`: small kernels sent, submissions begun after
+/// a pause, those of them the GPU has begun, all calls, 1 while it is on.
+/// 11: MetalFX's upscaler: the threads that make the next `q[1]` sleep `q[0]`
+/// ms first, and one is late after `q[2]` ms (0: as in the game); in `e`, since
+/// the start: asked for, put in place, left out (made, or no longer wanted when
+/// their turn came). 14: `q[0]` upscalers are asked of MetalFX at once, `q[1]`
+/// 1 without waiting for their turn, and waited for `q[2]` s: `out` how many
+/// came (all ones: MetalFX has none here), `e` the most being made at once, 1
+/// on Metal 4. 12: broken on
+/// purpose: an object of kind `q[0]` (0 a plain one, 1 a buffer, 2 a texture's
+/// view let go on another thread) gets a message after it is gone, where
+/// `NSZombieEnabled` is on: that ends the process, as a rule. `out` 0: it is
+/// off, nothing done; 1: the object is not one that is looked for; 2: it went on.
 #[cfg(test)]
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
@@ -947,6 +1024,16 @@ pub(crate) struct OrderTestArgs {
 pub(crate) struct ReleaseManyArgs {
     pub(crate) handles: u64,
     pub(crate) count: u64,
+}
+
+/// The pipeline archive as the pre-build uses it: `op` 1 begins (`n[0]` 1: look only), 2 saves all that
+/// was added, 3 asks what became of this thread's pipelines (`archive_batch` in tools/macos/metal-bridge.sh).
+#[repr(C)]
+pub(crate) struct ArchiveArgs {
+    pub(crate) op: u64,
+    pub(crate) ok: u64,
+    pub(crate) n: [u64; 5],
+    pub(crate) text: [u8; 1280],
 }
 
 #[repr(C)]
@@ -1340,10 +1427,10 @@ impl Bridge {
         display
     }
 
-    /// mac (`VICTORY_METAL_SMALL_PASSES`): makes the kernel of
+    /// mac (`VICTORY_METAL_SMALL_PASSES`): makes the kernel `which` of
     /// `Stream::small_pass` if it is not made; whether it is there.
-    pub(crate) fn small_pass_ready(&self) -> bool {
-        let mut there = 0u64;
+    pub(crate) fn small_pass_ready(&self, which: u64) -> bool {
+        let mut there = which;
         // SAFETY: the entry's word, which it writes.
         unsafe { self.call(Call::SmallPassReady, &mut there) };
         there != 0
@@ -1357,6 +1444,20 @@ impl Bridge {
         // SAFETY: the entry's word, which it reads and writes.
         unsafe { self.call(Call::RainReady, &mut there) };
         there != 0
+    }
+
+    /// mac (`VICTORY_METAL_WAKE=1`): a submission of the title's begins.
+    pub(crate) fn wake_soon(&self) {
+        // SAFETY: the entry reads and writes nothing of ours.
+        unsafe { self.call(Call::WakeSoon, &mut 0u64) };
+    }
+
+    /// The pipeline archive for the pre-build ([`ArchiveArgs`]).
+    pub(crate) fn archive(&self, op: u64, first: u64) -> ArchiveArgs {
+        let mut a = ArchiveArgs { op, ok: 0, n: [first, 0, 0, 0, 0], text: [0; 1280] };
+        // SAFETY: the entry's struct, which it reads and writes.
+        unsafe { self.call(Call::Archive, &mut a) };
+        a
     }
 
     /// mac (`VICTORY_MOUSE=direct`): the mouse since the last call.

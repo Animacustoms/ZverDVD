@@ -1051,6 +1051,11 @@ pub(crate) fn wanted_early(key: &str) -> bool {
     used().as_ref().is_some_and(|u| u.before.contains_key(key))
 }
 
+/// How many title pipelines earlier runs drew or dispatched with.
+pub(crate) fn early_listed() -> usize {
+    used().as_ref().map_or(0, |u| u.before.len())
+}
+
 /// The title pipeline with `key` was drawn or dispatched with.
 pub(crate) fn note_used(key: &str) {
     if used()

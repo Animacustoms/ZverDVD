@@ -24,7 +24,10 @@ use super::xasync::{E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleModule, hle_export};
 
+mod repeats;
 mod workers;
+
+pub(crate) use workers::floats;
 
 const QUEUE_FULL: HRESULT = 0x8AC8_1000_u32 as i32;
 /// No result yet, which titles poll for.
@@ -323,6 +326,9 @@ pub extern "system" fn XApuEnqueueCommand(
             } else {
                 match Opus::new(channels as usize) {
                     Some(d) => {
+                        if repeats::on() {
+                            repeats::begins(id.stream);
+                        }
                         *decoder = Some(d);
                         S_OK
                     }
@@ -333,6 +339,9 @@ pub extern "system" fn XApuEnqueueCommand(
         DEACTIVATE => *decoder = None,
         RESET => {
             if let Some(d) = decoder {
+                if repeats::on() {
+                    repeats::begins(id.stream);
+                }
                 d.reset();
             }
         }
@@ -367,9 +376,23 @@ fn process(decoder: &mut Opus, pcm: &mut Vec<f32>, options: u32, command: &Proce
     if !count::on() {
         return decode_packet(decoder, pcm, options, command, result);
     }
-    let started = std::time::Instant::now();
+    use workers::floats;
+    // (The control word is given back before the decoding and after it: the clock and the bridge lose it, `floats::Kept`.)
+    let (core, started) = {
+        let _floats = floats::keep();
+        let core = if count::opus_core_turn() { victory_gpu::metal_thread_cpu_ns() } else { None };
+        (core, std::time::Instant::now())
+    };
+    let channels = decoder.channels();
     decode_packet(decoder, pcm, options, command, result);
-    count::opus_packet(result.id.stream, result.error != S_OK, result.frames, started.elapsed());
+    let _floats = floats::keep();
+    let took = started.elapsed();
+    if let Some(from) = core
+        && let Some(now) = victory_gpu::metal_thread_cpu_ns()
+    {
+        count::opus_on_core(channels, took, now.saturating_sub(from));
+    }
+    count::opus_packet(result.id.stream, result.error != S_OK, result.frames, took);
 }
 
 /// Decodes one packet into the command's output buffer, keeping the frames
@@ -404,6 +427,10 @@ fn decode_packet(
             return;
         }
     };
+    // mac (`VICTORY_OPUS_REPEATS`, log only; one load without it).
+    if repeats::on() {
+        repeats::packet(command.id.stream, packet, command.frame_count, &pcm[..decoded * channels], channels);
+    }
     // Only the prefix that this packet decoded belongs to this result.
     let first = (command.first_frame as usize).min(decoded);
     let frames = (decoded - first)
@@ -494,6 +521,9 @@ pub(crate) fn module() -> HleModule {
         ],
     }
 }
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "arm64ec")))]
+mod lean_tests;
 
 #[cfg(test)]
 mod tests {

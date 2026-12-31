@@ -154,6 +154,31 @@ impl Lent {
     pub fn abandon(self) {
         self.link.client.abandon(self.job);
     }
+
+    /// Done with, as by [`Lent::done`], but for its bytes: they are there until what is returned is dropped, on any thread.
+    /// `None`: the helper may still be at it (nothing is let go, as there).
+    pub fn settle(self) -> Option<Settled> {
+        self.link.client.settle(&self.job).then(|| Settled(self))
+    }
+}
+
+/// The bytes of a job its caller no longer waits for ([`Lent::settle`]).
+pub struct Settled(Lent);
+
+impl Settled {
+    /// What the helper unpacked; `None` if it could not.
+    pub fn bytes(&self) -> Option<&[u8]> {
+        match self.0.look() {
+            Taken::Done(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+}
+
+impl Drop for Settled {
+    fn drop(&mut self) {
+        self.0.link.client.let_go(self.0.job);
+    }
 }
 
 /// The helper in use, and the thread that starts the next one.

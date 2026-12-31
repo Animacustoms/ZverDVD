@@ -72,20 +72,38 @@ limited() {
     child=''; return $rc
 }
 
-# Mounts a .dmg of Apple's and the image in it, and sets `kind`: ok, old, other, broken.
+# Mounts a .dmg of Apple's and the image in it, and sets `kind`: ok, old, other, broken, busy.
 converter=lib/external/D3DMetal.framework/Versions/A/Resources/libmetalirconverter.dylib
 # `attach <image> <folder>`: mounts it there and sets `at` to where it is: an image that is mounted already stays where it was.
-# Three tries: now and then a good image is not mounted at the first, and "broken" would be said of it.
+# Now and then macOS does not mount a good image ("Resource temporarily unavailable", in the player's language), for some seconds where
+# the Mac is at work. So a file that is whole by its own sums is tried for half a minute, and is never called broken: exit 2 if macOS
+# still does not (then `kind` is busy). 1: the file is not whole.
 attach() {
-    local try
-    for try in 1 2 3; do
-        [ "$try" = 1 ] || sleep 1
+    local pause disk n
+    for pause in 0 2 4 8 15; do
+        # (In small parts: a stop is taken between them.)
+        n=0; while [ "$n" -lt $((pause * 2)) ]; do sleep 0.5; n=$((n + 1)); done
         if attach_once "$1" "$2"; then return 0; fi
         hdiutil detach -quiet "$2" 2>/dev/null || true
+        # (It may be attached all the same, mounted nowhere.)
+        for disk in $(unmounted "$1"); do hdiutil detach -quiet "$disk" 2>/dev/null || true; done
+        [ "$pause" != 0 ] || hdiutil verify -quiet "$1" </dev/null 2>/dev/null || { said_so; return 1; }
     done
+    said_so
+    return 2
+}
+said_so() {
     echo "hdiutil: $(tr '\n' ' ' < "$words" | cut -c1-300)" >&2
-    rm -f "${words:?}"
-    return 1
+    rm -f "${words:?}"; words=''
+}
+# The disk of this very image, if it is attached and nothing of it is mounted. (One the player has open is mounted.)
+unmounted() {
+    hdiutil info 2>/dev/null | awk -v image="$1" '
+        function done() { if (ours && disk != "" && !mounted) print disk; ours = mounted = 0; disk = "" }
+        /^=====/ { done() }
+        /^image-path/ { sub(/^image-path[ \t]*: /, ""); a = $0; b = image; sub(/^\/private/, "", a); sub(/^\/private/, "", b); ours = a == b }
+        /^\/dev\/disk/ { n = split($0, f, "\t"); if (disk == "") { disk = f[1]; sub(/ .*/, "", disk) } if (n > 2 && f[3] ~ /^\//) mounted = 1 }
+        END { done() }'
 }
 attach_once() {
     local said i=0 p
@@ -105,13 +123,15 @@ open_toolkit() {
     local at
     outer=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/zverdvd-gptk.XXXXXX")" && pwd -P)
     inner=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/zverdvd-gptk.XXXXXX")" && pwd -P)
-    attach "$1" "$outer" || return 0
+    local rc=0; attach "$1" "$outer" || rc=$?
+    case $rc in 0) ;; 2) kind=busy; return 0 ;; *) return 0 ;; esac
     kind=other
     local image=''
     for image in "$at"/Evaluation*.dmg; do break; done
     [ -f "$image" ] || return 0
     kind=broken
-    attach "$image" "$inner" || return 0
+    attach "$image" "$inner" || rc=$?
+    case $rc in 0) ;; 2) kind=busy; return 0 ;; *) return 0 ;; esac
     redist=$at/redist
     kind=other
     [ -d "$redist/lib/external/D3DMetal.framework" ] || return 0
@@ -173,22 +193,24 @@ else
     mkdir -p "$cache"
     # Tried again here and not by curl's --retry: with it the curl of macOS 27.3 (8.14.1) ends with 0 after an error it does not
     # try again, a refused connection among them, and half an engine would pass for a whole one.
+    # (28: no answer in the time given, four times over: a network filter may be holding curl back, and the app's text says so.)
+    unreached() { if [ "$1" = 28 ]; then echo silent; else echo network; fi; }
     passing() { case $1 in 5|6|7|16|18|28|35|52|55|56|92|95|97) return 0 ;; 22) case $2 in 408|429|5??) return 0 ;; esac ;; esac; return 1; }
     for try in 1 2 3 4; do
-        rc=0; want=$(curl --proto '=https,file' --proto-redir '=https' -fsSL -w '\n%{http_code}' --connect-timeout 20 --max-time 120 "$from/$name.sha256") || rc=$?
+        rc=0; want=$(curl -q --proto '=https,file' --proto-redir '=https' -fsSL -w '\n%{http_code}' --connect-timeout 20 --speed-limit 1 --speed-time 60 --max-time 120 "$from/$name.sha256") || rc=$?
         [ "$rc" != 0 ] && [ "$try" -lt 4 ] && passing "$rc" "${want##*$'\n'}" || break
         sleep 2
     done
     # (The server is there and the engine is not: nothing is wrong with the player's connection. 37: the same of a folder.)
     absent() { case $1 in 22) case $2 in 404|410) return 0 ;; esac ;; 37) return 0 ;; esac; return 1; }
     ! absent "$rc" "${want##*$'\n'}" || fail missing "there is no $name at that address"
-    [ "$rc" = 0 ] || fail network "$name.sha256 could not be reached (curl $rc)"
+    [ "$rc" = 0 ] || fail "$(unreached "$rc")" "$name.sha256 could not be reached (curl $rc)"
     want=${want:0:64}
     # (Before it is used in a name: a server may answer with a page of its own.)
     good_sum "$want"
     archive=$cache/$name
     if ! { [ -f "$archive" ] && [ "$(shasum -a 256 "$archive" | cut -c1-64)" = "$want" ]; }; then
-        size=$(curl --proto '=https,file' --proto-redir '=https' -fsSLI --connect-timeout 20 --max-time 60 "$from/$name" | tr -d '\r' | awk 'tolower($1) == "content-length:" {n = $2} END {print n + 0}') || size=0
+        size=$(curl -q --proto '=https,file' --proto-redir '=https' -fsSLI --connect-timeout 20 --max-time 60 "$from/$name" | tr -d '\r' | awk 'tolower($1) == "content-length:" {n = $2} END {print n + 0}') || size=0
         # (Named by its sha256: what is here of another engine is not gone on with.)
         part=$archive.${want:0:16}.part
         fetch() {
@@ -207,7 +229,7 @@ else
         fetch_once() {
             local rc=0 now
             # (A connection that says nothing for a minute is over.)
-            curl --proto '=https,file' --proto-redir '=https' -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 60 \
+            curl -q --proto '=https,file' --proto-redir '=https' -fsSL --connect-timeout 20 --speed-limit 1 --speed-time 60 \
                 -w '%{http_code}' -C - -o "$part" "$from/$name" > "$cache/answer" & child=$!
             while kill -0 "$child" 2>/dev/null; do
                 sleep 0.5
@@ -229,7 +251,7 @@ else
             fi
             [ "$rc" != 23 ] || fail space "the download could not be written"
             ! absent "$rc" "$(cat "$cache/answer")" || fail missing "there is no $name at that address, only its .sha256"
-            [ "$rc" = 0 ] || fail network "the download stopped (curl $rc)"
+            [ "$rc" = 0 ] || fail "$(unreached "$rc")" "the download stopped (curl $rc)"
         fi
         mv -f "$part" "$archive"
     fi
@@ -261,6 +283,7 @@ open_toolkit "$dmg"
 case $kind in
     ok) ;;
     old) fail toolkit_old "$(basename "$dmg") is too old" ;;
+    busy) fail image "macOS does not open $(basename "$dmg") just now, though the file is whole" ;;
     *) fail toolkit "$(basename "$dmg") is not Apple's Game Porting Toolkit, or cannot be opened" ;;
 esac
 # (For the ARM64 Wine: the rest of redist/lib is for one under Rosetta.)

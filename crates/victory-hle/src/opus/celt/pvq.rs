@@ -1377,7 +1377,7 @@ fn exp_rotation1(x: &mut [f32], len: usize, stride: usize, c: f32, s: f32) {
 }
 
 #[inline]
-fn exp_rotation1_scalar(x: &mut [f32], len: usize, stride: usize, c: f32, s: f32) {
+pub(super) fn exp_rotation1_scalar(x: &mut [f32], len: usize, stride: usize, c: f32, s: f32) {
     let ms = -s;
     for i in 0..(len - stride) {
         let x1 = x[i];
@@ -1792,10 +1792,18 @@ pub fn alg_unquant(
     stride: usize,
     rc: &mut RangeCoder,
     gain: f32,
+    lean: bool,
 ) -> u32 {
     decode_pulses(&mut y[..n], n as u32, k as u32, rc);
 
     let mask = extract_collapse_mask(&y[..n], n, stride);
+
+    // ZverDVD (`VICTORY_OPUS_LEAN`).
+    if lean {
+        super::lean::resynth(&y[..n], &mut x[..n], gain);
+        super::lean::exp_rotation(x, n, stride, k, spread);
+        return mask;
+    }
 
     #[cfg(target_arch = "aarch64")]
     unsafe {

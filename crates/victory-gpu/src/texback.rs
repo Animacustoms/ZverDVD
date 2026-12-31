@@ -21,6 +21,17 @@
 //! render target, and those are noted on the Metal path alone
 //! (`crate::list::metal`, where a pass opens).
 //!
+//! mac: a third case, `VICTORY_WATER_RIVERS=1` (off by default; from WinMac 512e1402, its #353, by 5ame-24, and
+//! 684a6f8a, GPL-3.0-or-later): rivers and pools. The title's code also reads the 256x256 R8_UNORM map of the water
+//! around the player (`f61`; 128 is calm) and the river tables, 64x64 R8G8_UINT (`f50`), 2048x128 and 4096x64 R8_UINT
+//! (`f62`) and 4096x64 R16_UINT (`f57`). Without them it reads zeros, a strong constant current: what floats in a pool
+//! is dragged one way. And one of its 256x256 R32_FLOAT height maps is a render target whose layout (`SW_64KB_R_X`)
+//! was refused here: at a river where the title takes the height from it a player is thrown out of the water (WinMac's
+//! #468). With the switch these five kinds are added to the list's, that layout is tiled as the console `crate::console`
+//! names does, and a target only cleared is copied too. Ours: the two R8_UINT tables are kept as R32Uint here
+//! (`VICTORY_METAL_R8_ATOMICS`), so the low 8 bits of each texel land ([`narrowed`]); and a line with the frame line says
+//! of each water kind how many landed and what was in them ([`rivers_line`]).
+//!
 //! For textures of the kinds the switch names:
 //!
 //! 1. a draw or dispatch that binds one for unordered access through a
@@ -72,6 +83,13 @@
 //! from the heap themselves (`crate::bindless`) are not seen, as in every
 //! fork: the first-sight lines say which kinds were seen.
 //!
+//! mac: `VICTORY_TEXTURE_BACK_ONCE=1` (off by default): the water's maps come back every frame, and many are what they were
+//! ([`Once`]). A Metal copy whose texels are those that landed there last, where the title's memory still holds, byte for
+//! byte, what that landing left, is not tiled and written again: it would write what is there. The memory is read and
+//! compared each time, so whoever wrote to it since (the title, a copy, a new mapping), the maps land again; and what
+//! changes lands, so water that goes leaves its zeros once. After [`Once::MOST`] left out in a row one lands all the same.
+//! A proposal of Margaret's, 30 December 2026.
+//!
 //! With the frame line ([`log`]): textures landed per frame, their
 //! megabytes and milliseconds (part of the frame line's "copying back"
 //! time), the copies recorded and the landings skipped.
@@ -94,6 +112,27 @@ pub(crate) type Kind = (u64, u32, u32);
 
 /// The water's four kinds (fxceless#863), and what `1` stands for.
 const WATER: &str = "256x256f41,256x256f16,64x64f16,128x128f36";
+
+/// Those rivers and pools need (`VICTORY_WATER_RIVERS`).
+const RIVERS: [Kind; 5] = [(256, 256, 61), (64, 64, 50), (2048, 128, 62), (4096, 64, 62), (4096, 64, 57)];
+
+/// mac: whether `VICTORY_WATER_RIVERS=1` is set.
+pub(crate) fn rivers() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_WATER_RIVERS"))
+}
+
+/// The kinds copied back for a list of `kinds`: with `rivers` [`RIVERS`] too, unless the list is empty (off).
+fn with_rivers(mut kinds: Vec<Kind>, rivers: bool) -> Vec<Kind> {
+    if rivers && !kinds.is_empty() {
+        for k in RIVERS {
+            if !kinds.contains(&k) {
+                kinds.push(k);
+            }
+        }
+    }
+    kinds
+}
 
 /// The kinds value `value` of `VICTORY_TEXTURE_BACK` names (none: off), or
 /// the first entry not understood.
@@ -128,6 +167,10 @@ fn describe(&(w, h, f): &Kind) -> String {
         28 => " (R8G8B8A8_UNORM)",
         36 => " (R16G16_UINT)",
         41 => " (R32_FLOAT)",
+        50 => " (R8G8_UINT)",
+        57 => " (R16_UINT)",
+        61 => " (R8_UNORM)",
+        62 => " (R8_UINT)",
         _ => "",
     };
     format!("{w}x{h} f{f}{name}")
@@ -146,6 +189,8 @@ fn start_line(kinds: &[Kind]) -> String {
 /// The phone camera's photo, which the profile's list names beside them.
 #[cfg(test)]
 const PHOTO: &str = "960x536f28";
+#[cfg(any(windows, test))]
+const PHOTO_KIND: Kind = (960, 536, 28);
 
 /// Tests: the water's kinds and the photo's, whatever the environment, while any test that
 /// asked for them runs (two did at once, and the one done first turned them
@@ -181,7 +226,7 @@ fn kinds() -> &'static [Kind] {
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
         let value = std::env::var("VICTORY_TEXTURE_BACK").ok();
-        parse(value.as_deref()).unwrap_or_else(|entry| {
+        let kinds = parse(value.as_deref()).unwrap_or_else(|entry| {
             tracing::warn!(
                 value = value.as_deref().unwrap_or_default(),
                 entry,
@@ -189,7 +234,8 @@ fn kinds() -> &'static [Kind] {
                  (the water's: {WATER}), or 1 for those: nothing is copied back"
             );
             Vec::new()
-        })
+        });
+        with_rivers(kinds, rivers())
     })
 }
 
@@ -329,13 +375,16 @@ fn count(what: usize, n: u64) {
     COUNTS[what].fetch_add(n, Ordering::Relaxed);
 }
 
+/// Landings left out as they would have changed nothing (`VICTORY_TEXTURE_BACK_ONCE=1`), and their bytes.
+static SAME: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 /// The line logged with the frame line, `n` the counts over `frames`
 /// frames.
 fn frame_line(n: [u64; 8], frames: f64) -> String {
     let per = |i: usize| n[i] as f64 / frames.max(1.0);
     format!(
         "texture copy-back (VICTORY_TEXTURE_BACK): {:.1} textures/frame landed in title memory, \
-         {:.2} MB/frame in {:.1} ms/frame (part of the copying back); {:.1}/frame copied on the GPU; \
+         {:.2} MB/frame in {:.1} ms/frame (part of the copying back, by the clock and not time on a core); {:.1}/frame copied on the GPU; \
          per frame {:.1} left to a later copy in the same submission, {:.1} skipped as the title \
          freed, replaced or remapped the memory, {:.1} as it was not all committed, {:.1} not tiled",
         per(LANDED),
@@ -356,7 +405,80 @@ pub(crate) fn log(frames: f64) {
         return;
     }
     let n = COUNTS.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
-    tracing::info!("{}", frame_line(n, frames));
+    let same = SAME.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames.max(1.0));
+    let same = if once() { format!("; {:.1}/frame ({:.2} MB) not written again, as nothing had changed", same[0], same[1] / 1e6) } else { String::new() };
+    tracing::info!("{}{same}", frame_line(n, frames));
+    if rivers() {
+        let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        tracing::info!("{}", rivers_line(&seen));
+    }
+}
+
+/// What landed of a water kind since the start (`VICTORY_WATER_RIVERS=1`, log only).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seen {
+    kind: Kind,
+    landed: u64,
+    /// Of those looked into (the first and every 16th): how many, and how many had a byte that is not 0.
+    looked: u64,
+    filled: u64,
+    /// In the last one looked into: bytes, of them not 0, the least and the greatest byte.
+    last: [usize; 2],
+    range: [u8; 2],
+}
+
+static SEEN: Mutex<Vec<Seen>> = Mutex::new(Vec::new());
+
+/// Notes in `seen` that a texture of `kind` landed whose first level is `s` of `texels`, `row` bytes of each row its own:
+/// what lies between the rows is whatever the pooled buffer held before, and is not looked at.
+fn saw(seen: &mut Vec<Seen>, kind: Kind, texels: &[u8], sub: Sub, row: usize) {
+    let at = seen.iter().position(|s| s.kind == kind).unwrap_or_else(|| {
+        seen.push(Seen { kind, landed: 0, looked: 0, filled: 0, last: [0; 2], range: [0; 2] });
+        seen.len() - 1
+    });
+    let s = &mut seen[at];
+    s.landed += 1;
+    if s.landed % 16 == 1 {
+        let from = usize::try_from(sub.offset).unwrap_or(usize::MAX).min(texels.len());
+        let rows = texels[from..].chunks(sub.pitch.max(1) as usize).take(sub.rows as usize);
+        let (mut bytes, mut filled, mut least, mut greatest) = (0, 0, u8::MAX, 0);
+        for &b in rows.flat_map(|r| &r[..row.min(r.len())]) {
+            bytes += 1;
+            filled += usize::from(b != 0);
+            (least, greatest) = (least.min(b), greatest.max(b));
+        }
+        s.looked += 1;
+        s.filled += u64::from(filled != 0);
+        s.last = [bytes, filled];
+        s.range = [least.min(greatest), greatest];
+    }
+}
+
+/// The line of the water's kinds.
+fn rivers_line(seen: &[Seen]) -> String {
+    let one = |s: &Seen| {
+        format!(
+            "{}: {} landed, {} of {} looked into not all zeros, the last {} of {} bytes not 0, bytes from {} to {}",
+            describe(&s.kind), s.landed, s.filled, s.looked, s.last[1], s.last[0], s.range[0], s.range[1]
+        )
+    };
+    let seen: Vec<String> = seen.iter().map(one).collect();
+    let seen = if seen.is_empty() { "none has landed yet".to_owned() } else { seen.join("; ") };
+    format!("water maps for the title's code (VICTORY_WATER_RIVERS=1), since the start: {seen}")
+}
+
+/// Rows of `width` texels of 32 bits (`s` in `mapped`) as rows of their low 8 bits, one behind another, and where these lie:
+/// an R8_UINT texture of the title's that is kept as R32Uint. Rows `mapped` does not hold are 0.
+fn narrowed(mapped: &[u8], s: Sub, width: u32) -> (Vec<u8>, Sub) {
+    let width = width as usize;
+    let mut out = vec![0u8; width * s.rows as usize];
+    let from = usize::try_from(s.offset).unwrap_or(usize::MAX).min(mapped.len());
+    for (row, to) in mapped[from..].chunks(s.pitch.max(1) as usize).zip(out.chunks_mut(width.max(1))) {
+        for (texel, to) in row.chunks_exact(4).zip(to) {
+            *to = texel[0];
+        }
+    }
+    (out, Sub { offset: 0, pitch: width as u32, rows: s.rows, depth: 1 })
 }
 
 /// Where a subresource lies in a read-back buffer, as the host's copyable
@@ -398,6 +520,84 @@ fn tile_all(
             .map_err(|e| (e, mip, slice))?;
     }
     Ok(())
+}
+
+/// mac: whether `VICTORY_TEXTURE_BACK_ONCE=1` is set.
+fn once() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_TEXTURE_BACK_ONCE"))
+}
+
+/// mac (`VICTORY_TEXTURE_BACK_ONCE=1`): the last landing at an address.
+struct Once {
+    at: usize,
+    layout: victory_formats::texture::Layout,
+    /// The texels' rows, without what lies between them in the read-back buffer.
+    texels: Vec<u8>,
+    /// What the title's memory held after it, all of the texture's.
+    tiled: Vec<u8>,
+    /// Room for what it holds before the next one: `tiled` and this change places at each landing.
+    spare: Vec<u8>,
+    /// Landings left out since.
+    left_out: u32,
+}
+
+/// The last landings, the latest at the end.
+static LANDINGS: Mutex<Vec<Once>> = Mutex::new(Vec::new());
+
+/// The rows of the texels of `subs` in `mapped`, as [`tile_all`] takes them.
+fn texel_rows<'a>(layout: &'a victory_formats::texture::Layout, mips: u32, subs: &'a [Sub], mapped: &'a [u8]) -> impl Iterator<Item = &'a [u8]> {
+    subs.iter().enumerate().flat_map(move |(i, s)| {
+        let row = layout.mips.get(i % mips.max(1) as usize).map_or(0, |m| m.width as usize) * layout.desc.element_bytes as usize;
+        let from = usize::try_from(s.offset).unwrap_or(usize::MAX).min(mapped.len());
+        mapped[from..].chunks(s.pitch.max(1) as usize).take(s.rows as usize * s.depth as usize).map(move |r| &r[..row.min(r.len())])
+    })
+}
+
+impl Once {
+    /// In a row that may be left out.
+    const MOST: u32 = 63;
+    /// Addresses remembered: the water has some 25.
+    const KEPT: usize = 48;
+
+    /// The last landing at `at`, taken out of the list: a second thread that lands there finds none, and writes.
+    fn take(at: usize) -> Option<Once> {
+        let mut all = LANDINGS.lock().unwrap_or_else(|e| e.into_inner());
+        let i = all.iter().position(|o| o.at == at)?;
+        Some(all.remove(i))
+    }
+
+    fn put(self) {
+        let mut all = LANDINGS.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|o| o.at != self.at);
+        if all.len() == Once::KEPT {
+            all.remove(0);
+        }
+        all.push(self);
+    }
+
+    /// Keeps `rows` in place of the last ones, in their room, a row at a time. (Byte by byte it took 2.4 ms a megabyte, three
+    /// times the whole landing: 30 December 2026, water maps at 14 ms a frame in place of 4.)
+    fn keep<'a>(&mut self, rows: impl Iterator<Item = &'a [u8]>) {
+        self.texels.clear();
+        for row in rows {
+            self.texels.extend_from_slice(row);
+        }
+    }
+
+    /// Whether landing the same `rows` by the same `layout` in memory that holds `title` would change nothing: `title` is
+    /// then what tiling them into it gives.
+    fn same<'a>(&self, layout: &victory_formats::texture::Layout, rows: impl Iterator<Item = &'a [u8]>, title: &[u8]) -> bool {
+        let mut left = &self.texels[..];
+        for row in rows {
+            let Some((kept, rest)) = left.split_at_checked(row.len()) else { return false };
+            if kept != row {
+                return false;
+            }
+            left = rest;
+        }
+        left.is_empty() && self.tiled == title && self.layout == *layout
+    }
 }
 
 /// Whether this is the first time `kind` is told about as `what` (0: seen,
@@ -668,10 +868,10 @@ pub(crate) fn land_all(backs: &[Arc<Back>]) {
 }
 
 /// Lands one copy, unless its memory changed hands, is not all committed,
-/// or its texels cannot be tiled.
+/// or its texels cannot be tiled ([`land_raw`]: whether it did).
 #[cfg(windows)]
 fn land(back: &Back) {
-    land_raw(&back.ticket, &back.layout, back.mips, &back.subs, back.data, back.bytes as usize);
+    land_raw(&back.ticket, &back.layout, back.mips, &back.subs, back.data, back.bytes as usize, false);
 }
 
 #[cfg(windows)]
@@ -682,39 +882,62 @@ fn land_raw(
     subs: &[Sub],
     data: usize,
     bytes: usize,
-) {
+    // mac (`VICTORY_TEXTURE_BACK_ONCE`): what would change nothing is left out.
+    once: bool,
+) -> bool {
     if !ticket.valid() {
         count(STALE, 1);
-        return;
+        return false;
     }
-    let mut tiled = vec![0u8; ticket.end - ticket.at];
+    let mut last = if once { Once::take(ticket.at) } else { None };
+    // (All of it is read over, or nothing lands.)
+    let mut tiled = last.as_mut().map(|last| std::mem::take(&mut last.spare)).unwrap_or_default();
+    tiled.resize(ticket.end - ticket.at, 0);
     // The bytes no subresource covers keep the title's; a page not
     // committed fails the read, and nothing lands.
     if !crate::host::read_into(ticket.at as *const u8, &mut tiled) {
         count(UNCOMMITTED, 1);
-        return;
+        return false;
     }
     // SAFETY: the read-back buffer's persistent mapping, `bytes` long,
     // which the list that has run copied into; the buffer lives with its owner.
     let mapped = unsafe { std::slice::from_raw_parts(data as *const u8, bytes) };
+    let rows = || texel_rows(layout, mips, subs, mapped);
+    if let Some(mut last) = last.take_if(|last| last.left_out < Once::MOST && last.same(layout, rows(), &tiled)) {
+        SAME[0].fetch_add(1, Ordering::Relaxed);
+        SAME[1].fetch_add(tiled.len() as u64, Ordering::Relaxed);
+        last.left_out += 1;
+        last.spare = tiled;
+        last.put();
+        return true;
+    }
     if let Err((e, mip, slice)) = tile_all(layout, mips, subs, mapped, &mut tiled) {
         count(UNTILED, 1);
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| tracing::warn!(?e, mip, slice, desc = ?layout.desc, "a texture copied back could not be tiled (logged once)"));
-        return;
+        return false;
     }
-    if TICKETS.while_valid(ticket, || write_title(ticket.at, &tiled)) {
+    let landed = TICKETS.while_valid(ticket, || write_title(ticket.at, &tiled));
+    if landed {
         count(LANDED, 1);
         count(BYTES, tiled.len() as u64);
+        if once {
+            let (texels, spare) = last.map(|last| (last.texels, last.tiled)).unwrap_or_default();
+            let mut now = Once { at: ticket.at, layout: layout.clone(), texels, tiled, spare, left_out: 0 };
+            now.keep(rows());
+            now.put();
+        }
     } else {
         count(STALE, 1);
     }
+    landed
 }
 
 /// A Metal texture written by shaders/passes that will be copied back into
 /// tiled title memory when its command-list segment closes.
 #[cfg(windows)]
 pub(crate) struct MetalTarget {
+    kind: Kind,
     texture: Arc<crate::metal::texture::MetalTexture>,
     layout: victory_formats::texture::Layout,
     ticket: Arc<Ticket>,
@@ -735,7 +958,7 @@ impl MetalTarget {
             return None;
         }
         // mac (`VICTORY_METAL_R8_ATOMICS`): its texels are of 32 bits, the title's of 8.
-        if texture.wide_r8() {
+        if texture.wide_r8() && !rivers() {
             crate::metal::wide_r8::note(crate::metal::wide_r8::Left::Back, u64::from(texture.width), u64::from(texture.height));
             refused(format_args!("kept as R32Uint (VICTORY_METAL_R8_ATOMICS)"));
             return None;
@@ -763,7 +986,7 @@ impl MetalTarget {
                 "the first texture of a kind copied back written through a bound view (Metal)"
             );
         }
-        Some(MetalTarget { texture, layout, ticket: TICKETS.track(resource as usize, at, end) })
+        Some(MetalTarget { kind, texture, layout, ticket: TICKETS.track(resource as usize, at, end) })
     }
 
     pub(crate) fn owner(&self) -> usize {
@@ -783,6 +1006,9 @@ static METAL_FREE: Mutex<Vec<(usize, crate::metal::Handle, usize)>> = Mutex::new
 /// Recorded Metal GPU->CPU texture copy-back awaiting GPU completion.
 #[cfg(windows)]
 pub(crate) struct MetalBack {
+    kind: Kind,
+    /// Its texels came as 32 bits each and the title's have 8 ([`narrowed`]).
+    wide: bool,
     buffer: crate::metal::Handle,
     data: usize,
     bytes: usize,
@@ -841,7 +1067,8 @@ pub(crate) fn record_metal(
         });
         return None;
     }
-    let element = u64::from(target.layout.desc.element_bytes);
+    let wide = t.wide_r8();
+    let element = if wide { 4 } else { u64::from(target.layout.desc.element_bytes) };
     if element == 0 {
         return None;
     }
@@ -884,6 +1111,8 @@ pub(crate) fn record_metal(
     count(RECORDED, 1);
     Some((
         Arc::new(MetalBack {
+            kind: target.kind,
+            wide,
             buffer: buf_handle,
             data: buf_cpu,
             bytes,
@@ -908,12 +1137,31 @@ pub(crate) fn land_all_metal(backs: &[Arc<MetalBack>]) {
     let keys: Vec<(usize, usize)> = backs.iter().map(|b| (b.ticket.owner, b.ticket.at)).collect();
     for (back, lands) in backs.iter().zip(last_of_each(&keys)) {
         if lands {
-            land_raw(&back.ticket, &back.layout, back.mips, &back.subs, back.data, back.bytes);
+            land_metal(back);
         } else {
             count(LATER, 1);
         }
     }
     count(MICROS, started.elapsed().as_micros() as u64);
+}
+
+/// [`land_raw`] of a Metal copy, whose texels are made the title's 8 bits first where they came as 32.
+#[cfg(windows)]
+fn land_metal(back: &MetalBack) {
+    // SAFETY: the read-back buffer's mapping, `bytes` long, which the list that has run copied into; `back` keeps it.
+    let mapped = unsafe { std::slice::from_raw_parts(back.data as *const u8, back.bytes) };
+    // (Kept as 32 bits is only a texture of one level and one layer: `crate::metal::wide_r8`.)
+    let narrow = back.wide.then(|| narrowed(mapped, back.subs[0], back.layout.desc.width));
+    let (texels, subs) = match &narrow {
+        Some((bytes, sub)) => (&bytes[..], std::slice::from_ref(sub)),
+        None => (mapped, &back.subs[..]),
+    };
+    let landed = land_raw(&back.ticket, &back.layout, back.mips, subs, texels.as_ptr() as usize, texels.len(), once());
+    if landed && rivers() && back.kind != PHOTO_KIND {
+        let desc = &back.layout.desc;
+        let row = desc.width as usize * desc.element_bytes as usize;
+        saw(&mut SEEN.lock().unwrap_or_else(|e| e.into_inner()), back.kind, texels, subs[0], row);
+    }
 }
 
 /// Writes `bytes` into title memory at `at` as the layer writes its other
@@ -960,8 +1208,65 @@ mod tests {
         assert_eq!(named.len(), 1);
         assert_eq!(parse(Some(&named[0])), parse(Some(&format!("{WATER},{PHOTO}"))));
         assert_eq!(values(eco), Vec::<String>::new(), "eco takes the profile's");
-        assert_eq!(parse(Some(PHOTO)), Ok(vec![(960, 536, 28)]));
+        assert_eq!(parse(Some(PHOTO)), Ok(vec![PHOTO_KIND]));
+        // Rivers and pools with it, by a switch of their own.
+        assert_eq!(profile.lines().filter(|l| *l == "VICTORY_WATER_RIVERS=1").count(), 1);
+        assert!(!eco.contains("VICTORY_WATER_RIVERS"), "eco takes the profile's");
         assert!(start_line(&parse(Some(PHOTO)).unwrap()).ends_with("960x536 f28 (R8G8B8A8_UNORM)"));
+    }
+
+    #[test]
+    fn rivers_and_pools_add_their_five_kinds() {
+        let water = parse(Some(WATER)).unwrap();
+        assert_eq!(with_rivers(water.clone(), false), water);
+        assert_eq!(with_rivers(Vec::new(), true), Vec::new(), "off stays off");
+        let all = with_rivers(water.clone(), true);
+        assert_eq!((&all[..4], &all[4..]), (&water[..], &RIVERS[..]));
+        assert_eq!(with_rivers(all.clone(), true), all, "each once");
+        assert!(start_line(&all).ends_with(
+            "256x256 f61 (R8_UNORM), 64x64 f50 (R8G8_UINT), 2048x128 f62 (R8_UINT), 4096x64 f62 (R8_UINT), 4096x64 f57 (R16_UINT)"
+        ));
+    }
+
+    /// Texels kept as 32 bits land as the title's 8: the low ones, row by row, whatever lies between the rows.
+    #[test]
+    fn texels_of_32_bits_are_narrowed_to_the_titles_8() {
+        let (width, rows, pitch) = (3u32, 2u32, 256u32);
+        let mut mapped = vec![0xeeu8; 512 + 256 + 12];
+        for (y, x) in [(0usize, 0usize), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2)] {
+            let at = 512 + y * 256 + x * 4;
+            mapped[at..at + 4].copy_from_slice(&(0x0100 + (y * 10 + x + 1) as u32).to_le_bytes());
+        }
+        let (texels, sub) = narrowed(&mapped, Sub { offset: 512, pitch, rows, depth: 1 }, width);
+        assert_eq!(texels, [1, 2, 3, 11, 12, 13]);
+        assert_eq!(sub, Sub { offset: 0, pitch: 3, rows: 2, depth: 1 });
+        // As a river table lies in the title's memory.
+        let (width, rows) = (4096u32, 64u32);
+        let mapped: Vec<u8> = (0..width * rows).flat_map(|i| (i % 251).to_le_bytes()).collect();
+        let (texels, sub) = narrowed(&mapped, Sub { offset: 0, pitch: 4 * width, rows, depth: 1 }, width);
+        let desc = TextureDesc { width, height: rows, mips: 1, format: 62, dimension: Dimension::Tex2d, depth_or_array: 1, samples: 1, swizzle: Swizzle::SW_4KB_S };
+        let layout = Texture::new(&desc).unwrap().planes[0].layout.clone();
+        let mut tiled = vec![0u8; layout.size as usize];
+        tile_all(&layout, 1, &[sub], &texels, &mut tiled).unwrap();
+        for (x, y) in [(0, 0), (4095, 0), (17, 33), (4095, 63)] {
+            assert_eq!(u32::from(tiled[layout.offset(0, x, y, 0).unwrap() as usize]), (y * width + x) % 251, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn the_rivers_line_says_what_was_in_the_maps() {
+        assert!(rivers_line(&[]).ends_with("since the start: none has landed yet"));
+        let mut seen = Vec::new();
+        // (Two rows of four bytes, eight apart: what lies between them is an older copy's.)
+        let two = Sub { offset: 0, pitch: 8, rows: 2, depth: 1 };
+        saw(&mut seen, (64, 64, 50), &[0, 0, 0, 0, 9, 9, 9, 9, 0, 0, 0, 0], two, 4);
+        for k in 0..17 {
+            let one = Sub { offset: 0, pitch: 4, rows: 1, depth: 1 };
+            saw(&mut seen, (256, 256, 61), &[128, 128, if k == 16 { 90 } else { 128 }, 0], one, 4);
+        }
+        let line = rivers_line(&seen);
+        assert!(line.contains("64x64 f50 (R8G8_UINT): 1 landed, 0 of 1 looked into not all zeros, the last 0 of 8 bytes not 0, bytes from 0 to 0; "), "{line}");
+        assert!(line.ends_with("256x256 f61 (R8_UNORM): 17 landed, 2 of 2 looked into not all zeros, the last 3 of 4 bytes not 0, bytes from 0 to 128"), "{line}");
     }
 
     #[test]
@@ -1151,10 +1456,111 @@ mod tests {
     fn the_frame_line_counts_per_frame() {
         let line = frame_line([8, 4, 2_000_000, 30_000, 2, 1, 0, 0], 2.0);
         assert!(line.contains("2.0 textures/frame landed"), "{line}");
-        assert!(line.contains("1.00 MB/frame in 15.0 ms/frame"), "{line}");
+        assert!(line.contains("1.00 MB/frame in 15.0 ms/frame (part of the copying back, by the clock and not time on a core);"), "{line}");
         assert!(line.contains("4.0/frame copied on the GPU"), "{line}");
         assert!(line.contains("1.0 left to a later copy"), "{line}");
         assert!(line.contains("0.5 skipped as the title"), "{line}");
+    }
+
+    /// `VICTORY_TEXTURE_BACK_ONCE=1`: a map lands the first time, zeros too; the same map is left out while the memory holds
+    /// what it left, whoever wrote there lets it land again, and water that goes leaves its zeros once.
+    #[cfg(windows)]
+    #[test]
+    fn a_map_that_changes_nothing_is_not_written_again() {
+        use crate::watch::tests::{free, pool};
+        let layout = layout(Swizzle::LINEAR);
+        let (subs, bytes) = footprints(64, 64, 8, 3);
+        let size = layout.size as usize;
+        let p = pool(size.div_ceil(crate::watch::PAGE));
+        // SAFETY: the pool's committed pages, which this test alone uses.
+        let memory = || unsafe { std::slice::from_raw_parts(p as *const u8, size) }.to_vec();
+        // SAFETY: as above.
+        let fill = |from: usize, n: usize, byte: u8| unsafe { std::ptr::write_bytes((p + from) as *mut u8, byte, n) };
+        fill(0, size, 0xEE);
+        let ticket = TICKETS.track(p + 1, p, p + size);
+        // Of `n` landings of `map`, which were written, by what the list keeps of it.
+        let land = |map: &[u8], n: u32| -> Vec<bool> {
+            let land = |_| {
+                assert!(land_raw(&ticket, &layout, 3, &subs, map.as_ptr() as usize, map.len(), true));
+                LANDINGS.lock().unwrap().iter().find(|o| o.at == p).unwrap().left_out == 0
+            };
+            (0..n).map(land).collect()
+        };
+        let (calm, mut wave) = (vec![0u8; bytes], vec![0u8; bytes]);
+        wave[subs[1].offset as usize + 5] = 9;
+        assert_eq!(land(&calm, 3), [true, false, false], "the first zeros land, the same again do not");
+        // (0xEE stays where no texel is.)
+        let calm_memory = memory();
+        let texel = calm_memory.iter().position(|&b| b == 0).expect("texels landed");
+        let texels = (64 * 64 + 32 * 32 + 16 * 16) * 8;
+        assert_eq!(calm_memory.iter().filter(|&&b| b == 0).count(), texels);
+        assert_eq!(land(&wave, 2), [true, false]);
+        assert_eq!(memory().iter().filter(|&&b| b == 9).count(), 1);
+        assert_eq!(land(&calm, 2), [true, false], "the water that went leaves its zeros once");
+        assert_eq!(memory(), calm_memory);
+        // What lies between the rows of the read-back buffer is nobody's (of the third level, 128 bytes of 256).
+        let mut between = calm.clone();
+        between[subs[2].offset as usize + 200] = 1;
+        assert_eq!(land(&between, 1), [false]);
+        // The title writes a texel; then all of the memory.
+        fill(texel + 3, 1, 7);
+        assert_eq!(land(&calm, 2), [true, false]);
+        assert_eq!(memory(), calm_memory);
+        fill(0, size, 0x55);
+        assert_eq!(land(&calm, 2), [true, false]);
+        assert_eq!(memory().iter().filter(|&&b| b == 0).count(), texels);
+        // Never left out for ever.
+        assert_eq!(land(&calm, 70).iter().filter(|&&written| written).count(), 1);
+        // Memory that changed hands: nothing is written, and nothing said to have landed.
+        let before = memory();
+        TICKETS.released(p + 1);
+        assert!(!land_raw(&ticket, &layout, 3, &subs, wave.as_ptr() as usize, bytes, true));
+        assert_eq!(memory(), before);
+        drop(Once::take(p));
+        free(p);
+    }
+
+    /// `VICTORY_TEXTURE_BACK_ONCE`: ms a megabyte of the title's memory of a landing without the switch, with it where all
+    /// changed and where nothing did, and of the first form's copy byte by byte alone, for the sizes the title has. To run alone:
+    /// `cargo test --release -- --ignored --nocapture --test-threads=1 what_a_water_map_costs`.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "a measurement: run alone, built for release"]
+    fn what_a_water_map_costs() {
+        use crate::watch::tests::{free, pool};
+        const EACH: usize = 40;
+        println!("{:<30} {:>5} {:>8} {:>9} {:>9} {:>9}", "ms/MB, the best of 7", "KB", "without", "changed", "the same", "by bytes");
+        let mut sums = [0.0f64; 4];
+        for (width, height, format) in parse(Some(WATER)).unwrap().into_iter().chain(RIVERS) {
+            let (width, desc) = (width as u32, |swizzle| TextureDesc { dimension: Dimension::Tex2d, width: width as u32, height, depth_or_array: 1, mips: 1, format, samples: 1, swizzle });
+            let layout = Texture::new(&desc(Swizzle::SW_4KB_S)).unwrap().planes[0].layout.clone();
+            let (subs, bytes) = footprints(width, height, layout.desc.element_bytes as u32, 1);
+            let size = layout.size as usize;
+            let maps = [1u32, 3].map(|k| (0..bytes as u32).map(|i| (i.wrapping_mul(0x9e37_79b1u32.wrapping_mul(k)) >> 24) as u8).collect::<Vec<u8>>());
+            let p = pool(size.div_ceil(crate::watch::PAGE));
+            let ticket = TICKETS.track(p + 1, p, p + size);
+            let land = |n: usize, once: bool| assert!(land_raw(&ticket, &layout, 1, &subs, maps[n].as_ptr() as usize, bytes, once));
+            let best = |one: &mut dyn FnMut(usize)| {
+                let round = |_| {
+                    let from = std::time::Instant::now();
+                    (0..EACH).for_each(&mut *one);
+                    from.elapsed().as_secs_f64() * 1e3 / EACH as f64 / (size as f64 / 1e6)
+                };
+                (0..7).map(round).fold(f64::MAX, f64::min)
+            };
+            let cost = [
+                best(&mut |i| land(i % 2, false)),
+                best(&mut |i| land(i % 2, true)),
+                best(&mut |_| land(0, true)),
+                best(&mut |i| drop(std::hint::black_box(texel_rows(&layout, 1, &subs, &maps[i % 2]).flatten().copied().collect::<Vec<u8>>()))),
+            ];
+            println!("{:<30} {:>5} {:>8.3} {:>9.3} {:>9.3} {:>9.3}", describe(&(u64::from(width), height, format)), size >> 10, cost[0], cost[1], cost[2], cost[3]);
+            sums.iter_mut().zip(cost).for_each(|(sum, c)| *sum += c * size as f64 / 1e6);
+            drop(Once::take(p));
+            TICKETS.released(p + 1);
+            free(p);
+        }
+        println!("one of each: without {:.3} ms, changed {:.3}, the same {:.3}; by bytes, the copy alone, {:.3}", sums[0], sums[1], sums[2], sums[3]);
     }
 
     /// A landing writes through pages a copy of the memory guards (the

@@ -49,6 +49,8 @@ mod asked;
 pub mod import_count;
 // mac: `VICTORY_RECORD_COUNT=1`, log only.
 mod record_count;
+// mac: how often a table of the title's says what an earlier one said (`VICTORY_TABLE_REPEATS=1`, off by default, log only).
+mod table_repeats;
 // Plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod batch;
@@ -118,6 +120,9 @@ mod hairtables;
 #[cfg(any(windows, test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pass_record;
+// mac: the lamps' shapes drawn larger into the light grid (`VICTORY_LIGHT_GROW=1`, off by default; after vodka-macos #65).
+#[cfg(any(windows, test))]
+mod light_grow;
 // mac: the concrete road's normal maps read softer (`VICTORY_ROAD_NORMAL_BIAS=<n>`, off by default;
 // after vodka-macos 1951ae2 and 31f7b40).
 #[cfg(any(windows, test))]
@@ -149,6 +154,9 @@ mod indirect;
 /// mac (`VICTORY_HDR=1`, off by default): HDR10 output, its first part
 /// (from Florida Driving Sim ab50149).
 pub mod hdr;
+// mac: the menu over the game: what it says, and what it changes while the title runs; plain std, so their tests run everywhere.
+pub mod live;
+pub mod overlay_picture;
 pub mod list;
 /// mac (`VICTORY_XMEM_STATS=1`, off by default; log only): where the time
 /// of the title's page mappings goes.
@@ -174,6 +182,9 @@ mod fast_keys;
 mod debug_delay;
 // mac: the frames' times by half for the runtime's own `VICTORY_METAL_AB` names; a line.
 mod ab_frames;
+// mac: a thread nobody waits for, to tell what a ms of work costs a frame (`VICTORY_BALLAST`).
+#[cfg(windows)]
+mod ballast;
 // mac: what the title's enhanced barrier calls say, counted (`VICTORY_METAL_BARRIER_RUNS=1`); log only.
 mod barrier_classes;
 // mac: how often they throw a texture's contents away (`VICTORY_DISCARD_FLAGS=count`); log only.
@@ -240,6 +251,21 @@ mod recent;
 // Its rules are plain std, so their tests run everywhere.
 #[cfg(any(windows, test))]
 mod release_copies;
+/// mac: the Mac's memory in bytes: all of it, the pages nobody has, and the files kept in memory, which macOS drops without
+/// compressing or writing anything. (Not `kern.memorystatus_level`: programs' own memory is in that one too, 28 GiB of 32 where
+/// these two were 17. Adolf's finding, 30 December 2026.)
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug)]
+pub struct MacMemory {
+    pub free: u64,
+    pub files: u64,
+    pub total: u64,
+}
+/// mac: [`MacMemory`] now; `None` off macOS or where it cannot be read. (Two `sysctl`.)
+#[cfg(windows)]
+pub fn mac_memory() -> Option<MacMemory> {
+    release_copies::host::pages().map(|[free, files, total]| MacMemory { free, files, total })
+}
 pub mod resource;
 pub mod root;
 #[cfg(windows)]

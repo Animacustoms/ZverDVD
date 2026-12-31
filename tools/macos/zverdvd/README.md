@@ -21,15 +21,12 @@ ZverDVD contains no game files, and none come with the repository. You need your
 
 ### The checkout ZverDVD needs
 
-Not needed with the ready-made engine. ZverDVD checks for these before it lets you press **Play**, and says which one is missing:
+Not needed with the ready-made engine. ZverDVD checks for these before it lets you press **Play**, and says which one is missing. What is not built it builds itself ([Build for ARM](#build-for-arm)); in Terminal that is:
 
 ```sh
-git clone https://github.com/Animacustoms/ZverDVD_M1_Max.git
-cd ZverDVD_M1_Max
-./setup.sh                                   # once: Homebrew tools, Wine, D3DMetal and victory.exe (18 minutes on an M1 Max that had the Homebrew tools; longer without them)
-export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
-VICTORY_BRIDGE_ARCH=arm64 sh tools/macos/metal-bridge.sh target/metal-arm64 tools/macos/gnullvm-cc.sh    # macOS 27 and newer
-sh tools/macos/metal-bridge.sh target/metal-forja tools/macos/gnullvm-cc.sh    # macOS 15 to 26
+git clone https://github.com/Animacustoms/ZverDVD.git
+cd ZverDVD
+./setup.sh                                   # once: Homebrew tools, Wine, D3DMetal, victory.exe and the Metal bridge (18 minutes on an M1 Max that had the Homebrew tools; longer without them)
 ```
 
 The full walk-through is in [docs/USAGE.md](../../../docs/USAGE.md).
@@ -44,7 +41,7 @@ The full walk-through is in [docs/USAGE.md](../../../docs/USAGE.md).
 3. Open it the first time as described in [Opening an unsigned app](#opening-an-unsigned-app).
 4. **On macOS 27 and newer** follow its Setup: it downloads our ready-made engine, takes Apple's part from the Game Porting Toolkit (4.0 beta 4 or newer) that you download from Apple, and asks where your copy of the game is. Nothing has to be built, and none of the checkout above is needed. What each step does is under [Setup](#setup).
 
-**On macOS 15 to 26 there is no ready-made engine in 0.6.5:** build a checkout as above. Setup does not open there; **Folders** says so and is where the checkout is chosen.
+**On macOS 15 to 26 there is no ready-made engine in 0.6.9:** build a checkout as above. Setup does not open there; **Folders** says so and is where the checkout is chosen.
 
 **To play from a checkout of your own,** on any macOS: press **I already have a build** on Setup's first page and choose the checkout; later it can be changed under **Folders**. ZverDVD remembers it, and Setup does not open again. An app built inside a checkout finds it by itself.
 
@@ -133,13 +130,14 @@ Balanced leaves what you set under the other modes as it is, for when you come b
 |---|---|
 | **Render** | The size the scene is drawn at: `VICTORY_FFX_SCALE`. Only sizes the game takes are offered: from half of the output up to all of it, sides that divide by 8. Left alone it is the mode's. Until 0.6 this sent `VICTORY_RENDER_SIZE`, which does nothing beside MetalFX: the window showed a size the game did not draw at. One saved then is dropped. |
 | **Output** | The picture's size. `VICTORY_OUTPUT` and `VICTORY_UI_SIZE` are always passed, both at the size chosen, or the mode's; Speed offers only the sizes the game takes its own for (it draws half of the output or more). Balanced offers two on every Mac with more than 24 GB, 1920x1080 and 1664x936, and keeps that choice apart from the other modes'; how sharp far trees are goes with it (`VICTORY_FAR_TREES`), the size drawn does not. In the others the interface can be given another size under Advanced. |
-| **Frame generation** | In the main window in every mode, on every Mac. Off unless you turn it on; off, none of the `VICTORY_FRAMEGEN…` lines is passed. Balanced keeps a choice of its own: what is chosen in another does not touch it. On passes Balanced's `VICTORY_FRAMEGEN…` lines; a value set by hand among the extra flags wins. |
+| **Frame generation** | In the main window in every mode, on every Mac. Off unless you turn it on; off, `VICTORY_FRAMEGEN` is not passed; the lines beside it are, and do nothing without it (`tools/macos/tests/framegen-off.sh`): the menu over the game (fn+F10) can turn it on while the game runs. Balanced keeps a choice of its own: what is chosen in another does not touch it. On passes Balanced's `VICTORY_FRAMEGEN…` lines; a value set by hand among the extra flags wins. |
 | **HDR** | `VICTORY_HDR=1`. Off at first in every mode; the first keeps a choice of its own. On a display without HDR the switch is off and cannot be turned on; it is looked at again when the displays change, and your choice stays. For displays that have HDR. If the light flickers with HDR on, turn HDR off and tell us. |
 | **Controls** | **DualSense** passes nothing: the profile is made for a pad, and this is the one it was tried with. ZverDVD does not look which pad is connected. **Mouse and keyboard** passes `VICTORY_MOUSE=full` (docs/macos.md, The mouse). The same choice in all modes; a `VICTORY_MOUSE` set by hand among the extra flags wins in all but the first, `direct` (the mouse beside the pad) among them, which the row shows as neither of the two. Not yet tried in the game. Where the chosen checkout has a game that does not know it, only DualSense is shown. |
+| **Version** | Whether the next run is **ARM**, **x86 (ARM Wine)** (our x86-64 `victory.exe` in the ARM64 Wine: with `FORJAVI_EXE=x86_64`) or **x86 (Rosetta)**. Where x86 runs on macOS 27 or newer, a line says why and what to do; before 27 there is nothing else, and nothing is said. The rule is the launch script's (`HowItRuns.swift`; a test compares the two), and the performance test's report has the same. |
 | **The last line** | The run's settings in one line. After a run that ended with an error, how it ended. |
 | **Play** | Starts the game, and is **Stop** while it runs. While something a run needs is missing it opens Folders, where it is named. |
 | **Advanced** | Small, at the end of the last line. The four modes, whatever the Mac; and for all but the first generated frames, the pad, the console, the sizes, the textures, the game-time slow-down, the caches and the Wine prefix, the presets, what the profile sets, and the extra flags. |
-| **Folders** | The built checkout or the engine (**Repository**), your copy of the game's executable (**Game**) and the **Data folder** (`VICTORY_DATA_DIR`); then the checks, the command, the log and the logs folder. The button is amber while something is missing or the data folder holds no saves. |
+| **Folders** | The built checkout or the engine (**Repository**), your copy of the game's executable (**Game**) and the **Data folder** (`VICTORY_DATA_DIR`); then the checks, the command, the log and the logs folder. The button is amber while something is missing, the game's own files do not look whole, or the data folder holds no saves. |
 | **Benchmark** | See [Performance test](#performance-test). |
 | **Music** | Off at first; the choice is kept. While it plays, the windows of the town go by it. |
 
@@ -266,10 +264,11 @@ The catalogue is read from the repository. To change it, edit it there and resta
 - **Checks.** Before a run ZverDVD checks for:
   - the repository and Wine (`target/wine-arm64/bin/wine` or `target/wine-cx/bin/wine`);
   - the Metal shader converter;
-  - the bridge and our program (with the ARM64 Wine both: the native one and the x86-64 one; the script takes the native one, and with the mouse the other);
+  - the bridge and our program (with the ARM64 Wine both: the native one and the x86-64 one; the script takes the native one, unless `FORJAVI_EXE=x86_64` asks for the other);
   - the game executable and the folders.
 
   If anything is missing, **Play** starts nothing and opens **Folders**, where the reason is shown.
+- **The game's own files.** ZverDVD compares the archives and sets of textures in the game's folder with the list the folder itself has, and looks whether an archive was copied or downloaded to its end: an empty one, one with zeros at its beginning or end, one of whole 64 KiB blocks. This is a hint under **Folders** and never stops **Play**; files changed by a mod are not told of, and nothing is written there. An archive cut off at another length is not noticed.
 - **A run still alive.** If our program or Wine's server from an earlier run is still running, ZverDVD only warns: the script itself waits for it for up to 180 s.
 - **Stop** ends the prefix's Wine server (`wineserver -k`), then the script.
 - **Copy the command** gives the same run as a Terminal command, to be run from the repository root.
@@ -313,7 +312,7 @@ It also writes one Russian Advanced with a 0.1 s step, Series X and a budget typ
 
 ## Setup
 
-For whoever has neither the sources nor the developer tools: the engine (Wine, our program, the Metal bridge, the scripts) ready-made, installed by the window into `~/Library/ZverDVD`. It comes from this version's release page (`Release.engineAddress`), and there is one for macOS 27 and newer only. The network is asked for nothing before the download itself. To try an engine from elsewhere: `ZverDVD --settings <a file> --engine-from <a folder with an engine and its .sha256>`; it is installed into the same place.
+For whoever has neither the sources nor the developer tools: the engine (Wine, our program, the Metal bridge, the scripts) ready-made, installed by the window into `~/Library/ZverDVD`. It comes from this version's release page (`Release.engineAddress`), and there is one for macOS 27 and newer only. The network is asked for nothing before the download itself (but see "Build for ARM"). To try an engine from elsewhere: `ZverDVD --settings <a file> --engine-from <a folder with an engine and its .sha256>`; it is installed into the same place.
 
 | Step | What is done |
 |---|---|
@@ -323,6 +322,19 @@ For whoever has neither the sources nor the developer tools: the engine (Wine, o
 | **Game folder** | The program the game's own description names, else the largest 64-bit one. Nothing in it is changed. |
 
 Saves: the Wine folder lies outside the engine, and an update does not touch it. Whoever comes from a checkout (Folders, "Install the ready-made engine") keeps their saves where they are: the folder is named (`VICTORY_DATA_DIR`), not copied. At the end the shaders can be prepared before the first start (`ZV_TRANSLATE_AHEAD=1`); Skip leaves the rest to the game. The log is `~/Library/Logs/ZverDVD/setup.log`; "Copy details" puts its end on the clipboard without the home folder's name, and sends nothing. An engine has a list of its own files with their sums, and the launch script starts only what is on it. Setup follows WinMac's (see the notices in the repository).
+
+### Build for ARM
+
+For whoever plays from a checkout on macOS 27 or newer: where the row **Version** says x86 because the ARM64 Wine is not built, its key **Build for ARM** does what `./setup.sh` does in Terminal, in the same window. **Folders** has it too, as **Build ARM again** once it is there (after an update of the sources), and before macOS 27 as **Build** where a part of the x86 build is missing. (Run for real once, on an M1 Max on 31 December 2026, with the downloads there already; the tests have stand-ins for all that is built.)
+
+- First it looks at what the Mac lacks (`./setup.sh --check --wine arm64`, which changes nothing): free space, Rosetta 2, Apple's developer tools and their licence, Homebrew, a folder in the way. Each has a key that opens the window of macOS or the page it is got from, and the page sees by itself when it is there. Apple's toolkit is asked for as in Setup.
+- Then `./setup.sh --app --wine arm64` runs in a group of processes of its own, with no input. Six stages and the time so far are shown; a percentage it does not have. **To the main window** leaves it at work behind, **Cancel** ends all of it, and so does closing ZverDVD. The Mac is kept awake meanwhile.
+- All is made beside what is played with. The last step puts it in place (`tools/macos/setup-place.sh`, by a note in `target/setup-place`); cut off there, it is brought to its end by the next start of ZverDVD, of the game or of the setup, and where a part cannot be put in place all of what was there before goes back. A Wine folder that is there, with the saves in it, is never replaced.
+- Before that all of it is tried in a Wine folder made for it: both `victory.exe` and the Metal bridge in the ARM64 Wine, and where the Wine under Rosetta 2 is there, its `victory.exe` and its bridge, which is built with them, in that one.
+- A game started meanwhile makes it stand still, and it goes on when the game has ended. If ZverDVD itself ends without a word meanwhile (a crash), the building that stands still is ended too, as by **Cancel**. While the new build is tried (stage 6) no game can be started.
+- If this version's ready-made engine is on the release page, **Ready-made engine** is offered beside it, for which nothing is built and no tools are needed. For that the page is asked once, when the window is opened.
+
+The other reasons for x86 have a key as well: the usual Wine folder again (the saves played with stay in use), ARM in place of `FORJAVI_EXE=x86_64`, and the ARM engine in place of an x86 one.
 
 ## Licence
 

@@ -191,7 +191,7 @@ pub(super) trait Kept {
     }
 
     fn busy(&self, page: usize) -> bool {
-        self.at(page).busy.iter().any(|&(a, b)| (a..b).contains(&page))
+        self.at(page).busy.iter().any(|&(a, b)| (a..b).contains(&page)) || super::shared_writes::has(page)
     }
 
     fn links(&self, page: usize) -> &[usize] {

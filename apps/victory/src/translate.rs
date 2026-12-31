@@ -429,14 +429,24 @@ pub fn run(
 /// then the shader pack's pipelines go into the pipeline library
 /// (`prebuild`).
 pub fn warm(paths: Vec<PathBuf>, jobs: Option<usize>, pipelines: bool) -> Result<()> {
+    let config = victory_core::Config::load()?;
+    // mac: the run's programs are made by what was chosen in the menu over the game too: ahead of whatever reads a switch.
+    if let Some(line) = victory_hle::settings::load_for_programs(&config.data_dir) {
+        println!("menu         {line}");
+    }
     let paths = crate::default_paths(paths)?;
-    let shaders = victory_core::Config::load()?.cache_subdir("shaders")?;
+    let shaders = config.cache_subdir("shaders")?;
     let Some(dir) = victory_gpu::shader_cache::use_shader_cache(shaders.clone()) else {
         anyhow::bail!("no shader cache in {}", shaders.display());
     };
     let threads = thread_count(jobs);
     // The pre-build's key listing (diagnostics) translates nothing.
-    if pipelines && std::env::var_os("VICTORY_PREBUILD_KEYS").is_some() {
+    // mac: on Metal the pipelines are a step of their own, which translates
+    // what it needs (`prebuild::metal`): the same without `--pipelines` is
+    // the translation of everything.
+    if pipelines
+        && (std::env::var_os("VICTORY_PREBUILD_KEYS").is_some() || victory_gpu::pipeline::ahead::on_metal())
+    {
         return crate::prebuild::run(&paths, threads);
     }
     let started = std::time::Instant::now();

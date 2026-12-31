@@ -43,6 +43,14 @@ mod rush;
 #[path = "gameinput_mouse.rs"]
 mod pointer;
 
+// macOS port: the menu over the game (`crate::settings`).
+#[path = "gameinput_panel.rs"]
+mod panel;
+// macOS port: a key for the frame-rate counter (`VICTORY_COUNTER_KEY`, F9).
+#[cfg(any(windows, test))]
+#[path = "gameinput_counter.rs"]
+mod counter;
+
 /// `VICTORY_DUALSENSE=1`: PlayStation pads are read over HID.
 #[cfg(windows)]
 pub fn dualsense_wanted() -> bool {
@@ -210,7 +218,8 @@ trait Source: Send {
     /// `None` in every other mode. `pad`: the pad gave input last. (No
     /// default: a source around another one must pass it on.)
     #[cfg(windows)]
-    fn direct(&mut self, pad: bool, keys: &[KeyState]) -> Option<pointer::Direct>;
+    /// `rest`: the menu over the game has the input, the mouse too.
+    fn direct(&mut self, pad: bool, keys: &[KeyState], rest: bool) -> Option<pointer::Direct>;
 }
 
 fn fallback(keys: &[KeyState], driving: bool) -> PadState {
@@ -509,6 +518,8 @@ pub struct Hub {
     source: Mutex<Box<dyn Source>>,
     /// macOS port: the title sees one pad (`VICTORY_ONE_PAD`, gameinput_mac.rs).
     one_pad: bool,
+    /// macOS port: the menu over the game at the input.
+    panel: Mutex<panel::Panel>,
     state: Mutex<State>,
     /// A device callback returned.
     returned: Condvar,
@@ -537,6 +548,7 @@ impl Hub {
             devices: std::array::from_fn(|index| Device::new(index, one_pad)),
             source: Mutex::new(source),
             one_pad,
+            panel: Mutex::default(),
             state: Mutex::new(State {
                 slots: Default::default(),
                 seen_input: [false; PADS],
@@ -598,14 +610,21 @@ impl Hub {
         let direct;
         let (pads, keys, scripted, mouse) = {
             let mut source = lock(&self.source);
-            let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
-            let keys = source.keys();
-            let scripted = source.scripted_keys();
+            let mut pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
+            let mut keys = source.keys();
+            let mut scripted = source.scripted_keys();
+            // macOS port: the menu over the game first; the title gets what it leaves.
+            let taken = crate::settings::present() && self.menu(&mut pads, &mut keys, &scripted);
             #[cfg(windows)]
             {
-                direct = source.direct(pad_last, &keys);
+                direct = source.direct(pad_last, &keys, taken);
             }
-            (pads, keys, scripted, source.mouse())
+            let mut mouse = source.mouse();
+            if taken {
+                scripted.clear();
+                mouse = PadState::default();
+            }
+            (pads, keys, scripted, mouse)
         };
         let mut state = self.state();
         state.mouse = mouse;
@@ -616,6 +635,15 @@ impl Hub {
         let events = state.poll(&self.devices, self.one_pad, pads, keys, &scripted);
         drop(state);
         self.deliver(events);
+    }
+
+    /// macOS port: whether the menu over the game takes this poll.
+    fn menu(&self, pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>, scripted: &[KeyState]) -> bool {
+        #[cfg(windows)]
+        let playstation = playstation_pad_open();
+        #[cfg(not(windows))]
+        let playstation = false;
+        lock(&self.panel).poll(pads, keys, scripted, playstation, std::time::Instant::now(), crate::settings::input)
     }
 
     /// Runs callbacks, never under our lock: they call back into us. One
@@ -1699,6 +1727,8 @@ mod host {
         pointer: super::pointer::Pointer,
         /// macOS port: the script's keys of the last `keys` call.
         scripted: Vec<u8>,
+        /// macOS port: the frame-rate counter's key.
+        counter: super::counter::Counter,
     }
 
     fn key_state(vk: u8) -> KeyState {
@@ -1764,6 +1794,9 @@ mod host {
                     .collect();
             }
             self.refocus.filter(focused, &mut held);
+            if self.counter.pressed(super::counter::key(), &mut held) {
+                crate::settings::turn_counter();
+            }
             down.extend(held);
             self.watch.keys(&down, now());
             down.into_iter().map(key_state).collect()
@@ -1779,10 +1812,10 @@ mod host {
             self.mouse.read()
         }
 
-        fn direct(&mut self, pad: bool, keys: &[KeyState]) -> Option<super::pointer::Direct> {
+        fn direct(&mut self, pad: bool, keys: &[KeyState], rest: bool) -> Option<super::pointer::Direct> {
             match crate::mouse::mode() {
-                crate::mouse::Mode::Direct => Some(self.pointer.read(pad, keys)),
-                crate::mouse::Mode::Full => Some(self.pointer.read_full(pad, focused())),
+                crate::mouse::Mode::Direct => Some(self.pointer.read(pad, keys, rest)),
+                crate::mouse::Mode::Full => Some(self.pointer.read_full(pad, focused(), rest)),
                 crate::mouse::Mode::Stick => {
                     self.pointer.end_full();
                     None
@@ -1945,7 +1978,7 @@ mod host {
                 return None;
             }
             static SENS: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-            *SENS.get_or_init(|| {
+            (*SENS.get_or_init(|| {
                 let sens = std::env::var("VICTORY_MOUSE_SENS")
                     .ok()
                     .and_then(|v| v.trim().parse::<f32>().ok())
@@ -1954,7 +1987,8 @@ mod host {
                 tracing::info!(sens, "mouse: right stick and triggers while the window has focus, the wheel swaps weapons while aiming (VICTORY_MOUSE=0 leaves it out)");
                 wheel_hook();
                 Some(sens)
-            })
+            }))
+            .map(|sens| crate::settings::mouse_speed().unwrap_or(sens))
         }
 
         fn read(&mut self) -> PadState {
@@ -2104,7 +2138,7 @@ mod tests {
             self.0.lock().unwrap().rumble.push((slot, low, high));
         }
         #[cfg(windows)]
-        fn direct(&mut self, _pad: bool, _keys: &[KeyState]) -> Option<pointer::Direct> {
+        fn direct(&mut self, _pad: bool, _keys: &[KeyState], _rest: bool) -> Option<pointer::Direct> {
             self.0.lock().unwrap().direct
         }
     }

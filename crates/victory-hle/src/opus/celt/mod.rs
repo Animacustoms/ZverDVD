@@ -1,5 +1,6 @@
 pub(crate) mod bands;
 pub(crate) mod kiss_fft;
+pub(crate) mod lean;
 #[cfg(any(target_arch = "x86_64", target_arch = "arm64ec"))]
 mod sse;
 pub(crate) mod lpc;
@@ -2869,6 +2870,7 @@ impl CeltEncoder {
             resynth,
             false,
             &mut 0u32,
+            None,
         );
 
         if anti_collapse_rsv > 0 {
@@ -3007,6 +3009,15 @@ pub struct CeltDecoder {
     w_pcm_frame: Vec<f32>,
     w_post: Vec<f32>,
     w_etmp: Vec<f32>,
+
+    /// ZverDVD (`VICTORY_OPUS_LEAN`): `lean`'s ways, and their room; none
+    /// without the switch.
+    lean: Option<LeanRoom>,
+}
+
+struct LeanRoom {
+    bands: Box<lean::BandScratch>,
+    fft: Vec<kiss_fft::KissCpx>,
 }
 
 impl CeltDecoder {
@@ -3073,7 +3084,18 @@ impl CeltDecoder {
             w_pcm_frame: vec![0.0; DECODE_BUFFER_SIZE],
             w_post: vec![0.0; DECODE_BUFFER_SIZE + COMBFILTER_MAXPERIOD],
             w_etmp: vec![0.0; overlap],
+            lean: None,
         }
+    }
+
+    /// ZverDVD (`VICTORY_OPUS_LEAN`): does less for the same samples from here
+    /// on. For a new decoder only, and not to be taken back: `prefilter_mem` is
+    /// no longer kept, being what the decode buffer holds before the frame.
+    pub fn set_lean(&mut self) {
+        self.lean = Some(LeanRoom {
+            bands: lean::BandScratch::new(),
+            fft: vec![kiss_fft::KissCpx::new(0.0, 0.0); mdct::MAX_N4],
+        });
     }
 
     /// Channels coded in the next packet's bitstream. Independent of the
@@ -3426,7 +3448,12 @@ impl CeltDecoder {
             );
         }
 
-        self.w_x[..frame_size * channels].fill(0.0);
+        // ZverDVD (`VICTORY_OPUS_LEAN`): `quant_all_bands` writes each place of
+        // the bands from `start_band` to `end_band`, and no other is read.
+        let whole = mode.short_mdct_size << lm == frame_size;
+        if self.lean.is_none() || !whole {
+            self.w_x[..frame_size * channels].fill(0.0);
+        }
 
         let x_pad_end = (frame_size * channels + STRIDE_ACCESS_PAD).min(self.w_x.len());
         let x = &mut self.w_x[..x_pad_end];
@@ -3463,6 +3490,7 @@ impl CeltDecoder {
             true,
             false,
             &mut self.rng,
+            self.lean.as_mut().map(|room| &mut *room.bands),
         );
         // Trace X values for comparison with C decoder
         let mut anti_collapse_on = false;
@@ -3515,8 +3543,18 @@ impl CeltDecoder {
         // Recompute band_amp after unquant_energy_finalise, which adjusts old_band_e.
         // (Mirrors the encoder's resynth path: log2amp is called after quant_energy_finalise.)
         log2amp(mode, nb_ebands, band_amp, &self.old_band_e, channels);
-        self.w_freq[..frame_size * channels].fill(0.0);
         let freq = &mut self.w_freq[..frame_size * channels];
+        // ZverDVD (`VICTORY_OPUS_LEAN`): the bands are written below, so only
+        // what lies outside them is cleared.
+        if self.lean.is_some() && whole && !silence {
+            let bands = (mode.e_bands[start_band] as usize) << lm..(mode.e_bands[end_band] as usize) << lm;
+            for channel in freq.chunks_exact_mut(frame_size) {
+                channel[..bands.start].fill(0.0);
+                channel[bands.end..].fill(0.0);
+            }
+        } else {
+            freq.fill(0.0);
+        }
         if !silence {
             denormalise_bands(
                 mode,
@@ -3582,6 +3620,18 @@ impl CeltDecoder {
                         overlap
                     );
                 }
+                if let Some(room) = &mut self.lean {
+                    self.mode.mdct.backward_in(
+                        &mut room.fft,
+                        &freq[block_freq_idx..],
+                        &mut self.decode_mem[block_out_idx..],
+                        mode.window,
+                        overlap,
+                        shift,
+                        b,
+                    );
+                    continue;
+                }
                 self.mode.mdct.backward(
                     &freq[block_freq_idx..],
                     &mut self.decode_mem[block_out_idx..],
@@ -3590,6 +3640,46 @@ impl CeltDecoder {
                     shift,
                     b,
                 );
+            }
+
+            // ZverDVD (`VICTORY_OPUS_LEAN`): the postfilter where the frame lies,
+            // as the reference has it. The 1024 samples before it, slid along with
+            // it, are what `prefilter_mem` would hold: the last frames as they were
+            // filtered or concealed.
+            if self.lean.is_some() {
+                if pf_on || self.prefilter_gain > 0.0 || self.prefilter_gain_old > 0.0 {
+                    let at = channel_mem_offset + out_syn_idx;
+                    let short_n = mode.short_mdct_size;
+                    lean::comb_filter(
+                        &mut self.decode_mem,
+                        at,
+                        self.prefilter_period_old,
+                        self.prefilter_period,
+                        short_n,
+                        self.prefilter_gain_old,
+                        self.prefilter_gain,
+                        self.prefilter_tapset_old,
+                        self.prefilter_tapset,
+                        mode.window,
+                        overlap,
+                    );
+                    if lm != 0 {
+                        lean::comb_filter(
+                            &mut self.decode_mem,
+                            at + short_n,
+                            self.prefilter_period,
+                            pitch_index,
+                            frame_size - short_n,
+                            self.prefilter_gain,
+                            gain1,
+                            self.prefilter_tapset,
+                            prefilter_tapset as i32,
+                            mode.window,
+                            overlap,
+                        );
+                    }
+                }
+                continue;
             }
 
             // `celt_decoder.c` saturates the synthesis here, but `SATURATE` is
@@ -3834,7 +3924,9 @@ impl CeltDecoder {
         // buffer and so has to refresh it here. Leaving it stale made the frame
         // after a loss comb-filter against the last *decoded* frame, which is a
         // frame-length out of place.
-        for ch in 0..c {
+        // ZverDVD (`VICTORY_OPUS_LEAN`): the filter reads the decode buffer itself.
+        let kept_apart = if self.lean.is_some() { 0 } else { c };
+        for ch in 0..kept_apart {
             let base = ch * mem_size;
             self.prefilter_mem[ch * COMBFILTER_MAXPERIOD..(ch + 1) * COMBFILTER_MAXPERIOD]
                 .copy_from_slice(

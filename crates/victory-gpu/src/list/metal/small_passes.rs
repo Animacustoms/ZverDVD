@@ -6,7 +6,10 @@
 //!
 //! The programs are a list ([`PROGRAMS`]), by the pixel program and the vertex
 //! program with it. Two have a kernel: the ones that sum pairs of samples along
-//! x and along y at a level they give themselves. The other four are only said.
+//! x and along y at a level they give themselves. A third, the steps down of
+//! the title's bloom, has one with `VICTORY_METAL_SMALL_PASSES_DOWN=1` (off by
+//! default) beside the switch: `VICTORY_METAL_AB=small_down` has that one alone
+//! by halves. The other three are only said.
 //! A draw is taken if the kernel gives all of what the pass would
 //! (`Recording::small_pass_fits`): one triangle over the whole of one small colour target, no
 //! blending, every channel the target keeps written, no depth. Any other goes the usual way and
@@ -54,10 +57,13 @@ const fn program(pixel: &'static str, vertex: &'static str, kernel: Option<u64>,
     Program { pixel, vertex, kernel, source }
 }
 
+/// The kernel that has a switch of its own (`VICTORY_METAL_SMALL_PASSES_DOWN`).
+const DOWN: u64 = 2;
+
 const PROGRAMS: [Program; 6] = [
     program("a5a79f925460d149", "bb17060a3ca7b24d", Some(0), (8, 32)),
     program("b084b0f94910ed53", "bb17060a3ca7b24d", Some(1), (8, 32)),
-    program("98bd9f9ae5f9c7e3", "2fa687db9a9f04fd", None, (9, 32)),
+    program("98bd9f9ae5f9c7e3", "2fa687db9a9f04fd", Some(DOWN), (9, 32)),
     program("5460ce5f3b925eee", "c5310733d58458c8", None, (9, 0)),
     program("dfa53500ff122e4e", "506b9f66f23c9c0a", None, (8, 96)),
     program("488bc9fa457323b5", "296d62427f26f69f", None, (8, 0)),
@@ -78,7 +84,33 @@ pub(crate) fn of(pixel: &str, vertex: &str) -> u8 {
 /// Whether a pixel program's draws may be a kernel instead of a pass
 /// (`VICTORY_COMPUTE_MOVES`, which reads its hash).
 pub(crate) fn has_kernel(pixel: &str) -> bool {
-    PROGRAMS.iter().any(|p| p.kernel.is_some() && pixel.starts_with(p.pixel))
+    PROGRAMS.iter().enumerate().any(|(at, p)| kernel_of(at).is_some() && pixel.starts_with(p.pixel))
+}
+
+/// `VICTORY_METAL_SMALL_PASSES_DOWN=1`, and whether it is on in half B alone
+/// (`VICTORY_METAL_AB=small_down`).
+fn down_of(value: Option<&str>, ab: Option<&str>) -> (bool, bool) {
+    let on = value.map(str::trim) == Some("1");
+    (on, on && ab.map(str::trim) == Some("small_down"))
+}
+
+fn down() -> (bool, bool) {
+    static DOWN: OnceLock<(bool, bool)> = OnceLock::new();
+    *DOWN.get_or_init(|| {
+        let ab = std::env::var("VICTORY_METAL_AB").ok();
+        let down = down_of(std::env::var("VICTORY_METAL_SMALL_PASSES_DOWN").ok().as_deref(), ab.as_deref());
+        if down.0 {
+            tracing::info!(halves = down.1, "VICTORY_METAL_SMALL_PASSES_DOWN=1: with VICTORY_METAL_SMALL_PASSES the bloom's steps down (98bd) run as compute kernels too");
+        } else if ab.is_some_and(|ab| ab.trim() == "small_down") {
+            tracing::warn!("VICTORY_METAL_AB=small_down does nothing: its switch (VICTORY_METAL_SMALL_PASSES_DOWN=1) is off");
+        }
+        down
+    })
+}
+
+/// The bridge's kernel for program `at` of the list, as the switches are.
+fn kernel_of(at: usize) -> Option<u64> {
+    PROGRAMS[at].kernel.filter(|&k| k != DOWN || down().0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,12 +161,12 @@ fn unwritable_key(t: &crate::metal::texture::MetalTexture) -> (usize, u64, u32, 
 }
 
 /// Whether the bridge has its kernel: made at the first call.
-fn ready() -> bool {
-    static READY: OnceLock<bool> = OnceLock::new();
-    *READY.get_or_init(|| {
-        let made = crate::metal::metal().is_some_and(|m| m.small_pass_ready());
+fn ready(which: u64) -> bool {
+    static READY: [OnceLock<bool>; 2] = [const { OnceLock::new() }; 2];
+    *READY[usize::from(which == DOWN)].get_or_init(|| {
+        let made = crate::metal::metal().is_some_and(|m| m.small_pass_ready(which));
         if !made {
-            tracing::warn!("VICTORY_METAL_SMALL_PASSES: the bridge did not make its kernel: every small pass stays a pass");
+            tracing::warn!(which, "VICTORY_METAL_SMALL_PASSES: the bridge did not make a kernel of its: the small passes of that kind stay passes");
         }
         made
     })
@@ -143,8 +175,10 @@ fn ready() -> bool {
 /// Has the kernel made with the first pipeline of the list's that needs it, by
 /// the thread that makes the pipeline: not at its first draw.
 pub(crate) fn prepare(small: u8) {
-    if on() && small != 0 && PROGRAMS[usize::from(small) - 1].kernel.is_some() {
-        ready();
+    if on() && small != 0 {
+        if let Some(which) = kernel_of(usize::from(small) - 1) {
+            ready(which);
+        }
     }
 }
 
@@ -325,7 +359,7 @@ impl Recording {
             Mode::Off => return Small::No,
             Mode::Log => false,
             Mode::Halves => super::half_b(crate::frame::current()),
-            Mode::On => true,
+            Mode::On => kernel_of(at) != Some(DOWN) || !down().1 || super::half_b(crate::frame::current()),
         };
         if !kernel {
             return match self.small_pass_fits(p, at, &asked) {
@@ -356,7 +390,7 @@ impl Recording {
     /// anything is made for it (nothing is changed); else why the draw stays a
     /// pass, every reason (those of a target only where there is one). In both halves the same draws are looked at by this.
     fn small_pass_fits(&self, p: &MetalPipeline, at: usize, asked: &Asked) -> Result<Fit, Vec<&'static str>> {
-        let which = PROGRAMS[at].kernel.ok_or_else(|| vec!["no kernel for it"])?;
+        let which = kernel_of(at).ok_or_else(|| vec!["no kernel for it"])?;
         let stage = p.stages.iter().position(|(_, v)| *v == Visibility::Pixel);
         let samplers = stage.and_then(|stage| p.static_samplers.get(stage).copied()).filter(|&s| s != 0);
         let record = self.colors.first().copied().flatten();
@@ -364,10 +398,10 @@ impl Recording {
         let mut why = state_refusals(asked);
         why.extend(that_hold(&[
             (arrays(), "textures are read as arrays"),
-            (!ready(), "the kernel was not made"),
+            (!ready(which), "the kernel was not made"),
             (p.light_tiles, "its draws are repeated"),
             // (Those logs follow the passes and the title's dispatches: a kernel is neither.)
-            (crate::list::light_sets::on() || crate::metal::fence_deps::check() || crate::metal::fence_causes::on(), "a log of the passes is on"),
+            (crate::list::light_sets::reads() || crate::metal::fence_deps::check() || crate::metal::fence_causes::on(), "a log of the passes is on"),
             (stage.is_none(), "no pixel program"),
             (samplers.is_none(), "no static sampler"),
             (target.is_none(), "its target cannot be drawn to"),
@@ -395,7 +429,7 @@ impl Recording {
     /// not do too).
     fn small_pass_as_kernel(&mut self, p: &'static MetalPipeline, at: usize, asked: &Asked) -> Result<u64, Vec<&'static str>> {
         let Fit { which, stage, samplers, resource, target: a, texture: t, size, format: view_format } = self.small_pass_fits(p, at, asked)?;
-        let user = self.small_pass_word(p, stage, 8).ok_or_else(|| vec!["its user data is not set"])?;
+        let user = self.small_pass_word(p, stage, PROGRAMS[at].source.0).ok_or_else(|| vec!["its user data is not set"])?;
         let heaps = self.heap_handles_lean();
         if heaps.0 == 0 {
             return Err(vec!["no view heap"]);
@@ -516,6 +550,17 @@ mod tests {
         ] {
             assert_eq!(mode_of(value, ab), want, "{value:?} {ab:?}");
         }
+        for (value, ab, want) in [
+            (None, Some("small_down"), (false, false)),
+            (Some("0"), None, (false, false)),
+            (Some(" 1 "), None, (true, false)),
+            (Some("1"), Some("small_passes"), (true, false)),
+            (Some("1"), Some("small_down"), (true, true)),
+        ] {
+            assert_eq!(down_of(value, ab), want, "{value:?} {ab:?}");
+        }
+        assert_eq!((kernel_of(0), kernel_of(1), kernel_of(3)), (Some(0), Some(1), None));
+        assert_eq!(kernel_of(2), down().0.then_some(DOWN));
     }
 
     #[test]
@@ -603,6 +648,11 @@ mod tests {
         kernel_in_a_list(0, 28, (64, 64), all, false);
         kernel_in_a_list(0, 54, (240, 135), 0x7000_4002, true);
         kernel_in_a_list(1, 54, (240, 135), 0x7000_4002, true);
+        if down().0 {
+            kernel_in_a_list(2, 26, (120, 67), 0x7800_4002, true);
+        } else {
+            println!("SKIPPED the bloom's step down: VICTORY_METAL_SMALL_PASSES_DOWN is not 1");
+        }
     }
 
     /// `at` of [`PROGRAMS`] into a target of DXGI's `dxgi` with the blend word `blend`; `viewed`: by a described view.
@@ -626,11 +676,11 @@ mod tests {
         let records = unsafe { VirtualAlloc(std::ptr::null(), 1 << 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) } as u64;
         assert_ne!(records, 0);
         let twin: &'static crate::descriptor::metal::MetalHeap = Box::leak(Box::new(crate::descriptor::metal::MetalHeap::new(false, 8).expect("a view heap")));
-        // The pixel program's word 8 is the first root constant; its static sampler (without a bias) in memory of the test's.
+        // The pixel program's word of the list is the first root constant; its static sampler (without a bias) in memory of the test's.
         let host = HostShader {
             stage: HwStage::Ps,
             dxil: Vec::new(),
-            user_data: vec![UserData { index: 8, slot: 0, root: RootType::Constants, dword: 0 }],
+            user_data: vec![UserData { index: PROGRAMS[at].source.0, slot: 0, root: RootType::Constants, dword: 0 }],
             samplers: Vec::new(),
             static_samplers: Vec::new(),
             root_cbvs: Vec::new(),
@@ -682,7 +732,7 @@ mod tests {
         let pool = (viewed && matches!(mode(), Mode::On | Mode::Halves) && poolheap::share() && crate::metal::rt_usage::lazy()).then(poolheap::test_turn);
         if pool.is_some() {
             let (memory, desc) = crate::resource::texture_memory(target).expect("its memory");
-            let (memory, bytes) = (memory as usize, (2 * size.0 as usize * size.1 as usize).next_multiple_of(1 << 16));
+            let (memory, bytes) = (memory as usize, (if dxgi == 26 { 4 } else { 2 } * size.0 as usize * size.1 as usize).next_multiple_of(1 << 16));
             poolheap::test_pages((memory..memory + bytes).step_by(1 << 16).map(|page| (page, [page, 0])).collect());
             poolheap::test_reservation(memory, bytes);
             poolheap::member(target as usize, memory, memory + bytes, desc);
@@ -720,7 +770,9 @@ mod tests {
             let with_alpha = crate::resource::test_target(size.0.into(), size.1, 24);
             crate::metal::texture::lazily(|| crate::metal::texture::texture(with_alpha)).expect("target");
             r.colors = vec![Some(record(with_alpha, 24))];
-            assert_eq!(r.small_pass_as_kernel(p, at, &asked), Err(vec!["some channels only"]));
+            // (Without the alpha channel, whose bit a word for a format of three may have.)
+            let blend = blend & !(1 << 27);
+            assert_eq!(r.small_pass_as_kernel(p, at, &Asked { blend, ..asked.clone() }), Err(vec!["some channels only"]));
             let two = Asked { blend: blend | 1, scissors: Vec::new(), ..asked.clone() };
             assert_eq!(r.small_pass_as_kernel(p, at, &two), Err(vec!["blending", "a scissor of a part", "some channels only"]), "every reason");
             assert_eq!((r.current.stream.kinds().len(), r.pending_clears.len()), (0, 2), "{name}: RGB10A2");
@@ -743,10 +795,11 @@ mod tests {
         let passes = r.current.stream.operands(Kind::Pass);
         let other_texture = crate::metal::texture::texture(other).expect("target").handle;
         assert_eq!((passes[0][0], passes[1][0]), (other_texture, again.handle), "{name}: the passes' targets");
-        assert_eq!(r.current.stream.operands(Kind::SmallPass)[0][0], at as u64, "{name}: along x or along y");
+        assert_eq!(r.current.stream.operands(Kind::SmallPass)[0][0], at as u64, "{name}: which kernel");
         r.current.stream.barrier();
         let out = [(); 2].map(|_| m.new_buffer(1 << 17).expect("readback"));
-        let (black, blue) = if dxgi == 28 { (&[0u8, 0, 0, 255][..], [0u8, 0, 255, 255]) } else { (&[0u8, 0][..], [0, 0, 255, 255]) };
+        let (opaque, zeros, blue) = ([0u8, 0, 0, 255], [0u8; 4], [0u8, 0, 255, 255]);
+        let black = if dxgi == 28 { &opaque[..] } else { &zeros[..if dxgi == 26 { 4 } else { 2 }] };
         let read = [(again.handle, size, black), (other_texture, (64, 64), &blue[..])];
         for ((texture, (w, h), texel), out) in read.iter().zip(&out) {
             let row = (u64::from(*w) * texel.len() as u64).next_multiple_of(256);

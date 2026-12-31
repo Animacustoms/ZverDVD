@@ -335,9 +335,28 @@ pub(crate) const COUNTERS: usize = C::DetachDropped as usize + 1;
 static N: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
 
 pub(crate) fn add(c: C, n: u64) {
+    #[cfg(test)]
+    HERE.with(|h| {
+        let mut all = h.get();
+        all[c as usize] += n;
+        h.set(all);
+    });
     if !crate::thread_counts::add(crate::thread_counts::cell::STREAMING + c as usize, n) {
         N[c as usize].fetch_add(n, Ordering::Relaxed);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: what this thread added ([`add`]).
+    static HERE: Cell<[u64; COUNTERS]> = const { Cell::new([0; COUNTERS]) };
+}
+
+/// Tests: what this thread alone has added to `c`. The counters are the
+/// process's: other tests' looks count in them at the same time.
+#[cfg(test)]
+pub(crate) fn counted_here(c: C) -> u64 {
+    HERE.with(|h| h.get()[c as usize])
 }
 
 /// Adds a thread's `counts` ([`tick`]) to the counters: to its own cells
@@ -472,6 +491,8 @@ pub(crate) fn log(frames: f64) {
     tracing::info!("metal streaming split (per frame): {}", line(&take(), frames));
     // mac (`VICTORY_METAL_DIRTY_WHY=1`): beside it.
     crate::dirty_why::log(frames);
+    // mac (`VICTORY_METAL_UPLOAD_ONCE=1|2`): and this.
+    super::upload_once::log(frames);
 }
 
 #[cfg(test)]

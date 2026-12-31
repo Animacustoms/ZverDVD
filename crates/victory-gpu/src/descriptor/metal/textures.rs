@@ -616,6 +616,7 @@ mod tests {
             return;
         }
         let _unforced = by_its_own_modes();
+        let errors = crate::metal::metal().map_or(0, |m| m.errors());
         // (A shape of this test's own: at the address of a 64x64 one another test let go, that one's texture is found,
         // made without `lazily`.)
         let target = crate::resource::test_target(72, 40, 28);
@@ -629,6 +630,16 @@ mod tests {
         let (now, _now) = made_in(Mode::On, &records);
         assert_ne!(now[0].0, kept[0].0, "{name}: the texture before its promotion");
         assert_eq!(now, made_in(Mode::Off, &records).0, "{name}: not the usual way's");
+        // The copy into the promoted texture, which nothing had made resident before.
+        let m = crate::metal::metal().expect("asked above");
+        let serial = m.submit(&mut crate::metal::stream::Stream::default()).expect("an empty submission");
+        let started = std::time::Instant::now();
+        // (By what the ends of command buffers have told, not by the event: an error is counted before that.)
+        while m.completed() < serial && started.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(m.completed() >= serial, "{name}: the copy did not end");
+        assert_eq!(m.errors(), errors, "{name}: the copy ended in an error");
     }
 
     #[test]

@@ -218,6 +218,67 @@ impl Shared {
     }
 }
 
+/// The name of the shared file of `process`'s helper `generation`.
+pub fn shared_name(process: u32, generation: u32) -> String {
+    format!("victory-unpack-{process}-{generation}.shared")
+}
+
+/// Whether `name` is one that [`shared_name`] gives.
+#[cfg(any(windows, test))]
+fn is_shared_name(name: &str) -> bool {
+    let numbers = name.strip_prefix("victory-unpack-").and_then(|rest| rest.strip_suffix(".shared")).and_then(|both| both.split_once('-'));
+    let number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    numbers.is_some_and(|(process, generation)| number(process) && number(generation))
+}
+
+/// Removes the shared files ([`shared_name`]) in `folder` that no living
+/// process has: a program killed after it made one and before its helper had
+/// it leaves all of it there. How many were removed.
+///
+/// Not told by the process's number in the name: Wine gives the numbers out
+/// again. A client has its file open for as long as the file has a name
+/// ([`Client::start_with`]), and the system closes it with the process,
+/// however that ends; so one that can be opened with nothing shared is
+/// nobody's, and goes as it is closed.
+#[cfg(windows)]
+pub fn remove_left(folder: &Path) -> usize {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE: u32 = 0x0001_0000;
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let Ok(there) = std::fs::read_dir(folder) else { return 0 };
+    there
+        .flatten()
+        .filter(|entry| entry.file_name().to_str().is_some_and(is_shared_name) && entry.file_type().is_ok_and(|t| t.is_file()))
+        .filter(|entry| File::options().access_mode(DELETE).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(entry.path()).is_ok())
+        .count()
+}
+
+/// Makes `file`, new and empty, [`SIZE`] bytes of zeros long, each of them
+/// written, and has the system put them on the disk.
+///
+/// A length alone (`set_len`) takes no room: with a full disk the file is made
+/// and mapped all the same, and the want of room is met only when its pages are
+/// written behind, where nobody here is told of it. A write is told of it, by the
+/// same error on every file system and under Wine. (macOS can take room without
+/// writing, `F_PREALLOCATE`, but Wine has no call for it, and the helper, which
+/// could, has the file only once it is mapped here.)
+fn take_room(mut file: &File) -> std::io::Result<()> {
+    let zeros = vec![0u8; 1 << 20];
+    let mut left = SIZE;
+    let written = loop {
+        let n = left.min(zeros.len());
+        if n == 0 {
+            // (What the system only promised to write is on the disk after this, or an error now.)
+            break file.sync_data();
+        }
+        if let Err(e) = file.write_all(&zeros[..n]) {
+            break Err(e);
+        }
+        left -= n;
+    };
+    written.map_err(|e| std::io::Error::new(std::io::ErrorKind::StorageFull, format!("no room for the {} MiB shared with the helper: {e}", SIZE >> 20)))
+}
+
 impl Drop for Shared {
     fn drop(&mut self) {
         // SAFETY: the mapping made in `map`.
@@ -377,6 +438,9 @@ impl Client {
     /// the helper removes the file once it has it. `named`: the file as the
     /// helper is to name it (the same path here; under Wine, the host's).
     ///
+    /// The file's room on the disk is taken first, all of it ([`take_room`]):
+    /// an error of the kind `StorageFull` says that there is none.
+    ///
     /// The two talk over a connection of this machine to itself (Wine
     /// gives a process of the host neither our pipes, without a console,
     /// nor a handle to end it by): it ends with either of them, however
@@ -389,7 +453,6 @@ impl Client {
     /// the helper's replies, before it hears any (for its priority).
     pub fn start_with(program: &Path, threads: usize, wait: Duration, shared: &Path, named: &OsStr, replies: impl FnOnce() + Send + 'static) -> std::io::Result<Client> {
         use std::hash::{BuildHasher, Hasher};
-        let until = Instant::now() + wait;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
         // A word nobody else on this machine knows: the first to connect and say it is the helper.
@@ -402,10 +465,12 @@ impl Client {
         };
         let said: String = word.iter().map(|b| format!("{b:02x}")).collect();
         let file = File::options().read(true).write(true).create_new(true).open(shared)?;
-        let unlink = || {
+        // (Open until then: `remove_left` of another client goes by that.)
+        let unlink = |file: File| {
+            drop(file);
             let _ = std::fs::remove_file(shared);
         };
-        let made = file.set_len(SIZE as u64).and_then(|()| Shared::map(&file)).and_then(|shared| {
+        let made = take_room(&file).and_then(|()| Shared::map(&file)).and_then(|shared| {
             let port = listener.local_addr()?.port();
             let child = Command::new(program)
                 .arg("batch")
@@ -419,14 +484,15 @@ impl Client {
                 .spawn()?;
             Ok((shared, child))
         });
-        drop(file);
         let (shared, mut child) = match made {
             Ok(made) => made,
             Err(e) => {
-                unlink();
+                unlink(file);
                 return Err(e);
             }
         };
+        // (From here: the time the disk took is not the helper's.)
+        let until = Instant::now() + wait;
         let connected = loop {
             match listener.accept() {
                 Ok((mut stream, _)) => {
@@ -448,7 +514,7 @@ impl Client {
         let (to, mut from) = match connected.and_then(|stream| Ok((stream.try_clone()?, stream))) {
             Ok(both) => both,
             Err(e) => {
-                unlink();
+                unlink(file);
                 // (Never waited for: see `Client::kill`.)
                 let _ = child.kill();
                 let _ = child.try_wait();
@@ -497,7 +563,7 @@ impl Client {
             let (guard, _) = ready.1.wait_timeout_while(guard, until.saturating_duration_since(Instant::now()), |ready| !*ready && !gone.load(SeqCst)).unwrap_or_else(|e| e.into_inner());
             *guard
         };
-        unlink();
+        unlink(file);
         if !mapped {
             let _ = to.shutdown(std::net::Shutdown::Both);
             let _ = child.kill();
@@ -646,6 +712,22 @@ impl Client {
         }
         s.state.store(FREE, SeqCst);
         self.settled[job.caller as usize].fetch_add(1, SeqCst);
+        self.free(job);
+    }
+
+    /// [`Client::done`] in two steps, this the first: its caller waits for `job` no more ([`Client::wait`]), and its bytes stay until
+    /// [`Client::let_go`]. `false`: the helper may still be at it, and nothing is changed.
+    pub fn settle(&self, job: &Job) -> bool {
+        let ended = matches!(self.shared.slot(job.slot).state.load(SeqCst), DONE | FAILED);
+        if ended {
+            self.settled[job.caller as usize].fetch_add(1, SeqCst);
+        }
+        ended
+    }
+
+    /// The other half, of a job that is settled.
+    pub fn let_go(&self, job: Job) {
+        self.shared.slot(job.slot).state.store(FREE, SeqCst);
         self.free(job);
     }
 
@@ -943,6 +1025,91 @@ fn unpack(
             bcpack::decode(bc, source, into, tables).ok().map(|()| room)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod room_tests {
+    use super::*;
+
+    /// What is taken for a shared file of ours by its name: that, and nothing like it.
+    #[test]
+    fn a_shared_file_is_known_by_its_name() {
+        assert!(is_shared_name(&shared_name(0, 1)) && is_shared_name(&shared_name(u32::MAX, 12)));
+        for other in ["victory-unpack-7.shared", "victory-unpack-7-1.shared.old", "my victory-unpack-7-1.shared", "victory-unpack-probe-7.shared", "victory-unpack-7-1-2.shared", "victory-unpack--1.shared", "victory-unpack-7-.shared", "victory-unpack-7-1.data"] {
+            assert!(!is_shared_name(other), "{other}");
+        }
+    }
+
+    /// Those left behind go, whole or not, whatever process their names say; one that is open somewhere stays until it is
+    /// closed, and so does all that is not ours.
+    #[cfg(windows)]
+    #[test]
+    fn shared_files_left_behind_are_removed_and_no_others() {
+        let folder = std::env::temp_dir().join(format!("victory-unpack-left-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        let ours = std::process::id();
+        let left = [shared_name(7, 1), shared_name(ours, 1), shared_name(ours, 3)];
+        for (n, name) in left.iter().enumerate() {
+            std::fs::write(folder.join(name), vec![0u8; n * 5000]).unwrap();
+        }
+        let others = ["victory-unpack-7-1.shared.old", "victory-unpack-probe-7.shared", "other.shared"];
+        for name in others {
+            std::fs::write(folder.join(name), "someone's").unwrap();
+        }
+        let like_ours = folder.join(shared_name(8, 1));
+        std::fs::create_dir(&like_ours).unwrap();
+        // As `start_with` opens it.
+        let held_at = folder.join(shared_name(ours, 2));
+        let held = File::options().read(true).write(true).create_new(true).open(&held_at).unwrap();
+        assert_eq!(remove_left(&folder), 3);
+        assert!(left.iter().all(|name| !folder.join(name).exists()));
+        assert!(held_at.exists() && like_ours.is_dir());
+        assert!(others.iter().all(|name| std::fs::read(folder.join(name)).unwrap() == b"someone's"));
+        drop(held);
+        assert_eq!(remove_left(&folder), 1);
+        assert!(!held_at.exists());
+        assert_eq!(remove_left(&folder.join("not there")), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// As in `tests/exchange.rs`, by Wine's word for a full disk: `StorageFull`, and the file is gone.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "needs a full disk: tools/macos/unpack-trouble.sh full"]
+    fn under_wine_a_full_disk_gives_no_helper() {
+        let named = |name: &str| std::path::PathBuf::from(std::env::var_os(name).expect(name));
+        let shared = named("VICTORY_UNPACK_FULL").join("shared");
+        let host = host_name_of(&shared).expect("the file's name on the host");
+        let error = Client::start(&named("VICTORY_UNPACK_HOST"), 2, Duration::from_secs(10), &shared, &host).err().expect("no room, and a helper all the same");
+        assert_eq!(error.kind(), std::io::ErrorKind::StorageFull, "{error}");
+        assert!(!shared.exists());
+        println!("{error}");
+    }
+
+    /// The shared file has its whole room on the disk from the beginning; one that was only given its length has not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_shared_files_room_is_taken() {
+        use std::os::unix::fs::MetadataExt;
+        let path = std::env::temp_dir().join(format!("victory-unpack-room-{}", std::process::id()));
+        let new = || {
+            let _ = std::fs::remove_file(&path);
+            File::options().read(true).write(true).create_new(true).open(&path).unwrap()
+        };
+        let on_the_disk = |file: &File| file.metadata().map(|m| (m.len(), m.blocks() * 512)).unwrap();
+        let file = new();
+        file.set_len(SIZE as u64).unwrap();
+        let (long, room) = on_the_disk(&file);
+        assert!(long == SIZE as u64 && room < long, "{room} of {long}");
+        let file = new();
+        take_room(&file).unwrap();
+        let (long, room) = on_the_disk(&file);
+        assert!(long == SIZE as u64 && room >= long, "{room} of {long}");
+        // Zeros, as a new file has them: the header and the slots begin with them.
+        let shared = Shared::map(&file).unwrap();
+        assert!(shared.take().is_none() && shared.header().idle.load(SeqCst) == 0);
+        std::fs::remove_file(&path).unwrap();
     }
 }
 

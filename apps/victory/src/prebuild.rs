@@ -11,8 +11,14 @@
 //! counted by cause and skipped. The library is saved as it grows: an
 //! interrupted pre-build keeps its work, and the next one finds those
 //! pipelines there.
+//!
+//! mac: on Metal (`VICTORY_GPU=metal`) the pipelines go into the bridge's
+//! archive in place of the library, and not all of them ([`metal`]).
 
-use std::collections::{BTreeMap, HashMap};
+mod metal;
+mod shaders;
+
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -20,15 +26,12 @@ use std::time::Instant;
 
 use anyhow::Result;
 use victory_game::pipelines::{self, Named, Unnamed};
-use victory_game::{sgd5, shaderpack};
+use victory_game::shaderpack;
 use victory_gpu::pipeline::{self, Prebuild};
-use victory_shader::{Container, FourCC, HwStage, native_programs};
+use victory_shader::HwStage;
 
-use crate::shader::{MAX_FILE, Source, sources};
+use self::shaders::Shaders;
 use crate::translate::lock;
-
-/// Where a native program's container is: file, source, and its stage.
-type Found = (usize, usize, HwStage);
 
 /// One pipeline to make: a graphics or compute record of the pack.
 #[derive(Clone, Copy, Debug)]
@@ -40,23 +43,19 @@ enum Job {
 pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     let started = Instant::now();
     pipeline::use_pipeline_cache(victory_core::Config::load()?.cache_subdir("pipelines")?);
-    // The files that hold shaders (or the pack itself).
-    let files: Vec<(PathBuf, Vec<u8>)> = paths
-        .iter()
-        .flat_map(|root| {
-            walkdir::WalkDir::new(root)
-                .into_iter()
-                .filter_map(Result::ok)
-        })
-        .filter(|e| e.file_type().is_file() && e.metadata().is_ok_and(|m| m.len() <= MAX_FILE))
-        .filter_map(|e| Some((e.path().to_owned(), std::fs::read(e.path()).ok()?)))
-        .filter(|(_, d)| d.starts_with(shaderpack::MAGIC) || !sources(d).is_empty())
-        .collect();
-    // It ships beside the shader databases.
-    let found = (files.iter())
-        .filter(|(_, d)| d.starts_with(shaderpack::MAGIC) || sgd5::is_sgd5(d))
-        .find_map(|(p, d)| Some((p, shaderpack::find(d)?)));
-    let Some((pack_path, pack)) = found else {
+    // mac: on Metal the files named for shaders are read first, and the
+    // others, tens of gigabytes, only if the pack is in none of those.
+    let on_metal = pipeline::ahead::on_metal();
+    let mut shaders = if on_metal {
+        Shaders::gather(paths, threads, &metal::likely)
+    } else {
+        Shaders::gather(paths, threads, &|_| true)
+    };
+    if shaders.pack.is_none() && on_metal {
+        shaders = Shaders::gather(paths, threads, &|_| true);
+    }
+    let Some((pack_path, pack)) = shaders.pack.take() else {
+        anyhow::ensure!(!on_metal, "no shader pack among the files: nothing to pre-build");
         println!("pipelines    no shader pack among the files: nothing to pre-build");
         return Ok(());
     };
@@ -64,33 +63,28 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
     let graphics: Vec<shaderpack::Graphics> = pack.graphics().collect();
     let compute: Vec<shaderpack::Compute> = pack.compute().collect();
 
-    // Every container by the hash instructions its native program starts
-    // with, which the pack's programs start with too.
-    let sources: Vec<Vec<Source>> = files.iter().map(|(_, d)| sources(d)).collect();
-    let programs: Mutex<HashMap<[u8; 24], Found>> = Mutex::new(HashMap::new());
-    for (f, list) in sources.iter().enumerate() {
-        let next = AtomicUsize::new(0);
-        std::thread::scope(|s| {
-            for _ in 0..threads.min(list.len()) {
-                s.spawn(|| {
-                    loop {
-                        let i = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(source) = list.get(i) else { break };
-                        let Some(bytes) = source.bytes() else {
-                            continue;
-                        };
-                        for (id, stage) in program_ids(&bytes) {
-                            lock(&programs).entry(id).or_insert((f, i, stage));
-                        }
-                    }
-                });
+    let mut named = Named::find(&pack, &shaders.states);
+    // mac: a Metal pipeline is made of its programs, targets, blending and
+    // inputs; the raster and depth-stencil states are set beside it. So a
+    // record whose own are not named is made with usual ones: the run finds
+    // it in the archive all the same, though its key is another. (As Florida
+    // Driving Sim 1.5.1's `stream_for_metal`, GPL-3.0.)
+    // Its key is another than the run's, so the player's list does not know
+    // it: these are counted. And `VICTORY_WIRE_OVERLAY` asks the raster
+    // state for conservative raster, which the usual one has off: that form
+    // of such a record is left to the run.
+    let mut usual: HashSet<usize> = HashSet::new();
+    if on_metal && std::env::var_os("VICTORY_PREBUILD_KEYS").is_none() {
+        for (i, g) in graphics.iter().enumerate() {
+            if !named.depth.contains_key(&g.depth_stencil_hash) || !named.raster.contains_key(&g.rasterizer_hash) {
+                usual.insert(i);
             }
-        });
+        }
+        for g in &graphics {
+            named.depth.entry(g.depth_stencil_hash).or_insert(metal::USUAL_DEPTH);
+            named.raster.entry(g.rasterizer_hash).or_insert(metal::USUAL_RASTER);
+        }
     }
-    let programs = programs.into_inner().unwrap_or_else(|e| e.into_inner());
-    let databases: Vec<sgd5::Database> =
-        files.iter().flat_map(|(_, d)| sgd5::databases(d)).collect();
-    let named = Named::find(&pack, &databases);
     eprintln!(
         "{}: shader pack, {} graphics and {} compute pipelines; states named: {} depth-stencil, {} rasteriser, {} blend",
         pack_path.display(),
@@ -101,19 +95,14 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
         named.blend.len(),
     );
 
-    let container = |code: &[u8]| -> Option<(Vec<u8>, HwStage)> {
-        let &(f, i, stage) = programs.get(&shaderpack::program_id(code)?)?;
-        let bytes = sources[f][i].bytes()?;
-        // As the title passes it: the container's own size.
-        let size = u32::from_le_bytes(bytes.get(0x18..0x1c)?.try_into().ok()?) as usize;
-        Some((bytes.get(..size)?.to_vec(), stage))
-    };
+    let container = |code: &[u8], hash: Option<u64>, stages: &[HwStage]| shaders.container(code, hash, stages);
     // A job's pipeline, or why it has none.
     let prepare = |job: Job| -> Result<Prebuild, String> {
         let g = match job {
             Job::Graphics(i) => &graphics[i],
             Job::Compute(i) => {
-                let (cs, _) = container(compute[i].stage.program).ok_or("shader not found")?;
+                let c = &compute[i];
+                let (cs, _) = container(c.stage.program, Some(c.shader_hash), &[HwStage::Cs]).ok_or("shader not found")?;
                 return Ok(Prebuild::compute(&cs));
             }
         };
@@ -123,10 +112,10 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
         }
         let (first, stage) = vs
             .or(gs)
-            .and_then(|s| container(s.program))
+            .and_then(|s| container(s.program, Some(g.shader_hash), &[HwStage::Vs, HwStage::Ms]))
             .ok_or("shader not found")?;
         let pixel = match ps {
-            Some(ps) => Some(container(ps.program).ok_or("shader not found")?.0),
+            Some(ps) => Some(container(ps.program, None, &[HwStage::Ps]).ok_or("shader not found")?.0),
             None => None,
         };
         let mesh = match stage {
@@ -150,21 +139,22 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
 
     // A job's shaders as a run names them (diagnostics).
     let shaders_of = |job: Job| {
-        let stages: Vec<(&str, &[u8])> = match job {
-            Job::Compute(i) => vec![("compute", compute[i].stage.program)],
+        let stages: Vec<(&str, &[u8], Option<u64>, HwStage)> = match job {
+            Job::Compute(i) => vec![("compute", compute[i].stage.program, Some(compute[i].shader_hash), HwStage::Cs)],
             Job::Graphics(i) => {
                 let [ps, vs, gs, ..] = graphics[i].stages;
+                let hash = Some(graphics[i].shader_hash);
                 let first = vs
-                    .map(|s| ("vertex", s.program))
-                    .or(gs.map(|s| ("mesh", s.program)));
+                    .map(|s| ("vertex", s.program, hash, HwStage::Vs))
+                    .or(gs.map(|s| ("mesh", s.program, hash, HwStage::Ms)));
                 first
                     .into_iter()
-                    .chain(ps.map(|s| ("pixel", s.program)))
+                    .chain(ps.map(|s| ("pixel", s.program, None, HwStage::Ps)))
                     .collect()
             }
         };
         let names: Vec<String> = (stages.iter())
-            .map(|(stage, code)| match container(code) {
+            .map(|&(stage, code, hash, kind)| match container(code, hash, &[kind]) {
                 Some((c, _)) => format!("{stage} {}", &blake3::hash(&c).to_hex()[..16]),
                 None => format!("{stage} ?"),
             })
@@ -193,6 +183,11 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
         for ((kind, source), n) in by {
             println!("  {kind:<14} {source:<12} {n:>6} records");
         }
+    }
+    if on_metal && keys_only.is_none() {
+        return metal::run(&pack_path, &jobs, threads, started, prepare, |job| {
+            matches!(job, Job::Graphics(i) if usual.contains(&i))
+        });
     }
     let skipped: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
     let skip = |why: String| *lock(&skipped).entry(why).or_default() += 1;
@@ -242,7 +237,7 @@ pub fn run(paths: &[PathBuf], threads: usize) -> Result<()> {
             })
             .collect();
         let (n, what) = (todo.len(), "pipelines to make");
-        crate::translate::report(pack_path, n, what, &next, started, &workers, || {
+        crate::translate::report(&pack_path, n, what, &next, started, &workers, || {
             let (made, loaded) = counts();
             format!("; {made} made, {loaded} found in the library")
         });
@@ -273,21 +268,4 @@ fn each(jobs: &[Job], threads: usize, f: impl Fn(Job) + Sync) {
             });
         }
     });
-}
-
-/// The hash instructions each native program of a container starts with.
-fn program_ids(bytes: &[u8]) -> Vec<([u8; 24], HwStage)> {
-    let Ok(c) = Container::parse(bytes) else {
-        return Vec::new();
-    };
-    let Some(part) = c.part(FourCC::DXIL).or(c.part(FourCC::ACCC)) else {
-        return Vec::new();
-    };
-    native_programs(part.data)
-        .map(|programs| {
-            (programs.iter())
-                .filter_map(|p| Some((shaderpack::program_id(&p.code)?, p.stage)))
-                .collect()
-        })
-        .unwrap_or_default()
 }

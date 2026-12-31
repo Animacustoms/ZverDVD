@@ -19,6 +19,26 @@ final class SetupTests: XCTestCase {
         }
     }
 
+    /// A toolkit the script would not have is not taken again by itself from where it lies; the page says what is wrong with it.
+    /// (Its file is none, and nothing is looked into: what is known of it is remembered.)
+    @MainActor
+    func testARefusedToolkitIsNotTakenAgain() async {
+        let setup = LauncherModel(snapshot: true).setup, kit = Toolkit(path: "/no/such/toolkit.dmg", kind: .ok, version: "4.0 beta 3")
+        for (word, kind) in [("toolkit_old", Toolkit.Kind.old), ("toolkit", .broken)] {
+            for building in [nil, BuildCheck(lacks: [], needs: 1, free: 2, hasToolkit: false)] {
+                setup.pretend(.engine, toolkit: kit, install: .failed(word), building: building)
+                XCTAssertTrue(setup.toolkitRefused)
+                setup.chooseAnotherToolkit()
+                XCTAssertTrue(setup.step == .toolkit && setup.install == .idle && setup.toolkit == nil && !setup.toolkitRefused)
+                XCTAssertEqual(setup.building, building != nil)
+                let known = await setup.inside(kit.path)
+                XCTAssertEqual(known, Toolkit(path: kit.path, kind: kind, version: kit.version))
+            }
+        }
+        setup.pretend(.engine, toolkit: kit, install: .failed("network"))
+        XCTAssertFalse(setup.toolkitRefused)
+    }
+
     /// The release has an engine for macOS 27 and newer: before it Setup is not offered, unless an engine is named by hand.
     func testBeforeMacOS27ThereIsNoSetup() {
         XCTAssertNil(SetupModel.address(named: nil, wine: Engine.Kind(macOS: 26)))
@@ -66,11 +86,19 @@ final class SetupTests: XCTestCase {
         let strings = Set(try XCTUnwrap(root?["strings"] as? [String: Any]).keys)
         var used = Set(SetupView.words.map { "setup.trouble." + $0 } + ["mac", "toolkit", "engine", "game"].map { "setup.step." + $0 })
         for stage in ["download", "check", "unpack", "apple", "start"] { used.formUnion(["setup.engine.now." + stage, "setup.engine.stage." + stage]) }
-        for file in ["SetupView", "Setup", "Model", "FoldersView"] {
+        for lack in BuildCheck.Lack.allCases { used.formUnion(["setup.build.lack." + lack.rawValue, "setup.build.do." + lack.rawValue]) }
+        used.formUnion((1...6).map { "setup.build.now.\($0)" } + SetupView.buildWords.map { "setup.build.trouble." + $0 })
+        used.formUnion(["runs.building", "runs.not_built", "runs.show", "runs.do.folder", "runs.do.exe", "runs.do.engine"])
+        for file in ["SetupView", "Setup", "Model", "FoldersView", "MainView", "BenchmarkRun"] {
             let text = try String(contentsOf: here.appendingPathComponent("../../Sources/ZverDVD/\(file).swift"), encoding: .utf8)
             for m in text.matches(of: #/"((?:setup|check)\.[a-z0-9_.]*[a-z0-9])"/#) { used.insert(String(m.1)) }
         }
         XCTAssertGreaterThan(used.count, 90)
         XCTAssertEqual(used.subtracting(strings), [])
+        // ZverDVD does it itself: no text sends a player to the script.
+        // (Not the keys: some begin with "setup.shaders".)
+        let texts = try XCTUnwrap(root?["strings"] as? [String: [String: Any]]).values.map { String(describing: $0) }
+        XCTAssertGreaterThan(texts.count, 90)
+        XCTAssertEqual(texts.filter { $0.contains("setup.sh") }, [])
     }
 }

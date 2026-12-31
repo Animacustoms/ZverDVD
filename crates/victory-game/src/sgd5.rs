@@ -55,10 +55,22 @@ pub struct Record<'a> {
 impl Record<'_> {
     /// The container, or `None` if the stream is corrupt.
     pub fn unpack(&self) -> Option<Vec<u8>> {
-        miniz_oxide::inflate::decompress_to_vec_with_limit(self.packed, self.unpacked_size)
-            .ok()
-            .filter(|out| out.len() == self.unpacked_size)
+        unpack(self.packed, self.unpacked_size)
     }
+
+    /// Where its packed bytes are in the file, how many, and the container's
+    /// size: [`unpack`] takes them.
+    pub fn packed(&self) -> (usize, usize, usize) {
+        (self.offset + 12, self.packed.len(), self.unpacked_size)
+    }
+}
+
+/// The container of `size` bytes that a record's `packed` bytes hold, or
+/// `None` if the stream is corrupt.
+pub fn unpack(packed: &[u8], size: usize) -> Option<Vec<u8>> {
+    miniz_oxide::inflate::decompress_to_vec_with_limit(packed, size)
+        .ok()
+        .filter(|out| out.len() == size)
 }
 
 /// A shader object.

@@ -52,6 +52,17 @@ pub fn run(
     }
     // A title that relaunched itself: the old process must be gone first.
     victory_hle::modules::lifecycle::wait_for_previous();
+    // mac: what was chosen in the menu over the game, ahead of whatever reads a switch.
+    if execute {
+        match victory_core::Config::load() {
+            Ok(cfg) => {
+                if let Some(line) = victory_hle::settings::load(&cfg.data_dir) {
+                    println!("menu           {line}");
+                }
+            }
+            Err(e) => tracing::warn!("no menu over the game: {e}"),
+        }
+    }
     // mac: the switches as this process reads them, one a line at the start
     // of the log: a switch a shortcut dropped or a launcher overrode shows
     // here, where the command that was typed says otherwise. Log only.
@@ -328,7 +339,7 @@ pub fn run(
     #[cfg(all(windows, feature = "mimalloc", not(feature = "diagnostics")))]
     if victory_gpu::memory_count_on() {
         println!("memory count   on (VICTORY_MEMORY_COUNT=1): {}", victory_alloc::line());
-        victory_gpu::memory_count_our_heap(victory_alloc::line, victory_alloc::large_line);
+        victory_gpu::memory_count_our_heap(victory_alloc::line, victory_alloc::large_line, victory_alloc::tiny_line);
     }
     // mac: `VICTORY_OWN_COPY=1`: the program's copies are its own functions.
     #[cfg(all(windows, feature = "mimalloc", not(feature = "diagnostics")))]
@@ -869,6 +880,13 @@ pub fn run(
     for line in unsafe { victory_hle::mouse::at_start(&hash, image.base(), image.info().size_of_image as usize, &cfg.data_dir) } {
         println!("mouse          {line}");
     }
+    // macOS port: the title's own first-person view (victory_hle::first_person,
+    // from WinMac); with the menu over the game, or `VICTORY_FIRST_PERSON=1`.
+    #[cfg(windows)]
+    // SAFETY: the image is mapped as its info says; no title thread runs yet.
+    if let Some(line) = unsafe { victory_hle::first_person::at_start(&hash, image.base(), image.info().size_of_image as usize) } {
+        println!("camera         {line}");
+    }
     // macOS port: the jobs of the title's pool noted, for whose work its main
     // thread waits for (victory_loader::pool_wait); log only, and only with
     // `VICTORY_POOL_WAIT=1`.
@@ -877,6 +895,50 @@ pub fn run(
         // SAFETY: the image is mapped as its info says; no title thread runs yet.
         let line = unsafe { victory_loader::pool_wait::at_start(&hash, image.base(), image.info().size_of_image) };
         println!("pool wait      {line}");
+    }
+    // macOS port: beside it, the jobs put into the pool's queue noted
+    // (`VICTORY_POOL_QUEUE=1`, log only).
+    #[cfg(windows)]
+    if victory_loader::pool_wait::wanted(std::env::var(victory_loader::pool_queue::SWITCH).ok().as_deref()) {
+        // SAFETY: as above.
+        let line = unsafe { victory_loader::pool_queue::at_start(&hash, image.base(), image.info().size_of_image) };
+        println!("pool queue     {line}");
+    }
+    // macOS port: more threads of that pool woken for what is queued
+    // (`VICTORY_POOL_WAKE=8|4|2`, off by default).
+    #[cfg(windows)]
+    {
+        let asked = std::env::var(victory_loader::pool_wake::SWITCH).ok();
+        // SAFETY: as above.
+        let line = unsafe { victory_loader::pool_wake::at_start(asked.as_deref(), &hash, image.base(), image.info().size_of_image) };
+        if let Some(line) = line {
+            println!("pool wake      {line}");
+        }
+    }
+    // macOS port: the title's scene gathered for rays nothing traces left
+    // out, or timed (`VICTORY_RAY_SCENE=sleep|measure`, off by default).
+    #[cfg(windows)]
+    {
+        let asked = std::env::var(victory_loader::ray_scene::SWITCH).ok();
+        let builder = std::env::var("VICTORY_BVH_BUILDER").ok();
+        // SAFETY: as above.
+        let line = unsafe {
+            victory_loader::ray_scene::at_start(asked.as_deref(), builder.as_deref(), &hash, image.base(), image.info().size_of_image)
+        };
+        if let Some(line) = line {
+            println!("ray scene      {line}");
+        }
+    }
+    // macOS port: the places the title's scripts ask it to load, noted
+    // (`VICTORY_AREA_WATCH=1`, log only).
+    #[cfg(windows)]
+    {
+        let asked = std::env::var(victory_loader::area_watch::SWITCH).ok();
+        // SAFETY: as above.
+        let line = unsafe { victory_loader::area_watch::at_start(asked.as_deref(), &hash, image.base(), image.info().size_of_image) };
+        if let Some(line) = line {
+            println!("areas          {line}");
+        }
     }
     let resolver = HleResolver::new(if strict {
         HostPolicy::none()

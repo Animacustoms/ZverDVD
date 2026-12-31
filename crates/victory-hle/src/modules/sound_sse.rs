@@ -11,6 +11,8 @@ use std::sync::OnceLock;
 /// Whether the switch is set; read, said and given to the XMA decoder once.
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
+    // (The first call may be on the title's mixer thread, and the log's clock and locks take its flushing: `floats::keep`.)
+    let _floats = super::apu::floats::keep();
     *ON.get_or_init(|| {
         let on = std::env::var("VICTORY_SOUND_SSE").is_ok_and(|v| v.trim() == "1") && victory_formats::xma::set_sse(true);
         if on {
@@ -20,7 +22,32 @@ pub(crate) fn on() -> bool {
     })
 }
 
-/// An Opus stream's decoder: the crate's, or with the switch the copy whose transform is written for SSE2.
+/// mac (`VICTORY_OPUS_LEAN=1`, off by default, only with `VICTORY_SOUND_SSE=1`): the copy of the Opus decoder clears and
+/// copies less and works on more numbers at once, for the same samples ([`crate::opus`]). Read and said once.
+fn lean() -> bool {
+    static LEAN: OnceLock<bool> = OnceLock::new();
+    let _floats = super::apu::floats::keep();
+    *LEAN.get_or_init(|| {
+        let asked = std::env::var("VICTORY_OPUS_LEAN").is_ok_and(|v| v.trim() == "1");
+        match (asked, on()) {
+            (true, true) => tracing::info!("VICTORY_OPUS_LEAN=1: Opus is decoded with fewer clears and copies, the same samples"),
+            (true, false) => tracing::warn!("VICTORY_OPUS_LEAN=1 does nothing without VICTORY_SOUND_SSE=1"),
+            _ => {}
+        }
+        asked && on()
+    })
+}
+
+/// The ways to decode Opus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    Crate,
+    Sse,
+    Lean,
+}
+
+/// An Opus stream's decoder: the crate's, or with the switches the copy whose transform is written for SSE2, or that
+/// copy doing less.
 pub(crate) enum Opus {
     Crate(opus_pure::OpusDecoder),
     Sse(Box<crate::opus::OpusDecoder>),
@@ -29,14 +56,18 @@ pub(crate) enum Opus {
 impl Opus {
     /// Of 48 kHz; none where the decoder refuses.
     pub(crate) fn new(channels: usize) -> Option<Opus> {
-        Self::which(on(), channels)
+        Self::which(if lean() { Way::Lean } else if on() { Way::Sse } else { Way::Crate }, channels)
     }
 
-    fn which(sse: bool, channels: usize) -> Option<Opus> {
-        if sse {
-            return crate::opus::OpusDecoder::new(48_000, channels).ok().map(|d| Opus::Sse(Box::new(d)));
+    pub(crate) fn which(way: Way, channels: usize) -> Option<Opus> {
+        if way == Way::Crate {
+            return opus_pure::OpusDecoder::new(48_000, channels).ok().map(Opus::Crate);
         }
-        opus_pure::OpusDecoder::new(48_000, channels).ok().map(Opus::Crate)
+        let mut decoder = Box::new(crate::opus::OpusDecoder::new(48_000, channels).ok()?);
+        if way == Way::Lean {
+            decoder.set_lean();
+        }
+        Some(Opus::Sse(decoder))
     }
 
     pub(crate) fn channels(&self) -> usize {
@@ -93,7 +124,7 @@ mod tests {
             for application in [Application::Audio, Application::Voip, Application::RestrictedLowDelay] {
                 for &frames in frames_of {
                     let mut encoder = OpusEncoder::new(48_000, channels, application).unwrap();
-                    let mut ways = [false, true].map(|sse| Opus::which(sse, channels).unwrap());
+                    let mut ways = [Way::Crate, Way::Sse].map(|way| Opus::which(way, channels).unwrap());
                     let mut out = [vec![0f32; 5_760 * channels], vec![0f32; 5_760 * channels]];
                     let mut packet = [0u8; 4_000];
                     for (at, piece) in pcm.chunks_exact(frames * channels).enumerate() {
