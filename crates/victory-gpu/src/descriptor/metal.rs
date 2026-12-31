@@ -5186,6 +5186,36 @@ fn unwritten(sampler: bool) -> Entry {
     e[usize::from(sampler)]
 }
 
+/// mac: `VICTORY_SHADOW_SLICE_ARRAY=1` (off by default; from HybridMac 1779c45, GPL-3.0-or-later): a 16-bit shadow map
+/// of one slice is written as an array of that slice ([`writable_twin`]).
+fn shadow_slice_array() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_SHADOW_SLICE_ARRAY");
+        if on {
+            tracing::info!("VICTORY_SHADOW_SLICE_ARRAY=1: 16-bit shadow maps of one slice are written as an array of it");
+        }
+        on
+    })
+}
+
+/// The Metal type of the view a program writes a depth texture's colour twin through, for a view of `dimension` and
+/// plane `plane`; `own` is the twin's own type, `console_format` the title's format.
+///
+/// mac (`array`, [`shadow_slice_array`]): the title copies its lamps' 16-bit shadow maps with a program for texture
+/// arrays (`CS_DepthCopy`) and names a flat view where the map has one slice. Apple's compiler makes other code for the
+/// two before family 10, and a write through the wrong one is lost there without a word: the lamp keeps the shadows of
+/// what the map held before.
+fn writable_twin(array: bool, dimension: u32, plane: usize, console_format: u32, own: u64) -> u64 {
+    match dimension {
+        // R16_TYPELESS and D16_UNORM.
+        4 if array && plane == 0 && matches!(console_format, 53 | 55) => 3,
+        2 | 4 => 2,
+        3 | 5 => 3,
+        _ => own,
+    }
+}
+
 /// The entry of a view Metal has nothing for (D3D12's null views, made
 /// with no resource, and views of textures not made): reads give 0 and
 /// writes are dropped, as through D3D12's null view of that dimension, the
@@ -5458,13 +5488,7 @@ fn texture_entry_of(
                 None => (0, 4, 0, 0, 1, 0),
             };
             let pt = twin.planes.get(plane)?;
-            let kind = match dimension {
-                2 => 2,
-                3 => 3,
-                4 => 2,
-                5 => 3,
-                _ => pt.kind,
-            };
+            let kind = writable_twin(shadow_slice_array(), dimension, plane, t.console_format, pt.kind);
             let level = level.min(pt.mips.saturating_sub(1));
             let max_slices = pt.depth_or_layers.max(1);
             let slice = slice.min(max_slices.saturating_sub(1));
