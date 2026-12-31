@@ -66,6 +66,7 @@ For whoever starts the game from Terminal, or wants to know what a mode sets. In
 | `VICTORY_METAL_INIT_PROBE_RAYS=1` | Zeroes the probe ray directions when ray activation is left out | in the profile | correctness |
 | `VICTORY_CONSERVATIVE_HIZ=1` | The depth pyramid's first level from minimum gathers, so no texel misses an occluder (from WinMac) | in the profile | correctness |
 | `VICTORY_AMBIENT_FLOOR=0.3`, `VICTORY_AMBIENT_SKY=0.36,0.05,0.4` | Ambient light estimate: no texel gets less than 0.3 of the stand-in light; the ambient follows the sky dome | in the profile | picture |
+| `VICTORY_AMBIENT_LAMPS=1` | With `VICTORY_AMBIENT_LAYERS=1`: a cell's light is of all its texels, each held to eight times the light around | in the profile | light from far lamps flickers about a third as much; GPU time the same |
 | `VICTORY_METAL_RR_FRAG_WAIT=3` | Half the render passes wait only before their fragment stage | in the profile | about 0 on average (GPU −4.3 ms by day, +1.1 and +3.2 ms by night) |
 | `VICTORY_SHADOW_TYPED_EVICT=120` | Every 120 frames, frees typed-view shadow buffers no slot uses | in the profile | check run: 1,321 of 1,415 freed |
 | `VICTORY_SHADOW_TYPED_REFILL=1` | A typed-view shadow found again is copied again from game memory | in the profile | on in the same check run |
