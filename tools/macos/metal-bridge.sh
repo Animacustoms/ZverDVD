@@ -3406,7 +3406,7 @@ struct fps_hud_uniform {
     float inv_target[4];
     float color[4];
     uint32_t count, fps_chars, pad0, pad1;
-    uint8_t chars[32];
+    uint8_t chars[64];
 };
 static NSString *const PRESENT_SOURCE = @
     "#include <metal_stdlib>\n"
@@ -3507,9 +3507,9 @@ static NSString *const PRESENT_SOURCE = @
     "    float4 inv_target;\n"
     "    float4 color;\n"
     "    uint count, fps_chars, pad0, pad1;\n"
-    "    uchar chars[32];\n"
+    "    uchar chars[64];\n"
     "};\n"
-    "constant uchar kHudGlyphs[20][7] = {\n"
+    "constant uchar kHudGlyphs[27][7] = {\n"
     "    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E},\n" // 0
     "    {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},\n" // 1
     "    {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F},\n" // 2
@@ -3530,6 +3530,13 @@ static NSString *const PRESENT_SOURCE = @
     "    {0x00,0x00,0x00,0x1F,0x00,0x00,0x00},\n" // 17: -
     "    {0x00,0x00,0x00,0x04,0x00,0x00,0x00},\n" // 18: dot sep
     "    {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F},\n" // 19: G
+    "    {0x11,0x11,0x11,0x1F,0x11,0x11,0x11},\n" // 20: H (mac, 20 to 26: the shader counter)
+    "    {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11},\n" // 21: A
+    "    {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E},\n" // 22: D
+    "    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F},\n" // 23: E
+    "    {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11},\n" // 24: R
+    "    {0x10,0x10,0x10,0x10,0x10,0x10,0x1F},\n" // 25: L
+    "    {0x1F,0x04,0x04,0x04,0x04,0x04,0x04},\n" // 26: T
     "};\n"
     "static inline bool hud_hit(int2 gp, constant FpsHud &h, thread uint &ci_out) {\n"
     "    if (gp.x < 0 || gp.y < 0 || gp.y >= 7) return false;\n"
@@ -3537,7 +3544,7 @@ static NSString *const PRESENT_SOURCE = @
     "    uint gx = uint(gp.x) % 6u;\n"
     "    if (ci >= h.count || gx >= 5u) return false;\n"
     "    uchar g = h.chars[ci];\n"
-    "    if (g >= 20u) return false;\n"
+    "    if (g >= 27u) return false;\n"
     "    ci_out = ci;\n"
     "    return ((kHudGlyphs[g][gp.y] >> (4u - gx)) & 1u) != 0u;\n"
     "}\n"
@@ -3611,12 +3618,30 @@ static uint8_t hud_char_code(char ch)
     case '-': return 17;
     case '|': return 18;
     case 'G': return 19;
+    case 'H': return 20;
+    case 'A': return 21;
+    case 'D': return 22;
+    case 'E': return 23;
+    case 'R': return 24;
+    case 'L': return 25;
+    case 'T': return 26;
     default:  return 11;
     }
 }
 
 static int fg_on(void);
 static double fg_real_fps(void);
+// (mac) The title's pipelines made and still to be made, told by the program when either changes (`make_pipeline`,
+// kind 0xA00). They stand in the counter while any is left, and for 2 s after the last. VICTORY_SHADER_COUNTER=0: never.
+static _Atomic u64 hud_waiting, hud_made, hud_waited_at;
+static int hud_shaders(char *to, size_t room, u64 now)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("VICTORY_SHADER_COUNTER"); on = !e || strcmp(e, "0") != 0; }
+    const u64 left = atomic_load(&hud_waiting), at = atomic_load(&hud_waited_at);
+    if (!on || !at || (!left && now - at > 2000000000ull)) return 0;
+    return snprintf(to, room, " | SHADERS %llu | LEFT %llu", atomic_load(&hud_made) % 1000000, left > 999999 ? 999999ull : left);
+}
 static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float target_h)
 {
     static u64 ts[64];
@@ -3648,7 +3673,7 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float targ
         }
     }
 
-    char buf[32];
+    char buf[64];
     int fps_len = 8;
     if (disp_fps >= 0.0) {
         double f = disp_fps > 999.9 ? 999.9 : disp_fps;
@@ -3658,10 +3683,11 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float targ
     } else {
         snprintf(buf, sizeof(buf), "--.- FPS | --.- ms");
     }
+    hud_shaders(buf + strlen(buf), sizeof(buf) - strlen(buf), now);
 
     memset(hud, 0, sizeof(*hud));
     uint32_t len = (uint32_t)strlen(buf);
-    if (len > 32) len = 32;
+    if (len > 64) len = 64;
     for (uint32_t i = 0; i < len; i++) hud->chars[i] = hud_char_code(buf[i]);
     hud->count = len;
     hud->fps_chars = (uint32_t)fps_len;
@@ -8946,6 +8972,12 @@ static NTSTATUS make_pipeline(void *p)
         a->ok = 1;
         return 0;
     }
+    if (a->kind == 0xA00) { // (mac) the pipelines still to be made and made (`hud_shaders`; `threads_x`, `threads_y`)
+        if (atomic_exchange(&hud_waiting, a->threads_x) || a->threads_x) atomic_store(&hud_waited_at, now_ns());
+        atomic_store(&hud_made, a->threads_y);
+        a->ok = 1;
+        return 0;
+    }
     if (a->kind == 0x600) { // its dispatches are left out (VICTORY_METAL_SKIP_DISPATCH)
         skip_add(a->handle);
         a->ok = 1;
@@ -10958,6 +10990,27 @@ static int ambient_layers(void)
     return on;
 }
 
+// VICTORY_AMBIENT_LAMPS=1 or <limit> (off by default; only with VICTORY_AMBIENT_LAYERS): a cell takes its light from
+// all its texels (10 x 10 places, each the mean of the texels it stands for), not from 25 of its 100, and a texel counts for
+// no more than eight times the slow mean of the light around, at least <limit> (1: 4) and at most 20 (by day the 20 it was),
+// by its brightest colour, not by its luma alone. A lamp far off is a texel or two of the title's
+// half-size light and hundreds of times brighter than what is around it: with 25 points it was hit in one frame and missed
+// in the next, and what it lights came and went, mostly red, for red has little luma (a traffic light held to a luma of 20
+// lent its cell five times a white lamp's light). The placing notes for each of the 100 whether its texels of depth
+// are all near, all far, or neither (two bits each, in the seven numbers behind the cell's places).
+static float ambient_lamps(void)
+{
+    static float limit = -1;
+    if (limit < 0) {
+        const char *v = getenv("VICTORY_AMBIENT_LAMPS");
+        float asked = v ? strtof(v, NULL) : 0;
+        limit = !ambient_layers() || !(asked > 0) ? 0 : asked == 1 ? 4 : asked > 64 ? 64 : asked;
+        if (limit > 0) fprintf(stderr, "victory_metal: VICTORY_AMBIENT_LAMPS: a cell's light is of all its texels, each held to eight times the light around, from %g to 20\n", limit);
+        else if (asked > 0) fprintf(stderr, "victory_metal: VICTORY_AMBIENT_LAMPS: NOT applied: it needs VICTORY_AMBIENT_LAYERS\n");
+    }
+    return limit;
+}
+
 // VICTORY_AMBIENT_POINTS=1 (off by default; the Metal passes alone: AMBIENT_POINTS in AMBIENT_SOURCE): the points the
 // light is worked out at (160 x 90, one to 8 x 8 texels of 1280 x 720) take the depth of what is near in their tile and of
 // what is far in it, by turns like the fields of a chessboard, wherever the two are more than a tenth apart and the tile is
@@ -11038,6 +11091,37 @@ static const char *AMBIENT_SOURCE =
     "    float4 parts = cells[next + 2u];\n"
     "    float3 all = float3(0.0f), front = float3(0.0f), back = float3(0.0f), front_part = float3(0.0f), back_part = float3(0.0f);\n"
     "    float front_n = 0.0f, back_n = 0.0f, near_n = 0.0f;\n"
+    "#ifdef AMBIENT_LAMPS\n"
+    "    device const uint *bits = reinterpret_cast<device const uint *>(cells + next + 2u);\n"
+    "    uint2 light_size = uint2(s.width, s.height);\n"
+    "    float4 around = cells[CELLS];\n"
+    "    float hold = around.w > 0.0f ? clamp(8.0f * luma(around.xyz), float(AMBIENT_LAMPS), 20.0f) : 20.0f;\n"
+    "    for (uint k = 0; k < 100u; k++) {\n"
+    "        uint2 place = at * 10u + uint2(k % 10u, k / 10u);\n"
+    "        uint2 p0 = min(place * light_size / (uint2(GX, GY) * 10u), light_size - 1u);\n"
+    "        uint2 p1 = min(max((place + 1u) * light_size / (uint2(GX, GY) * 10u), p0 + 1u), p0 + 4u);\n"
+    "        float3 c = float3(0.0f);\n"
+    "        for (uint y = p0.y; y < p1.y; y++)\n"
+    "            for (uint x = p0.x; x < p1.x; x++) {\n"
+    "                float3 one = radiance.read(uint2(x, y)).xyz;\n"
+    "                bool sane = one.x >= 0.0f && one.y >= 0.0f && one.z >= 0.0f && one.x < 65100.0f && one.y < 65100.0f && one.z < 65100.0f;\n"
+    "                if (!sane) one = float3(0.0f);\n"
+    "                float peak = max(luma(one), 0.5f * max(one.x, max(one.y, one.z)));\n"
+    "                c += one / max(1.0f, peak / hold);\n"
+    "            }\n"
+    "        c /= float((p1.x - p0.x) * (p1.y - p0.y));\n"
+    "        uint i = k < 64u ? k / 16u : 5u + (k - 64u) / 16u;\n"
+    "        uint n = own ? ((bits[i] >> (2u * (k % 16u))) & 3u) * 2u : 4u;\n"
+    "        float part = float(n) / 4.0f;\n"
+    "        all += c;\n"
+    "        if (n == 4u) { front += c; front_n += 1.0f; }\n"
+    "        if (n == 0u) { back += c; back_n += 1.0f; }\n"
+    "        front_part += part * c; back_part += (1.0f - part) * c; near_n += part;\n"
+    "    }\n"
+    "    all /= 100.0f;\n"
+    "    const float points_n = 100.0f;\n"
+    "#else\n"
+    "    const float points_n = 25.0f;\n"
     "    for (uint k = 0; k < 25u; k++) {\n"
     "        uint2 p = uint2((float2(at) + (float2(k % 5u, k / 5u) + 0.5f) / 5.0f) * float2(s.width, s.height) / float2(GX, GY));\n"
     "        p = min(p, uint2(s.width - 1, s.height - 1));\n"
@@ -11053,13 +11137,14 @@ static const char *AMBIENT_SOURCE =
     "        front_part += part * c; back_part += (1.0f - part) * c; near_n += part;\n"
     "    }\n"
     "    all /= 25.0f;\n"
+    "#endif\n"
     // A point of the title's half-size light is the mean of four texels: at an edge it is of neither layer. So a layer's
     // light is that of the points all its own; one without any goes to the other, unless neither has one.
     "    float front_share = own ? cells[next].w : 1.0f, back_share = own ? cells[next + 1u].w : 0.0f;\n"
     "    if (front_n > 0.0f && back_n == 0.0f) { front_share = 1.0f; back_share = 0.0f; }\n"
     "    if (back_n > 0.0f && front_n == 0.0f) { front_share = 0.0f; back_share = 1.0f; }\n"
     "    front = front_n > 0.0f ? front / front_n : front_part / max(near_n, 0.25f);\n"
-    "    back = back_n > 0.0f ? back / back_n : back_part / max(25.0f - near_n, 0.25f);\n"
+    "    back = back_n > 0.0f ? back / back_n : back_part / max(points_n - near_n, 0.25f);\n"
     "    float3 front_at = cells[next].xyz, back_at = cells[next + 1u].xyz;\n"
     // (No depth of this frame: one layer, with a weight below 0, that the next placing places as without the switch.)
     "    cells[cell] = float4(front, front_share);\n"
@@ -11167,6 +11252,40 @@ static const char *AMBIENT_SOURCE =
     // The title's light is of half the size, each of its points the mean of four texels: these.
     "    uint2 half_size = (uint2(s.width, s.height) + 1u) / 2u;\n"
     "    float lo = 1000.0f, hi = 0.0f;\n"
+    "#ifdef AMBIENT_LAMPS\n"
+    "    uint bits[7] = {0u, 0u, 0u, 0u, 0u, 0u, 0u};\n"
+    // (Every texel of depth of the cell: the same texels of light that the keeping gives the place.)
+    "    uint2 q0 = min(at * half_size / uint2(GX, GY), half_size - 1u), q1 = min(max((at + 1u) * half_size / uint2(GX, GY), q0 + 1u), q0 + 40u);\n"
+    "    for (uint y = q0.y * 2u; y < q1.y * 2u; y++)\n"
+    "        for (uint x = q0.x * 2u; x < q1.x * 2u; x++) {\n"
+    "            float z = seen(depth, int2(int(x), int(y)), size, s.near_z, s.tan_y).z;\n"
+    "            lo = min(lo, z); hi = max(hi, z);\n"
+    "        }\n"
+    "    float cut = hi > 1.1f * lo ? sqrt(lo * hi) : hi;\n"
+    "    float3 front_at = float3(0.0f), back_at = float3(0.0f);\n"
+    "    float front_n = 0.0f, whole_n = 0.0f;\n"
+    "    for (uint k = 0; k < 100u; k++) {\n"
+    "        uint2 place = at * 10u + uint2(k % 10u, k / 10u);\n"
+    "        uint2 p0 = min(place * half_size / (uint2(GX, GY) * 10u), half_size - 1u);\n"
+    "        uint2 p1 = min(max((place + 1u) * half_size / (uint2(GX, GY) * 10u), p0 + 1u), p0 + 4u);\n"
+    "        float near_ones = 0.0f, ones = float((p1.x - p0.x) * (p1.y - p0.y) * 4u);\n"
+    "        for (uint y = p0.y * 2u; y < p1.y * 2u; y++)\n"
+    "            for (uint x = p0.x * 2u; x < p1.x * 2u; x++) {\n"
+    "                float3 there = seen(depth, int2(int(x), int(y)), size, s.near_z, s.tan_y);\n"
+    "                float n = there.z <= cut ? 1.0f : 0.0f;\n"
+    "                front_at += n * there; back_at += (1.0f - n) * there; near_ones += n;\n"
+    "            }\n"
+    "        front_n += near_ones; whole_n += ones;\n"
+    "        uint state = near_ones == ones ? 2u : near_ones == 0.0f ? 0u : 1u;\n"
+    "        bits[k / 16u] |= state << (2u * (k % 16u));\n"
+    "    }\n"
+    "    float back_n = whole_n - front_n;\n"
+    "    cells[next] = float4(front_at / max(front_n, 1.0f), front_n / whole_n);\n"
+    "    cells[next + 1u] = float4(back_at / max(back_n, 1.0f), back_n / whole_n);\n"
+    "    device uint *kept = reinterpret_cast<device uint *>(cells + next + 2u);\n"
+    "    cells[next + 3u].x = float(s.slices);\n"
+    "    for (uint i = 0; i < 7u; i++) kept[i < 4u ? i : i + 1u] = bits[i];\n"
+    "#else\n"
     "    for (uint i = 0; i < 100u; i++) {\n"
     "        uint k = i / 4u;\n"
     "        uint2 p = min(uint2((float2(at) + (float2(k % 5u, k / 5u) + 0.5f) / 5.0f) * float2(half_size) / float2(GX, GY)), half_size - 1u);\n"
@@ -11190,6 +11309,7 @@ static const char *AMBIENT_SOURCE =
     "    cells[next + 1u] = float4(back_at / max(back_n, 1.0f), back_n / 100.0f);\n"
     "    cells[next + 2u] = parts;\n"
     "    cells[next + 3u] = float4(float(s.slices), 0.0f, 0.0f, 0.0f);\n"
+    "#endif\n"
     "    if (cells[CELLS + 1u + cell].w < 0.0f) {\n"
     "        float3 p = seen(depth, int2((float2(at) + 0.5f) * size / float2(GX, GY)), size, s.near_z, s.tan_y);\n"
     "        cells[CELLS + 1u + cell] = float4(p, p.z * p.z);\n"
@@ -11791,6 +11911,11 @@ static id<MTLComputePipelineState> ambient_pipeline(u64 pass)
             co.preprocessorMacros = @{@"AMBIENT_RECIP": @((opt & AO_RECIP) ? 1 : 0), @"AMBIENT_SHADE": @((opt & AO_SHADE) ? 1 : 0),
                                       @"AMBIENT_UNROLL": @((opt & AO_UNROLL) ? 1 : 0), @"AMBIENT_KEEP_CELL": @(ambient_keep_cell()),
                                       @"AMBIENT_LAYERS": @(ambient_layers())};
+            if (ambient_lamps() > 0) {
+                NSMutableDictionary *more = [co.preprocessorMacros mutableCopy];
+                more[@"AMBIENT_LAMPS"] = @(ambient_lamps());
+                co.preprocessorMacros = more;
+            }
         }
         id<MTLLibrary> l = [device newLibraryWithSource:[NSString stringWithUTF8String:AMBIENT_SOURCE] options:co error:&e];
         if (!l) fprintf(stderr, "victory_metal: ambient library failed: %s\n", e.localizedDescription.UTF8String ?: "?");

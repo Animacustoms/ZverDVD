@@ -1158,6 +1158,13 @@ impl Metal {
         if crate::live::pending() || crate::overlay_picture::pending() {
             self.menu();
         }
+        // (mac) the counter in the picture says how many pipelines are made and still to be made: told when either changes.
+        static TOLD: AtomicU64 = AtomicU64::new(0);
+        let (waiting, made) = (crate::pipeline::making(), crate::pipeline::metal::made().iter().sum::<u64>());
+        let both = waiting << 32 | made;
+        if TOLD.swap(both, Ordering::Relaxed) != both {
+            let _ = self.pipeline_of_kind(0xA00, &[], 0, [waiting, made, 0]);
+        }
         let mut args = PresentArgs { frame, refit: u64::from(refit), texture, overlay, pq: u64::from(pq), ..Default::default() };
         let presenting = Instant::now();
         // SAFETY: the entry's struct.

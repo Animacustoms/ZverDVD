@@ -558,6 +558,8 @@ mod tests {
             depth: 0,
             wire: None,
             drops: None,
+            variant_src: None,
+            variants: Default::default(),
             raster: Default::default(),
             layout,
             stages: vec![(shader, Visibility::All)],

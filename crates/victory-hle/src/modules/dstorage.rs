@@ -524,6 +524,8 @@ struct Lanes {
     /// running them.
     done: (u64, u64, std::time::Duration),
     refused: u64,
+    /// mac: workers (no burst ones) that sleep on `Scheduler::work`.
+    asleep: usize,
     /// BCPack bytes written and time spent on them.
     bcpack: (u64, std::time::Duration),
     /// Requests into physical pages.
@@ -863,6 +865,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     lane_now: [0; 3],
                     done: Default::default(),
                     refused: 0,
+                    asleep: 0,
                     bcpack: Default::default(),
                     pages: 0,
                     since: None,
@@ -963,17 +966,24 @@ fn work(scheduler: &'static Scheduler, pile: Option<usize>) {
         }
         let idle = pile.is_some_and(|pile| lanes.lanes.values().map(|l| l.reads.len()).sum::<usize>() < pile);
         let Some(job) = (if idle { None } else { lanes.start() }) else {
+            lanes.asleep += usize::from(pile.is_none());
             lanes = scheduler
                 .work
                 .wait(lanes)
                 .unwrap_or_else(|e| e.into_inner());
+            lanes.asleep -= usize::from(pile.is_none());
             woken = true;
             continue;
         };
         if let Some(by_half) = lanes.by_half.as_deref_mut() {
             by_half.taken(job.seq, std::mem::take(&mut woken), std::time::Instant::now());
         }
+        // mac (HybridMac bc88d69): the thread that submitted may have lost its core before it had woken all of them ([`submit`]).
+        let another = lanes.wants_another();
         drop(lanes);
+        if another {
+            scheduler.work.notify_one();
+        }
         let before = if by_halves { victory_gpu::metal_thread_cpu_ns() } else { None };
         let started = std::time::Instant::now();
         // `VICTORY_MIPS_ON_CARD`: a mip handle is no memory to write; a request
@@ -1294,6 +1304,11 @@ impl Lanes {
 
     /// Moves a queue's enqueued commands to the workers (the title's
     /// Submit).
+    /// mac: whether a worker sleeps while something is left to read.
+    fn wants_another(&self) -> bool {
+        self.asleep > 0 && self.lanes.values().any(|l| !l.reads.is_empty())
+    }
+
     fn submit(&mut self, id: u64) {
         self.submit_as(id, true);
     }
@@ -1807,6 +1822,9 @@ fn queue(this: QueueRef, command: Command) {
             (command, lanes)
         }
     };
+    // mac: whether what the queue held was submitted since the last sleep here; the lock is given back to wake the
+    // workers ([`submit`]), so the queue is looked at again before this thread sleeps.
+    let mut sent = false;
     loop {
         let Some(lane) = lanes.lanes.get(&id).filter(|l| !l.closed) else {
             drop(lanes);
@@ -1818,14 +1836,18 @@ fn queue(this: QueueRef, command: Command) {
         }
         // Full with reads held for a Submit the title cannot make while it
         // waits here: they go now, page lists as they are.
-        if !lane.held.is_empty() {
+        if !sent && !lane.held.is_empty() {
             static WARNED: AtomicBool = AtomicBool::new(false);
             if !WARNED.swap(true, Ordering::Relaxed) {
                 tracing::warn!("dstorage: a full queue's reads into physical pages start before the title's Submit");
             }
             lanes.submit(id);
+            drop(lanes);
             scheduler.work.notify_all();
-        } else if !lane.auto_submit && !lane.unsubmitted.is_empty() {
+            lanes = scheduler.lock();
+            sent = true;
+            continue;
+        } else if !sent && !lane.auto_submit && !lane.unsubmitted.is_empty() {
             // mac: full of requests that wait for a Submit the title cannot
             // make while it waits here (`VICTORY_DSTORAGE_OPTIONS`).
             static WARNED: AtomicBool = AtomicBool::new(false);
@@ -1833,8 +1855,13 @@ fn queue(this: QueueRef, command: Command) {
                 tracing::warn!("dstorage: a full queue with auto-submit disabled submitted before the title's Submit");
             }
             lanes.submit(id);
+            drop(lanes);
             scheduler.work.notify_all();
+            lanes = scheduler.lock();
+            sent = true;
+            continue;
         }
+        sent = false;
         let since = timed.as_ref().map(|_| std::time::Instant::now());
         lanes = scheduler
             .finished
@@ -1852,14 +1879,15 @@ fn queue(this: QueueRef, command: Command) {
     lane.mirror();
     if lane.auto_submit && lane.unsubmitted.len() >= (lane.capacity / 2).max(1) {
         let capacity = lane.capacity;
-        submit_itself(scheduler, &mut lanes, id, capacity);
+        submit_itself(&mut lanes, id, capacity);
+        drop(lanes); // as in `submit`
+        scheduler.work.notify_all();
     }
 }
 
-/// A queue half full submits itself (the scheduler's lock is held).
-fn submit_itself(scheduler: &Scheduler, lanes: &mut Lanes, id: u64, capacity: usize) {
+/// A queue half full submits itself (the scheduler's lock is held; the caller wakes the workers once it is not).
+fn submit_itself(lanes: &mut Lanes, id: u64, capacity: usize) {
     lanes.submit_as(id, false);
-    scheduler.work.notify_all();
     let held = lanes.lanes.get(&id).map_or(0, |l| l.held.len());
     let n = AUTO_SUBMITS.fetch_add(1, Ordering::Relaxed) + 1;
     if n.is_power_of_two() {
@@ -1929,7 +1957,10 @@ fn staged<'a>(
     }
     lane.unsubmitted.push(command);
     let capacity = lane.capacity;
-    submit_itself(scheduler, &mut lanes, id, capacity);
+    submit_itself(&mut lanes, id, capacity);
+    drop(lanes); // as in `submit`
+    drop(commands);
+    scheduler.work.notify_all();
     None
 }
 
@@ -1961,11 +1992,16 @@ extern "system" fn submit(this: QueueRef) {
     tracing::debug!(commands = pending, "dstorage: submit");
     let before = lanes.overtaken[0];
     lanes.submit(id);
+    let ([submits, reads, statuses], ordered) = (lanes.overtaken, lanes.ordered);
+    // mac (HybridMac bc88d69, GPL-3.0-or-later): the locks go back first. A worker that wakes takes the core of the thread
+    // that woke it where all are busy and that thread is of a lower priority; that one then kept the lock, and all loading
+    // waited until it had a core again.
+    drop(lanes);
+    drop(commands);
     scheduler.work.notify_all();
-    let [submits, reads, statuses] = lanes.overtaken;
     if submits != before && submits.is_power_of_two() {
-        let order = if lanes.ordered { "1" } else { "off" };
-        let place = if lanes.ordered { "they keep their enqueue order" } else { "they go behind the later reads" };
+        let order = if ordered { "1" } else { "off" };
+        let place = if ordered { "they keep their enqueue order" } else { "they go behind the later reads" };
         tracing::info!(
             "dstorage: {submits} Submits released held commands after later reads: reads reordered {reads}, \
              statuses matched {statuses} (VICTORY_DSTORAGE_ORDER={order}: {place})"
@@ -3092,6 +3128,7 @@ mod tests {
             lane_now: [0; 3],
             done: Default::default(),
             refused: 0,
+            asleep: 0,
             bcpack: Default::default(),
             pages: 0,
             since: None,

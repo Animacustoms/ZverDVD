@@ -830,7 +830,14 @@ pub unsafe fn apply_asked(base: usize, size: usize, series_s: bool) {
     }
     // mac: a 3840x2160 output ([`for_4k`]).
     let four_k = for_4k(output, std::env::var("VICTORY_OUTPUT_4K").ok().as_deref());
-    if four_k && series_s {
+    // mac: a Series S's heap for render targets is also too small for a render above 1280x720 at a smaller output (the
+    // same `int3`; 1600x900 and 1920x1080 for 1920x1080 stopped so): the same places are written for one.
+    let large = std::env::var("VICTORY_OUTPUT_4K").ok().is_none_or(|v| v.trim() != "0")
+        && asked_ffx_scale(output).is_some_and(|s| {
+            let (w, h) = render_size(output.unwrap_or(SETTINGS_OUTPUT), s);
+            w * h > 1280 * 720
+        });
+    if (four_k || large) && series_s {
         // SAFETY: the caller's promise; read only where the row lies in the image.
         let series_x = unsafe {
             (matches(base, size, &TARGET_HEAP_X) == Patched::Done)
@@ -838,7 +845,8 @@ pub unsafe fn apply_asked(base: usize, size: usize, series_s: bool) {
                 .and_then(|b| TARGET_HEAP_X.read(b))
         };
         match series_x {
-            Some(bytes) => asked.push((series_s_4k(bytes), format!("for a 3840x2160 output, the heap {} MiB", bytes >> 20))),
+            // (A smaller output keeps its back buffers' pool, and wrote its check above.)
+            Some(bytes) => asked.push((series_s_4k(bytes).into_iter().take(if four_k { 4 } else { 2 }).collect(), format!("for a {}, the heap {} MiB", if four_k { "3840x2160 output" } else { "render above 1280x720" }, bytes >> 20))),
             None => {
                 let line = "resolution: Series X's heap size is not where it is expected (another build?): nothing is written for a 3840x2160 output on Series S, and the title may stop at its start";
                 tracing::warn!("{line}");

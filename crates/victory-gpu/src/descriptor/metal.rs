@@ -5186,6 +5186,36 @@ fn unwritten(sampler: bool) -> Entry {
     e[usize::from(sampler)]
 }
 
+/// mac: `VICTORY_SHADOW_SLICE_ARRAY=1` (off by default; from HybridMac 1779c45, GPL-3.0-or-later): a 16-bit shadow map
+/// of one slice is written as an array of that slice ([`writable_twin`]).
+fn shadow_slice_array() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_SHADOW_SLICE_ARRAY");
+        if on {
+            tracing::info!("VICTORY_SHADOW_SLICE_ARRAY=1: 16-bit shadow maps of one slice are written as an array of it");
+        }
+        on
+    })
+}
+
+/// The Metal type of the view a program writes a depth texture's colour twin through, for a view of `dimension` and
+/// plane `plane`; `own` is the twin's own type, `console_format` the title's format.
+///
+/// mac (`array`, [`shadow_slice_array`]): the title copies its lamps' 16-bit shadow maps with a program for texture
+/// arrays (`CS_DepthCopy`) and names a flat view where the map has one slice. Apple's compiler makes other code for the
+/// two before family 10, and a write through the wrong one is lost there without a word: the lamp keeps the shadows of
+/// what the map held before.
+fn writable_twin(array: bool, dimension: u32, plane: usize, console_format: u32, own: u64) -> u64 {
+    match dimension {
+        // R16_TYPELESS and D16_UNORM.
+        4 if array && plane == 0 && matches!(console_format, 53 | 55) => 3,
+        2 | 4 => 2,
+        3 | 5 => 3,
+        _ => own,
+    }
+}
+
 /// The entry of a view Metal has nothing for (D3D12's null views, made
 /// with no resource, and views of textures not made): reads give 0 and
 /// writes are dropped, as through D3D12's null view of that dimension, the
@@ -5458,13 +5488,7 @@ fn texture_entry_of(
                 None => (0, 4, 0, 0, 1, 0),
             };
             let pt = twin.planes.get(plane)?;
-            let kind = match dimension {
-                2 => 2,
-                3 => 3,
-                4 => 2,
-                5 => 3,
-                _ => pt.kind,
-            };
+            let kind = writable_twin(shadow_slice_array(), dimension, plane, t.console_format, pt.kind);
             let level = level.min(pt.mips.saturating_sub(1));
             let max_slices = pt.depth_or_layers.max(1);
             let slice = slice.min(max_slices.saturating_sub(1));
@@ -5745,6 +5769,8 @@ struct ShadowTyped {
     buf_cpu: usize,
     alloc_len: u64,
     widen_w: Option<u32>,
+    /// mac ([`refresh_shadows`]): the frame its bytes last changed in.
+    changed: AtomicU64,
 }
 
 /// mac: the typed shadows' sweep count; a shadow looked up takes the current
@@ -5906,6 +5932,98 @@ fn fill_shadow_typed(address: u64, src_bytes: usize, dst_cpu: usize, widen_w: Op
     true
 }
 
+/// mac: `VICTORY_SHADOW_TYPED_REFRESH=1` (off by default; the idea is WinMac's `WINMAC_METAL_SHADOW_REFRESH`,
+/// GPL-3.0-or-later, the code is not): before a submission the typed shadows whose title memory was rewritten are copied
+/// again. A shadow is otherwise filled when a heap slot is made from it; a typed view that stays in its slot while the
+/// title rewrites its memory in place in every frame showed the bytes of an older frame. So the lamps of vehicles took
+/// the strength of another light (their numbers are 16-bit ones at an address Metal takes no view at), and went out for
+/// single frames. A shadow that changed within the last [`HOT`] frames is compared before each submission, the others
+/// before the first one of a frame.
+pub(crate) fn refresh_shadows() {
+    /// Frames a shadow stays among those compared each time.
+    const HOT: u64 = 60;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    static BUSY: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
+    /// Calls, compared, copied, bytes compared, ns; the frame of the last line.
+    static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+    if !*ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_SHADOW_TYPED_REFRESH");
+        if on {
+            tracing::info!("VICTORY_SHADOW_TYPED_REFRESH=1: typed shadows are copied again before a submission where the title rewrote their memory");
+        }
+        on
+    }) || SHADOW_TYPED_COUNT.load(Ordering::Relaxed) == 0
+    {
+        return;
+    }
+    let began = std::time::Instant::now();
+    let frame = crate::frame::current();
+    let mut tmp = BUSY.lock().unwrap_or_else(|e| e.into_inner());
+    let first = LAST.swap(frame, Ordering::Relaxed) != frame;
+    let (mut compared, mut copied, mut bytes) = (0u64, 0u64, 0u64);
+    let guard = SHADOW_TYPED.read().unwrap_or_else(|e| e.into_inner());
+    for (&(address, src_bytes, _), s) in guard.iter().flatten().flat_map(|(_, by_key)| by_key.iter()) {
+        if !first && s.changed.load(Ordering::Relaxed) + HOT < frame {
+            continue;
+        }
+        let len = src_bytes as usize;
+        tmp.resize(len, 0);
+        if !crate::host::read_into(address as *const u8, &mut tmp[..len]) {
+            continue;
+        }
+        compared += 1;
+        bytes += src_bytes;
+        let changed = match s.widen_w {
+            // SAFETY: the shadow's own shared buffer, which lives while its entry does.
+            None => {
+                let dst = unsafe { std::slice::from_raw_parts_mut(s.buf_cpu as *mut u8, len) };
+                let changed = dst != &tmp[..len];
+                if changed {
+                    dst.copy_from_slice(&tmp[..len]);
+                }
+                changed
+            }
+            Some(w) => {
+                // SAFETY: as above; four words for each three.
+                let dst = unsafe { std::slice::from_raw_parts_mut(s.buf_cpu as *mut [u8; 16], len / 12) };
+                let mut changed = false;
+                for (d, t) in dst.iter_mut().zip(tmp[..len].chunks_exact(12)) {
+                    if d[..12] != *t {
+                        d[..12].copy_from_slice(t);
+                        d[12..].copy_from_slice(&w.to_le_bytes());
+                        changed = true;
+                    }
+                }
+                changed
+            }
+        };
+        if changed {
+            copied += 1;
+            s.changed.store(frame, Ordering::Relaxed);
+        }
+    }
+    drop(guard);
+    for (c, n) in COUNTS.iter().zip([1, compared, copied, bytes, began.elapsed().as_nanos() as u64]) {
+        c.fetch_add(n, Ordering::Relaxed);
+    }
+    let from = COUNTS[5].load(Ordering::Relaxed);
+    if frame >= from + 150 {
+        COUNTS[5].store(frame, Ordering::Relaxed);
+        let [calls, compared, copied, bytes, ns] = [0, 1, 2, 3, 4].map(|i| COUNTS[i].swap(0, Ordering::Relaxed));
+        let frames = (frame - from).max(1) as f64;
+        tracing::info!(
+            "typed shadows refreshed (a frame): {:.1} times, compared {:.1} ({:.2} MiB), copied {:.1}, {:.2} ms; {} live",
+            calls as f64 / frames,
+            compared as f64 / frames,
+            bytes as f64 / frames / 1048576.0,
+            copied as f64 / frames,
+            ns as f64 / frames / 1e6,
+            SHADOW_TYPED_COUNT.load(Ordering::Relaxed)
+        );
+    }
+}
+
 fn shadow_typed_view(
     wrap_id: u64,
     address: u64,
@@ -5963,6 +6081,7 @@ fn shadow_typed_view(
             buf_cpu: buf.cpu,
             alloc_len: alloc_len as u64,
             widen_w,
+            changed: AtomicU64::new(crate::frame::current()),
         },
     );
     SHADOW_TYPED_COUNT.fetch_add(1, Ordering::Relaxed);

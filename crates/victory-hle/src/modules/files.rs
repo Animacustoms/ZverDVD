@@ -20,6 +20,7 @@ use std::sync::{Mutex, MutexGuard};
 use windows_sys::Win32::Globalization::{CP_ACP, MultiByteToWideChar};
 use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
 
+use super::disk_room;
 use crate::{HleExport, HleModule, hle_export};
 
 /// The host's own function: what the import would have been bound to.
@@ -283,7 +284,7 @@ pub extern "system" fn CreateFileW(
     template: Handle,
 ) -> Handle {
     let p = wide(path);
-    host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
+    let handle = host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
         p.ptr(),
         access,
         share,
@@ -291,7 +292,13 @@ pub extern "system" fn CreateFileW(
         disposition,
         flags,
         template,
-    )
+    );
+    if !path.is_null() {
+        // SAFETY: the title passes a NUL-terminated path.
+        let name = unsafe { std::slice::from_raw_parts(path, (0..).take_while(|&i| *path.add(i) != 0).count()) };
+        super::read_ahead::opened(name, handle);
+    }
+    handle
 }
 
 pub extern "system" fn CreateFileA(
@@ -303,7 +310,7 @@ pub extern "system" fn CreateFileA(
     flags: u32,
     template: Handle,
 ) -> Handle {
-    match narrow(path) {
+    let handle = match narrow(path) {
         Some(p) => {
             host!("kernel32.dll", "CreateFileW": extern "system" fn(*const u16, u32, u32, *const c_void, u32, u32, Handle) -> Handle)(
                 p.as_ptr(),
@@ -326,7 +333,13 @@ pub extern "system" fn CreateFileA(
                 template,
             )
         }
+    };
+    if !path.is_null() {
+        // SAFETY: the title passes a NUL-terminated path; the names compared are ASCII.
+        let name: Vec<u16> = unsafe { std::ffi::CStr::from_ptr(path) }.to_bytes().iter().map(|&b| u16::from(b)).collect();
+        super::read_ahead::opened(&name, handle);
     }
+    handle
 }
 
 /// Used by Bink.
@@ -338,13 +351,19 @@ pub extern "system" fn CreateFile2(
     params: *const c_void,
 ) -> Handle {
     let p = wide(path);
-    host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
+    let handle = host!("kernel32.dll", "CreateFile2": extern "system" fn(*const u16, u32, u32, u32, *const c_void) -> Handle)(
         p.ptr(),
         access,
         share,
         disposition,
         params,
-    )
+    );
+    if !path.is_null() {
+        // SAFETY: the title passes a NUL-terminated path.
+        let name = unsafe { std::slice::from_raw_parts(path, (0..).take_while(|&i| *path.add(i) != 0).count()) };
+        super::read_ahead::opened(name, handle);
+    }
+    handle
 }
 
 pub extern "system" fn DeleteFileA(path: *const c_char) -> i32 {
@@ -424,12 +443,54 @@ pub extern "system" fn GetDiskFreeSpaceExW(
     free: *mut u64,
 ) -> i32 {
     let p = wide(path);
-    host!("kernel32.dll", "GetDiskFreeSpaceExW": extern "system" fn(*const u16, *mut u64, *mut u64, *mut u64) -> i32)(
-        p.ptr(),
-        available,
-        total,
-        free,
-    )
+    // SAFETY: null, or a path that ends with a NUL (`wide`).
+    let path = unsafe { until_nul(p.ptr()) };
+    let null = path.is_none();
+    let path = path.unwrap_or_default();
+    let asked = path.clone();
+    let [room, size] = disk_room::GUESS;
+    // mac (`VICTORY_DISK_ROOM_MS`).
+    let answer = disk_room::within(0, &path, [room, size, room, 0], move || {
+        let mut v = [0u64; 4];
+        let [a, t, f, _] = &mut v;
+        let ok = host!("kernel32.dll", "GetDiskFreeSpaceExW": extern "system" fn(*const u16, *mut u64, *mut u64, *mut u64) -> i32)(
+            if null { std::ptr::null() } else { asked.as_ptr() },
+            a,
+            t,
+            f,
+        );
+        disk_answer(ok, v)
+    });
+    for (out, v) in [(available, answer.values[0]), (total, answer.values[1]), (free, answer.values[2])] {
+        if answer.ok != 0 && !out.is_null() {
+            // SAFETY: the caller's own output.
+            unsafe { out.write_unaligned(v) };
+        }
+    }
+    said(answer)
+}
+
+/// The path at `p` with its NUL; `None` for null.
+///
+/// # Safety
+/// `p` is null or names a path that ends with a NUL.
+unsafe fn until_nul(p: *const u16) -> Option<Vec<u16>> {
+    // SAFETY: the caller's.
+    (!p.is_null()).then(|| unsafe { std::slice::from_raw_parts(p, (0..).take_while(|&i| *p.add(i) != 0).count() + 1) }.to_vec())
+}
+
+fn disk_answer(ok: i32, values: [u64; 4]) -> disk_room::Answer {
+    // SAFETY: plain query of the thread's last error.
+    disk_room::Answer { ok, error: unsafe { windows_sys::Win32::Foundation::GetLastError() }, values }
+}
+
+/// The answer's return value, with its error as this thread's last.
+fn said(answer: disk_room::Answer) -> i32 {
+    if answer.ok == 0 {
+        // SAFETY: sets the thread's last error.
+        unsafe { windows_sys::Win32::Foundation::SetLastError(answer.error) };
+    }
+    answer.ok
 }
 
 /// Wants a volume root: a virtual drive answers for the host volume its
@@ -449,13 +510,31 @@ pub extern "system" fn GetDiskFreeSpaceW(
     {
         *host = vec![letter, colon, sep, 0];
     }
-    host!("kernel32.dll", "GetDiskFreeSpaceW": extern "system" fn(*const u16, *mut u32, *mut u32, *mut u32, *mut u32) -> i32)(
-        p.ptr(),
-        sectors_per_cluster,
-        bytes_per_sector,
-        free_clusters,
-        clusters,
-    )
+    // SAFETY: null, or a path that ends with a NUL (`wide`; a root above has one).
+    let path = unsafe { until_nul(p.ptr()) };
+    let null = path.is_none();
+    let path = path.unwrap_or_default();
+    let asked = path.clone();
+    // mac (`VICTORY_DISK_ROOM_MS`): 8 sectors of 512 bytes are a cluster.
+    let answer = disk_room::within(1, &path, [8, 512, disk_room::GUESS[0] >> 12, disk_room::GUESS[1] >> 12], move || {
+        let mut v = [0u32; 4];
+        let [s, b, f, c] = &mut v;
+        let ok = host!("kernel32.dll", "GetDiskFreeSpaceW": extern "system" fn(*const u16, *mut u32, *mut u32, *mut u32, *mut u32) -> i32)(
+            if null { std::ptr::null() } else { asked.as_ptr() },
+            s,
+            b,
+            f,
+            c,
+        );
+        disk_answer(ok, v.map(u64::from))
+    });
+    for (out, v) in [sectors_per_cluster, bytes_per_sector, free_clusters, clusters].into_iter().zip(answer.values) {
+        if answer.ok != 0 && !out.is_null() {
+            // SAFETY: the caller's own output.
+            unsafe { out.write_unaligned(v as u32) };
+        }
+    }
+    said(answer)
 }
 
 pub extern "system" fn FindFirstFileW(path: *const u16, data: *mut c_void) -> Handle {

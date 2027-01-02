@@ -1055,6 +1055,8 @@ fn run(queue: This, submitted: Lists, began: std::time::Instant) {
     }
     // (What reads the lists themselves is log only, and then none is `Taken`: `super::submit_ahead::on`.)
     let lists: &[This] = if let Lists::Title(lists) = submitted { lists } else { &[] };
+    // mac (`VICTORY_SHADOW_TYPED_REFRESH`).
+    crate::descriptor::metal::refresh_shadows();
     // mac: one begun while another runs is counted (`VICTORY_MIRROR_PUT_OFF=1`).
     let _executing = crate::put_off::Executing::enter();
     // mac: this thread's time here (`VICTORY_METAL_FRAME_THREAD=1`, log only).
@@ -1275,6 +1277,25 @@ fn upload_viewed() {
         super::mipcard::tick();
     }
     let late = (crate::descriptor::metal::late_pending() || super::mipcard::pending()).then(hold_late);
+    // mac (`VICTORY_METAL_BG_WAIT_REWRITTEN=1`): a video's planes, written after that look walked by.
+    let rewritten = {
+        let mut stream = super::Stream::default();
+        let staging = super::texture::refresh_rewritten(frame, &mut stream);
+        // (A look left running that shared one of them was waited for: its uploads go first.)
+        if !stream.is_empty() {
+            if let Some((stream, staging)) = background::take_done()
+                && !stream.is_empty()
+            {
+                enqueue_submit(SubmitJob::Uploads { seq: 0, stream, staging, since: super::hole_lists::uploads() });
+            }
+            Some((stream, staging))
+        } else {
+            None
+        }
+    };
+    if let Some((stream, staging)) = rewritten {
+        enqueue_submit(SubmitJob::Uploads { seq: 0, stream, staging, since: super::hole_lists::uploads() });
+    }
     if !full && late.is_none() && !super::texture::has_untried() {
         count_late(running);
         return;

@@ -66,11 +66,20 @@ For whoever starts the game from Terminal, or wants to know what a mode sets. In
 | `VICTORY_METAL_INIT_PROBE_RAYS=1` | Zeroes the probe ray directions when ray activation is left out | in the profile | correctness |
 | `VICTORY_CONSERVATIVE_HIZ=1` | The depth pyramid's first level from minimum gathers, so no texel misses an occluder (from WinMac) | in the profile | correctness |
 | `VICTORY_AMBIENT_FLOOR=0.3`, `VICTORY_AMBIENT_SKY=0.36,0.05,0.4` | Ambient light estimate: no texel gets less than 0.3 of the stand-in light; the ambient follows the sky dome | in the profile | picture |
+| `VICTORY_AMBIENT_LAMPS=1` | With `VICTORY_AMBIENT_LAYERS=1`: a cell's light is of all its texels, each held to eight times the light around | in the profile | light from far lamps flickers about a third as much; GPU time the same |
 | `VICTORY_METAL_RR_FRAG_WAIT=3` | Half the render passes wait only before their fragment stage | in the profile | about 0 on average (GPU −4.3 ms by day, +1.1 and +3.2 ms by night) |
 | `VICTORY_SHADOW_TYPED_EVICT=120` | Every 120 frames, frees typed-view shadow buffers no slot uses | in the profile | check run: 1,321 of 1,415 freed |
 | `VICTORY_SHADOW_TYPED_REFILL=1` | A typed-view shadow found again is copied again from game memory | in the profile | on in the same check run |
+| `VICTORY_TITLE_FLOOR=1` | The title's idle and lowest threads run at 27 on macOS, not at 22 where they can starve (from HybridMac) | in the profile | HybridMac's measurement; none of our own |
+| `VICTORY_DISK_ROOM_MS=250` | The title waits that long at most for how much a disk has free; macOS can take more than a minute (idea from WinMac #908) | in the profile | not met here |
+| `VICTORY_METAL_RT_VARIANTS=0` | Turns off pipelines made again for the formats they draw into; without them the phone's camera is coloured noise (from WinMac) | leave on | correctness |
+| `VICTORY_METAL_ATOMIC_LAYERS=1` | Layered R32 textures the title writes with atomics are made for them; before family 10 they all landed in slice 0 (from HybridMac) | in the profile | correctness |
+| `VICTORY_SHADOW_TYPED_REFRESH=1` | Typed-view shadows are copied again before a submission where the title rewrote their memory (idea from WinMac) | in the profile | a car's lamps went out in 29 % of the frames, now in none; about 0.3 ms of CPU a frame |
+| `VICTORY_SHADOW_SLICE_ARRAY=1` | A lamp's 16-bit shadow map of one slice is written as an array of that slice, as the title's copy programs want it; through a flat view the write is lost on M1 to M4 (from HybridMac) | in the profile | the dark square around the car and shadows of things not there are gone; strong jumps of the road's light 5.9 to 0.9 % (M2 Max) |
 | **Textures and streaming** | | | |
 | `VICTORY_METAL_DETILE_FAST=1` + `VICTORY_METAL_BG_REFRESH=1` | Faster detiling, background texture refresh | in the profile | without them: uploads +5.1 ms a frame |
+| `VICTORY_READ_AHEAD_OFF=movies.rpf` | macOS does not read ahead in these files (from WinMac #826) | optional | not measured |
+| `VICTORY_METAL_BG_WAIT_REWRITTEN=1` | With `VICTORY_METAL_BG_NO_WAIT=1`: submissions wait for textures the title keeps rewriting, such as a video's | in the profile | the opening video going back and forth: 424 of 544 frames to 1 |
 | `VICTORY_METAL_STREAM_FAST=1` | Five parts of texture streaming made faster | in the profile | without it: uploads +1.7 ms a frame |
 | `VICTORY_MIPS_ON_CARD=1` | The title's mip streaming is replaced: streamed texture levels are handled on the GPU, all ten of the title's functions or none (from WinMac) | in the profile | pair of runs: frame 66.8 → 64.2 ms, frames of 90 ms or more 11.4 → 6.0 %, peak memory 16.0 → 15.0 GiB; smoother, the world loads in better |
 | `VICTORY_KEPT_MIPS_MB=1024` | A store of texture levels already read, up to this many MB | in the profile | changes found in the store 21 → 64 %, reading for a delivered texture 70.9 → 34.5 KiB; frame unchanged; GPU memory +1.4 GiB (pair of runs, 18 Dec) |
@@ -120,7 +129,8 @@ For whoever starts the game from Terminal, or wants to know what a mode sets. In
 | `VICTORY_DS_HAPTICS=1` | Haptic feedback through the pad's USB audio endpoint, USB only (`VICTORY_DS_HAPTICS_GAIN_DB`) | optional | — |
 | `VICTORY_PROMPTS=playstation` or `=auto` | PlayStation button pictures (`auto`: when a PlayStation pad is open) | in the profile (`auto`) | — |
 | `VICTORY_AUTO_DRIVE=0` | Turns off the keyboard's driving mode that switches itself on from the trigger rumble; with a pad it is not needed | in the profile | — |
-| `VICTORY_PAD_REARM=1` | A pad whose packets stop arriving has its read armed again | in the profile | — |
+| `VICTORY_SHADER_COUNTER=0` | Leaves the shaders still to be made out of the counter in the picture | leave on | — |
+| `VICTORY_PAD_REARM=1` | A pad whose packets stop arriving has its read armed again | optional | on 0.6.5 a trigger held still for 3 s set it off, and the game stood for 5 to 17 s after 4 of 5 (M2 Max) |
 | `VICTORY_MOUSE=0` | Leaves out the mouse as the right stick and triggers | in the profile | — |
 | `VICTORY_MOUSE=direct` | The mouse straight to the camera, the menus and the map, beside the pad (from Florida; see [docs/macos.md](macos.md#the-mouse-victory_mouse)) | optional, not yet tried in the game | not measured |
 | `VICTORY_PAD_RUMBLE=0` | The title's rumble does not go to an Xbox pad (a guard against a hang of the input); `1` lets it through | in the profile | — |

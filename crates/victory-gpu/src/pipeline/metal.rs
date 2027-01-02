@@ -101,6 +101,29 @@ pub(crate) struct MetalPipeline {
     /// mac (`VICTORY_RAIN_LAYER`): it draws the refraction or the colour of raindrops; its pipeline into their
     /// layer (`crate::metal::rain_layer`), its own.
     pub(crate) drops: Option<Handle>,
+    /// mac (from WinMac cf014634, GPL-3.0-or-later): what a render pipeline is made of again for other target
+    /// formats ([`MetalPipeline::handle_for`]); none for compute.
+    pub(crate) variant_src: Option<VariantSource>,
+    /// The ones made, by their formats and the way of the draw (0 plain, 1 the rectangles' vertex program, 2 pulled); 0: none.
+    pub(crate) variants: std::sync::Mutex<std::collections::HashMap<([u64; 8], u8), Handle>>,
+}
+
+/// The parts of a render pipeline its `stages` and `layout` do not hold.
+pub(crate) struct VariantSource {
+    targets: RenderTargets,
+    inputs: Vec<VertexInput>,
+}
+
+/// The colour formats a pipeline made for `wanted` is made again with to draw into attachments of `attached`
+/// (0: none): `wanted` with each format both name replaced by the attachment's; `None` where they agree.
+fn retargeted(wanted: &[u64; 8], attached: &[u64; 8]) -> Option<[u64; 8]> {
+    let mut out = *wanted;
+    for (o, &a) in out.iter_mut().zip(attached) {
+        if a != 0 && *o != 0 {
+            *o = a;
+        }
+    }
+    (out != *wanted).then_some(out)
 }
 
 /// mac (`VICTORY_WIRE_OVERLAY`): a wire pipeline's variant with the library's coverage fragment program
@@ -198,7 +221,8 @@ impl Drop for MetalPipeline {
     fn drop(&mut self) {
         // (A shared one is buried by its last owner.)
         let own = if self.shared.is_some() { 0 } else { self.handle };
-        for h in [own, self.depth, self.rect_vertex.unwrap_or(0), self.drops.unwrap_or(0)] {
+        let made: Vec<Handle> = self.variants.get_mut().map(|v| v.values().copied().collect()).unwrap_or_default();
+        for h in [own, self.depth, self.rect_vertex.unwrap_or(0), self.drops.unwrap_or(0)].into_iter().chain(made) {
             if h != 0 {
                 crate::metal::memory::bury(h);
             }
@@ -388,6 +412,67 @@ fn graphics(g: &GraphicsState) -> Result<(RenderTargets, DepthArgs, bool, Raster
 }
 
 impl MetalPipeline {
+    /// mac (`VICTORY_METAL_RT_VARIANTS`, on unless 0; from WinMac cf014634): the Metal pipeline to draw with into
+    /// colour attachments of Metal formats `attached` (0: none): `usual`, or, where an attachment's format is not the
+    /// one the title's pipeline names for it, one made with the attachment's, once for each set of formats. (The phone
+    /// camera's copy: made for R10G10B10A2, drawn into R11G11B10, which reads back as coloured noise.) `rect`: by the
+    /// rectangles' vertex program. `pulled`: a pulled mesh draw, which stays as it is and is only said.
+    pub(crate) fn handle_for(&self, attached: &[u64; 8], usual: Handle, rect: bool, pulled: bool) -> Handle {
+        let Some(src) = &self.variant_src else { return usual };
+        let Some(want) = retargeted(&src.targets.colors, attached) else { return usual };
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| std::env::var("VICTORY_METAL_RT_VARIANTS").map_or(true, |v| v != "0")) {
+            return usual;
+        }
+        let way = if pulled { 2 } else { u8::from(rect) };
+        let mut made = self.variants.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&h) = made.get(&(want, way)) {
+            return if h == 0 { usual } else { h };
+        }
+        let shaders: Vec<&Shader> = self.stages.iter().map(|(s, _)| s.as_ref()).collect();
+        let again = if pulled { Err("a pulled mesh draw stays as it is".to_string()) } else { self.made_for(src, want, rect) };
+        let h = match again {
+            Ok(h) => {
+                tracing::info!(?shaders, from = ?src.targets.colors, to = ?want, rect, "VICTORY_METAL_RT_VARIANTS: a pipeline made again for the formats it draws into");
+                h
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, ?shaders, from = ?src.targets.colors, to = ?want, rect, "VICTORY_METAL_RT_VARIANTS: a pipeline not made again for the formats it draws into");
+                0
+            }
+        };
+        made.insert((want, way), h);
+        if h == 0 { usual } else { h }
+    }
+
+    fn made_for(&self, src: &VariantSource, colors: [u64; 8], rect: bool) -> Result<Handle, String> {
+        let m = crate::metal::metal().ok_or("no Metal")?;
+        let container = |host: &victory_shader::emit::HostShader, v: Visibility| {
+            with_root_signature(&host.dxil, &self.layout.root.for_stage(v).serialize()).map_err(|e| e.to_string())
+        };
+        let host = |i: usize| -> Result<&victory_shader::emit::HostShader, String> {
+            Ok(&self.stages[i].0.translated().ok_or("a stage not translated")?.host)
+        };
+        let (first_host, first_stage) = (host(0)?, self.stages[0].1);
+        let fragment = if self.stages.len() > 1 { Some(container(host(1)?, self.stages[1].1)?) } else { None };
+        let targets = RenderTargets { colors, ..src.targets };
+        if rect {
+            let vs = self.stages[0].0.translate_rectangles()?.ok_or("no program for rectangles")?;
+            return Ok(m.render_pipeline(Program::Vertex(&container(&vs, first_stage)?), fragment.as_deref(), &targets, &[])?.handle);
+        }
+        let first = container(first_host, first_stage)?;
+        let geometry = match self.geometry {
+            Some(_) => Some(victory_shader::emit::rectangle_gs(&first_host.dxil).map_err(|e| e.to_string())?),
+            None => None,
+        };
+        let first = match &geometry {
+            Some(gs) => Program::Geometry { vertex: &first, geometry: gs },
+            None if self.mesh => Program::Mesh(&first),
+            None => Program::Vertex(&first),
+        };
+        Ok(m.render_pipeline(first, fragment.as_deref(), &targets, &src.inputs)?.handle)
+    }
+
     /// A Metal pipeline for one compute shader, or vertex (or mesh) and
     /// pixel shaders with the graphics state `g`; `None` (said once per
     /// reason, counted in [`refused`]) when it cannot be made.
@@ -495,6 +580,8 @@ impl MetalPipeline {
                     depth: 0,
                     wire: None,
                     drops: None,
+                    variant_src: None,
+                    variants: Default::default(),
                     raster: Raster::default(),
                     layout,
                     plans: crate::list::metal::plan::unplanned(stages.len()),
@@ -695,6 +782,8 @@ impl MetalPipeline {
         Some(count_made(if geometry.is_some() { 3 } else if is_mesh { 2 } else { 1 }, MetalPipeline {
             wire,
             drops,
+            variant_src: Some(VariantSource { targets, inputs }),
+            variants: Default::default(),
             compute: false,
             mesh: is_mesh,
             handle: pipeline.handle,
@@ -1136,6 +1225,8 @@ impl PullPipeline {
         };
         let compute = MetalPipeline {
             compute: true,
+            variant_src: None,
+            variants: Default::default(),
             mesh: false,
             handle: compute.handle,
             shared,
@@ -1328,6 +1419,8 @@ fn pull_compute(name: &str, pulled: &super::Pulled, m: &crate::metal::Metal) -> 
     note_compute(name, p.handle, &container, p.threads);
     Ok(MetalPipeline {
         compute: true,
+        variant_src: None,
+        variants: Default::default(),
         mesh: false,
         handle: p.handle,
         shared,
@@ -1920,6 +2013,18 @@ mod tests {
             assert_eq!((g.rasterizer.DepthBias, g.rasterizer.DepthBiasClamp, g.rasterizer.SlopeScaledDepthBias), (-12, 0.25, -1.5));
             assert_eq!(g.depth_format.0, if format == 40 { 40 } else { 20 });
         }
+    }
+
+    /// A pipeline is made again only where an attachment's format is not the one it names, and only for attachments
+    /// that are there: R10G10B10A2 (90) drawing into R11G11B10 (92).
+    #[test]
+    fn a_pipeline_follows_the_formats_of_its_attachments() {
+        let wanted = [90, 70, 0, 0, 0, 0, 0, 0];
+        assert_eq!(retargeted(&wanted, &wanted), None);
+        assert_eq!(retargeted(&wanted, &[0; 8]), None, "no attachments open");
+        assert_eq!(retargeted(&wanted, &[92, 70, 0, 0, 0, 0, 0, 0]), Some([92, 70, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(retargeted(&wanted, &[90, 70, 53, 0, 0, 0, 0, 0]), None, "one it names no target for");
+        assert_eq!(retargeted(&wanted, &[90, 92, 0, 0, 0, 0, 0, 0]), Some([90, 92, 0, 0, 0, 0, 0, 0]));
     }
 
     #[test]
